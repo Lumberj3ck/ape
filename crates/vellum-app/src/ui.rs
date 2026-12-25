@@ -1086,8 +1086,12 @@ mod tests {
     type Test = Harness<'static, Option<App>>;
 
     fn start(root: &Path) -> Test {
+        start_at(root, [1200.0, 800.0], 1.0)
+    }
+
+    fn start_at(root: &Path, size: [f32; 2], scale: f32) -> Test {
         let root = root.to_owned();
-        let mut h = Harness::builder().with_size([1200.0, 800.0]).with_pixels_per_point(1.0).wgpu().build_ui_state(
+        let mut h = Harness::builder().with_size(size).with_pixels_per_point(scale).wgpu().build_ui_state(
             move |ui, app: &mut Option<App>| {
                 app.get_or_insert_with(|| App::new(ui.ctx(), Some(root.clone()), None)).show(ui);
             },
@@ -1317,9 +1321,7 @@ mod tests {
     fn screenshots() {
         let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
         let d = vault();
-        let mut h = start(d.path());
-        h.set_size(egui::vec2(1200.0, 800.0));
-        h.set_pixels_per_point(2.0);
+        let mut h = start_at(d.path(), [1200.0, 1150.0], 1.5);
         h.state_mut().as_mut().unwrap().workspace.as_mut().unwrap().open("Welcome.md", None);
         h.get_by_label_contains("⏵ Projects").click();
         h.run_steps(6);

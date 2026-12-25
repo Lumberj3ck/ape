@@ -80,6 +80,10 @@ pub fn install(ctx: &egui::Context) {
     };
     add("inter", include_bytes!("../fonts/Inter-Regular.otf"));
     add("inter-bold", include_bytes!("../fonts/Inter-SemiBold.otf"));
+    // Brings code to the same line as the text around it.
+    if let Some(code) = fonts.font_data.get_mut("Hack") {
+        Arc::make_mut(code).tweak.y_offset_factor += 0.1;
+    }
     let normal = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
     // The fonts that were there stay as a fallback, mostly for symbols.
     let mut strong = normal.clone();

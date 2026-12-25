@@ -233,7 +233,7 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, look: &Look) -> Layo
         for piece in text[span.range.clone()].split_inclusive('\n') {
             let content = piece.trim_end_matches(['\n', '\r']);
             let new_line = at == 0 || text.as_bytes()[at - 1] == b'\n';
-            let whole_line = new_line && (content.len() < piece.len() || at + piece.len() == text.len());
+            let whole_line = new_line && text[at + content.len()..].chars().next().is_none_or(|c| matches!(c, '\n' | '\r'));
             let hidden = if whole_line || keep || (active.start <= at && at <= active.end) { content.len() } else { hidden_from(content, new_line) };
             job.append(&piece[..hidden], 0.0, normal.clone());
             // The characters stay, because the cursor's place is counted in them, but take up
@@ -257,7 +257,7 @@ fn hidden_from(piece: &str, new_line: bool) -> usize {
         }
     }
     let rest = &piece[start..];
-    let marks = !rest.trim().is_empty() && rest.chars().all(|c| "*_~# ".contains(c));
+    let marks = !rest.trim().is_empty() && rest.chars().all(|c| "*_~#= ".contains(c));
     let link = (rest.starts_with('[') && !rest.starts_with("[^")) || rest.starts_with(']');
     if marks || link { start } else { piece.len() }
 }
@@ -285,7 +285,13 @@ fn format(s: &Style, look: &Look) -> TextFormat {
         line_height: Some((size * 1.55).round()),
         font_id,
         color,
-        background: if s.code && !s.markup { c.code } else { Color32::TRANSPARENT },
+        background: if s.highlight {
+            c.highlight
+        } else if s.code && !s.markup {
+            c.code
+        } else {
+            Color32::TRANSPARENT
+        },
         italics: s.emphasis,
         strikethrough: if s.strike { Stroke::new(1.0, color) } else { Stroke::NONE },
         ..Default::default()
@@ -312,6 +318,7 @@ mod tests {
             ("---\n\n***\n\n> q\n", "---\n\n***\n\n> q\n"),
             ("---\na: b\n---\n\n| a | *b* |\n|--|--|\n", "---\na: b\n---\n\n| a | b |\n|--|--|\n"),
             ("```rs\nx\n```\n", "```rs\nx\n```\n"),
+            ("a ==b== c\n\nT\n===\n", "a b c\n\nT\n===\n"),
             ("![[p.png]] [^1]\n\n[^1]: *n*", "![[p.png]] [^1]\n\n[^1]: n"),
         ] {
             assert_eq!(shown(text, away.clone()), want, "{text:?}");

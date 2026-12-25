@@ -92,7 +92,7 @@ pub fn start(spec: &Value) -> io::Result<Value> {
     pump(2, Box::new(stderr));
     table().lock().unwrap().insert(id, running.clone());
     thread::spawn(move || {
-        let status = loop {
+        loop {
             // Reaping happens under the lock that `kill` takes, so a signal never reaches
             // another process that got the same number.
             let mut out = running.output.lock().unwrap();
@@ -110,9 +110,8 @@ pub fn start(spec: &Value) -> io::Result<Value> {
             // Closing its output is nearly always the last thing a program does.
             let wait = if out.streams_open == 0 { 1 } else { 15 };
             drop(running.changed.wait_timeout(out, Duration::from_millis(wait)).unwrap());
-        };
+        }
         running.changed.notify_all();
-        status
     });
     Ok(json!({ "id": id, "pid": pid }))
 }

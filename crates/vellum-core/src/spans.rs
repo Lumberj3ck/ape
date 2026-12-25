@@ -19,6 +19,7 @@ pub struct Style {
     pub code: bool,
     pub link: bool,
     pub tag: bool,
+    pub highlight: bool,
     /// Markdown punctuation and frontmatter rather than content.
     pub markup: bool,
 }
@@ -85,7 +86,43 @@ pub fn spans(src: &str) -> Vec<Span> {
         }
     }
     out.push(src.len(), markup(Style::default()));
-    out.spans
+    highlights(src, out.spans)
+}
+
+/// Finds where `==` opens and closes. It is not part of Markdown and arrives as ordinary text.
+fn highlight(text: &str) -> Option<(usize, usize)> {
+    text.match_indices("==").find_map(|(open, _)| {
+        let inner = &text[open + 2..];
+        let len = inner.find("==")?;
+        // `a == b` is ordinary text.
+        let marks = len > 0 && !inner.starts_with(char::is_whitespace) && !inner[..len].contains('\n');
+        marks.then_some((open, open + 2 + len))
+    })
+}
+
+fn highlights(src: &str, spans: Vec<Span>) -> Vec<Span> {
+    let mut out = Vec::with_capacity(spans.len());
+    for Span { range, style } in spans {
+        let mut at = range.start;
+        let plain = !(style.markup || style.code || style.link || style.tag);
+        while let Some((open, close)) = highlight(&src[at..range.end]).filter(|_| plain) {
+            let (open, close) = (at + open, at + close);
+            let mut add = |range: Range<usize>, style| {
+                if !range.is_empty() {
+                    out.push(Span { range, style });
+                }
+            };
+            add(at..open, style);
+            add(open..open + 2, Style { markup: true, ..style });
+            add(open + 2..close, Style { highlight: true, ..style });
+            add(close..close + 2, Style { markup: true, ..style });
+            at = close + 2;
+        }
+        if at < range.end {
+            out.push(Span { range: at..range.end, style });
+        }
+    }
+    out
 }
 
 struct Out {
@@ -124,6 +161,7 @@ mod tests {
         assert_eq!(styled(src, |s| s.tag), ["#tag"]);
         assert_eq!(styled(src, |s| s.code), ["`code`"]);
         assert_eq!(styled(src, |s| s.strike), ["x"]);
+        assert_eq!(styled("a == b ==c d== e== `==f==`", |s| s.highlight), ["c d"]);
         let first = &spans(src)[0];
         assert!(first.style.markup && src[first.range.clone()].starts_with("---\na: b\n---\n"));
     }
@@ -141,7 +179,7 @@ mod tests {
         for src in [
             "", "x", "\n", "é #тег **ж**\r\n", "> - [ ] a\n>   ```rs\n>   let é;\n>   ```\n", "| a |\n|--|\n| [[b\\|c]] |\n",
             "---\n", "---\nk: v\n---", "[^1]\n\n[^1]: note\n", "<b>é</b>\n\n<div>\nü\n</div>\n", "a &amp; b \\# c\n", "![[i.png]] [x][y]\n\n[y]: z\n",
-            "$$\na\n$$\n", "H\n===\n", "* * *\n", "[![a](b)](c) d",
+            "$$\na\n$$\n", "H\n===\n", "* * *\n", "==é== a==b==\n====\n==", "[![a](b)](c) d",
         ] {
             let mut pos = 0;
             for s in spans(src) {
