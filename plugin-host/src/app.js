@@ -243,7 +243,7 @@ class InternalPlugins extends Events {
 
 /** The theme and snippets that are turned on in the vault. */
 class CustomCss {
-  theme = ""; themes = {}; snippets = []; enabledSnippets = new Set(); #styles = new Map();
+  oldThemes = []; theme = ""; themes = {}; snippets = []; enabledSnippets = new Set(); #styles = new Map();
   constructor(app) { this.app = app; }
   get #dir() { return this.app.vault.configDir; }
   getSnippetsFolder() { return `${this.#dir}/snippets`; }
@@ -329,6 +329,7 @@ export class App {
   updateTheme() { const light = this.getTheme() === "moonstone"; document.body.toggleClass("theme-light", light); document.body.toggleClass("theme-dark", !light); this.workspace.trigger("css-change"); }
   updateFontSize() { document.body.style.setProperty("--font-text-size", this.vault.getConfig("baseFontSize") + "px"); }
   updateAccentColor() {}
+  getWebviewPartition() { return `persist:vault-${this.appId}`; }
   updateInlineTitleDisplay() {}
   updateViewHeaderDisplay() {}
   updateRibbonDisplay() {}

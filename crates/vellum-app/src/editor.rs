@@ -791,7 +791,7 @@ mod tests {
     #[ignore = "measures time"]
     fn steps() {
         let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| 1 | 2 |\n\n> [!tip] Tip\n> body\n\n";
-        let mut text = part.repeat(1000 * 1024 / part.len());
+        let mut text = part.repeat(100 * 1024 / part.len());
         let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);

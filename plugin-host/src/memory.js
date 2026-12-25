@@ -38,7 +38,8 @@ export function memoryBackend(files) {
     async trash() { return false; },
     resourceUrl: (p) => "data:," + encodeURIComponent(p),
     async request({ url }) { throw new Error(`Network is off in tests: ${url}`); },
-    openExternal() {},
+    opened: [],
+    openExternal(url) { this.opened.push(url); },
     async openFile() {},
   };
 }

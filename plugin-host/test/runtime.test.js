@@ -122,6 +122,46 @@ test("rendered Markdown draws formulas, diagrams, footnotes and line breaks", as
   assert.deepEqual(r, { inline: 1, block: 3, money: true, code: "$code$", breaks: 1, gone: true, kept: true, foot: true, svg: 1, error: 1 });
 });
 
+test("links and addresses never take the page away", async () => {
+  const r = await inApp({ "A.md": "[[B#Two|b]] [w](https://example.com/x) <https://example.org>", "B.md": "# One\n\n# Two" }, `
+    const click = (el, init) => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ...init }));
+    const settle = () => new Promise((r) => setTimeout(r, 150)), { opened } = app.backend, said = [], at = location.href;
+    const leaf = app.workspace.getLeaf();
+    await leaf.openFile(file("A.md"));
+    const el = document.body.createDiv();
+    await o.MarkdownRenderer.render(app, await read("A.md"), el, "A.md", new o.Component());
+    for (const a of el.querySelectorAll("a")) click(a);
+    await settle();
+    const shown = app.workspace.getActiveFile().path;
+    const popup = window.open("https://example.net/popup");
+    window.location.href = "https://example.net/away";
+    await settle();
+    const own = new (class extends o.Plugin {})(app, { id: "p", name: "p" });
+    own.registerObsidianProtocolHandler("hey", (p) => said.push(p));
+    window.open("obsidian://hey?x=1%202");
+    window.open("obsidian://new?name=New&content=text&silent");
+    await settle();
+    return { opened, shown, popup, said, text: await read("New.md"), here: location.href === at };`);
+  assert.deepEqual(r, { opened: ["https://example.com/x", "https://example.org/", "https://example.net/popup", "https://example.net/away"], shown: "B.md", popup: null, said: [{ x: "1 2", action: "hey" }], text: "text", here: true });
+});
+
+test("ciphers and derived keys match Node's", async () => {
+  const node = await import("node:crypto"), key = Buffer.alloc(32, 7), run = (c, short) => {
+    const out = {};
+    for (const mode of ["cbc", "ctr", "gcm"]) {
+      const iv = Buffer.alloc(mode === "gcm" ? 12 : 16, 3), e = c.createCipheriv(`aes-256-${mode}`, key, iv);
+      if (mode === "gcm") e.setAAD(Buffer.from("more"));
+      const text = e.update("hé", "utf8", "hex") + e.update("llo", "utf8", "hex") + e.final("hex"), d = c.createDecipheriv(`aes-256-${mode}`, key, iv);
+      if (mode === "gcm") { d.setAAD(Buffer.from("more")); d.setAuthTag(e.getAuthTag()); }
+      out[mode] = [text, mode === "gcm" ? e.getAuthTag().toString("hex") : "", d.update(text, "hex", "utf8") + d.final("utf8")];
+    }
+    out.keys = [c.pbkdf2Sync("pass", "salt", 1000, 32, "sha256").toString("hex"), c.scryptSync("pass", "salt", 32).toString("hex")];
+    return out;
+  };
+  const code = `const Buffer = window.Buffer, key = Buffer.alloc(32, 7); return (${run.toString()})(require("crypto"));`;
+  assert.deepEqual(await inApp({ "A.md": "" }, code), run(node));
+});
+
 test("math loads on request", async () => {
   assert.equal(await inApp({ "A.md": "" }, `await o.loadMathJax(); const el = o.renderMath("x^2", true); await o.finishRenderMath(); return el.tagName;`), "MJX-CONTAINER");
 });

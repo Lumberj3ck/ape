@@ -62,7 +62,8 @@ pub fn shift(folds: &mut Vec<usize>, old: &str, new: &str) {
 pub fn arrow(ui: &Ui, line: egui::Rect, folded: bool, id: egui::Id, look: &Look) -> bool {
     let area = egui::Rect::from_center_size(pos2(line.left() - 10.0, line.center().y), vec2(16.0, line.height().min(28.0)));
     let near = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| line.y_range().contains(p.y) && (area.left() - 8.0..line.right()).contains(&p.x));
-    if !folded && !(near && ui.ui_contains_pointer()) {
+    let near = near && ui.ui_contains_pointer();
+    if !folded && !near {
         return false;
     }
     let response = ui.interact(area, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);

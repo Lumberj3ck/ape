@@ -3,6 +3,7 @@ import "./globals.js";
 import { install } from "./dom.js";
 import { moment } from "./base.js";
 import { App } from "./app.js";
+import { installLinks } from "./links.js";
 import "./shell.js";
 import { Buffer } from "buffer";
 import "./legacy.js";
@@ -16,6 +17,7 @@ window.vellumStart = async (backend) => {
   window.require = (name) => app.plugins.require(name);
   window.electron = window.require("electron");
   window.electronWindow = window.electron.remote.getCurrentWindow();
+  installLinks(app);
   await app.start();
   return app;
 };

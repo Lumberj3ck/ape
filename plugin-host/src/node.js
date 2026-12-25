@@ -13,6 +13,7 @@ import assert from "assert";
 import { decompress as brotliDecompress } from "brotli/decompress.js";
 import { apiVersion } from "./base.js";
 import { FS_CONSTANTS, makeFs } from "./fs.js";
+import { ciphers } from "./crypto.js";
 import { SIGNALS, childProcess, httpModule } from "./programs.js";
 
 const unavailable = (module) => new Proxy(function () {}, {
@@ -40,6 +41,7 @@ const digest = (h) => {
 };
 const algorithm = (n) => { const h = hashes[String(n).toLowerCase().replace("-", "")]; if (!h) throw new Error(`Unsupported hash: ${n}`); return h; };
 const cryptoModule = {
+  ...ciphers,
   webcrypto: crypto, subtle: crypto.subtle, randomUUID: () => crypto.randomUUID(), getRandomValues: (a) => crypto.getRandomValues(a),
   randomBytes: (n, cb) => { const b = buffer.Buffer.from(crypto.getRandomValues(new Uint8Array(n))); return cb ? queueMicrotask(() => cb(null, b)) : b; },
   randomInt: (a, b) => { const [lo, hi] = b === undefined ? [0, a] : [a, b]; return lo + Math.floor((crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32) * (hi - lo)); },
@@ -50,7 +52,7 @@ const cryptoModule = {
   timingSafeEqual: (a, b) => { if (a.length !== b.length) throw new RangeError("Input buffers must have the same byte length"); let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; },
 };
 
-const EMPTY = ["net", "tls", "dns", "http2", "stream/promises", "stream/web", "worker_threads", "readline", "tty", "vm", "v8", "perf_hooks", "diagnostics_channel", "inspector", "punycode", "util/types", "cluster", "dgram", "repl"];
+const EMPTY = ["net", "tls", "dns", "http2", "stream/promises", "stream/web", "worker_threads", "readline", "tty", "vm", "v8", "perf_hooks", "inspector", "punycode", "util/types", "cluster", "dgram", "repl"];
 
 /** Outgoing requests, sent once the caller has finished writing. */
 function httpClient(backend, protocol) {
@@ -82,7 +84,7 @@ function make(name, backend) {
   const home = () => window.process.env.HOME ?? backend.basePath;
   const inVault = (p) => (p === backend.basePath || p.startsWith(`${backend.basePath}/`) ? p.slice(backend.basePath.length + 1) : `../${p}`);
   switch (name) {
-    case "path": case "path/posix": return Object.assign(path, { posix: path, default: path });
+    case "path": case "path/posix": return Object.assign(path, { posix: path, default: path, win32: { ...path, sep: "\\", delimiter: ";", isAbsolute: (p) => /^([a-z]:)?[\\/]/i.test(p) } });
     case "events": return Object.assign(EventEmitter, { EventEmitter, default: EventEmitter, setMaxListeners() {}, getMaxListeners: () => 10, getEventListeners: () => [], errorMonitor: Symbol("events.errorMonitor") });
     case "buffer": return { ...buffer, default: buffer };
     case "util": return { ...util, TextEncoder, TextDecoder, default: util };
@@ -93,6 +95,13 @@ function make(name, backend) {
     case "crypto": return partly(name, cryptoModule);
     case "stream": return Object.assign(stream, { default: stream, EventEmitter });
     case "async_hooks": return { AsyncLocalStorage: class { #v; run(v, fn, ...a) { const old = this.#v; this.#v = v; try { return fn(...a); } finally { this.#v = old; } } getStore() { return this.#v; } enterWith(v) { this.#v = v; } exit(fn, ...a) { return this.run(undefined, fn, ...a); } }, AsyncResource: class { runInAsyncScope(fn, self, ...a) { return fn.apply(self, a); } } };
+    case "diagnostics_channel": {
+      // Nobody listens here.
+      const channel = (name) => ({ name, hasSubscribers: false, publish() {}, subscribe() {}, unsubscribe: () => false, bindStore() {}, unbindStore: () => false, runStores: (_, fn, self, ...a) => fn.apply(self, a) });
+      const run = (fn, _context, self, ...a) => fn.apply(self, a);
+      const tracingChannel = (name) => ({ hasSubscribers: false, ...Object.fromEntries(["start", "end", "asyncStart", "asyncEnd", "error"].map((k) => [k, channel(`tracing:${name}:${k}`)])), subscribe() {}, unsubscribe: () => false, traceSync: run, tracePromise: async (...a) => run(...a), traceCallback: (fn, _at, _context, self, ...a) => fn.apply(self, a) });
+      return { channel, tracingChannel, hasSubscribers: () => false, subscribe() {}, unsubscribe: () => false };
+    }
     case "timers/promises": return { setTimeout: (ms, v) => sleep(ms).then(() => v), setImmediate: (v) => sleep(0).then(() => v) };
     case "fs": case "original-fs": return makeFs(backend);
     case "fs/promises": return nodeModule("fs", backend).promises;

@@ -19,6 +19,8 @@
     "@lezer/highlight": "^1.2.5",
     "@lezer/lr": "^1.4.14",
     "@lezer/markdown": "^1.8.3",
+    "@noble/ciphers": "^2.5.0",
+    "@noble/hashes": "^2.5.1",
     "assert": "^2.1.0",
     "brotli": "^2.2.0",
     "browserify-zlib": "^0.2.0",
