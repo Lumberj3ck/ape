@@ -40,6 +40,42 @@ pub struct Plugins {
     pub full_access: bool,
 }
 
+/// What was open in a vault, to continue there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub tabs: Vec<OpenTab>,
+    pub active: usize,
+    /// The note shown next to the active one.
+    pub second: Option<String>,
+    pub left: bool,
+    pub right: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenTab {
+    pub path: String,
+    pub reading: bool,
+}
+
+impl Default for Session {
+    fn default() -> Session {
+        Session { tabs: Vec::new(), active: 0, second: None, left: true, right: true }
+    }
+}
+
+/// Every vault's session, in a file next to the settings. Not worth an error if it is damaged.
+pub fn sessions(settings: &Path) -> BTreeMap<PathBuf, Session> {
+    fs::read(settings.with_file_name("sessions.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+pub fn save_session(settings: &Path, vault: &Path, session: &Session) -> io::Result<()> {
+    let mut all = sessions(settings);
+    all.insert(vault.to_owned(), session.clone());
+    write(&settings.with_file_name("sessions.json"), &serde_json::to_vec_pretty(&all)?)
+}
+
 impl Default for Settings {
     fn default() -> Settings {
         Settings {

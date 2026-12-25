@@ -6,7 +6,7 @@ use crate::graph::Graph;
 use crate::images::is_picture;
 use crate::plugins::Host;
 use crate::reader::{self, Click, Reader};
-use crate::settings::{Settings, Theme, write};
+use crate::settings::{OpenTab, Session, Settings, Theme, save_session, sessions, write};
 use crate::theme::{self, Look};
 use crate::workspace::{RowKind, Workspace, is_canvas};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
@@ -30,6 +30,8 @@ pub struct App {
     readers: [Reader; 2],
     canvases: [Canvas; 2],
     split: Option<Split>,
+    /// As it was last written.
+    session: Session,
     addons: Addons,
     graph: Option<Graph>,
     side: Side,
@@ -141,6 +143,7 @@ impl App {
             readers: Default::default(),
             canvases: Default::default(),
             split: None,
+            session: Session::default(),
             addons: Addons::default(),
             graph: None,
             side: Side::Files,
@@ -172,10 +175,26 @@ impl App {
                 }
                 w.open_reading = self.settings.open_in_reading_view;
                 let start = self.settings.plugins.get(&w.root).is_some_and(|p| p.start_with_vault);
-                self.workspace = Some(w);
                 self.vault_error = None;
                 (self.graph, self.host, self.lists) = (None, None, Lists::default());
                 (self.readers, self.editors, self.canvases, self.split) = Default::default();
+                self.session = self.settings_file.as_ref().and_then(|f| sessions(f).remove(&w.root)).unwrap_or_default();
+                for tab in &self.session.tabs {
+                    if !w.root.join(&tab.path).is_file() {
+                        continue;
+                    }
+                    w.open(&tab.path, None);
+                    if let Some(t) = w.tabs.last_mut() {
+                        t.reading = tab.reading;
+                    }
+                }
+                let active = self.session.tabs.get(self.session.active).map(|t| &t.path);
+                w.active = w.tabs.iter().position(|t| Some(&t.path) == active).unwrap_or(0);
+                if let (Some(tab), Some(second)) = (w.tab(), self.session.second.clone()) {
+                    self.split = Some(Split { path: second, active: 0, was: tab.path.clone() });
+                }
+                (self.left, self.right) = (self.session.left, self.session.right);
+                self.workspace = Some(w);
                 self.addons = self.find_addons();
                 if start && self.measure_from.is_none() {
                     self.plugins(|_| Ok(()));
@@ -187,6 +206,23 @@ impl App {
                     w.error = self.vault_error.clone();
                 }
             }
+        }
+    }
+
+    fn keep_session(&mut self) {
+        let (Some(w), Some(file)) = (&mut self.workspace, &self.settings_file) else { return };
+        let session = Session {
+            tabs: w.tabs.iter().map(|t| OpenTab { path: t.path.clone(), reading: t.reading }).collect(),
+            active: w.active,
+            second: self.split.as_ref().map(|s| s.path.clone()),
+            left: self.left,
+            right: self.right,
+        };
+        if session != self.session {
+            if let Err(e) = save_session(file, &w.root, &session) {
+                eprintln!("vellum: could not remember the open notes: {e}");
+            }
+            self.session = session;
         }
     }
 
@@ -342,6 +378,7 @@ impl App {
         for action in actions {
             self.apply(&ctx, action);
         }
+        self.keep_session();
         let w = self.workspace.as_mut().unwrap();
         if let Some(wait) = w.autosave() {
             ctx.request_repaint_after(wait);
@@ -1495,6 +1532,35 @@ mod tests {
     }
 
     #[test]
+    fn open_notes_come_back() {
+        let (d, config) = (vault(), tempfile::tempdir().unwrap());
+        let file = config.path().join("settings.json");
+        let run = |ctx: &egui::Context, app: &mut App| {
+            for _ in 0..3 {
+                let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.show(ui));
+            }
+        };
+        let ctx = egui::Context::default();
+        let mut app = App::new(&ctx, Some(d.path().to_owned()), Some(file.clone()));
+        let w = app.workspace.as_mut().unwrap();
+        for p in ["Welcome.md", "Projects/Garden.md", "Projects/Engine.md"] {
+            w.open(p, None);
+        }
+        w.tabs[0].reading = true;
+        app.left = false;
+        app.run(&ctx, Command::Split);
+        run(&ctx, &mut app);
+        fs::remove_file(d.path().join("Welcome.md")).unwrap();
+        let mut app = App::new(&ctx, Some(d.path().to_owned()), Some(file.clone()));
+        run(&ctx, &mut app);
+        let w = app.workspace.as_ref().unwrap();
+        assert_eq!(w.tabs.iter().map(|t| t.path.as_str()).collect::<Vec<_>>(), ["Projects/Garden.md", "Projects/Engine.md"]);
+        assert_eq!((w.active, w.error.as_deref(), app.left, app.split.is_some()), (1, None, false, true));
+        fs::write(config.path().join("sessions.json"), "{").unwrap();
+        assert!(App::new(&ctx, Some(d.path().to_owned()), Some(file)).workspace.unwrap().tabs.is_empty());
+    }
+
+    #[test]
     fn canvas() {
         let d = vault();
         fs::write(d.path().join("Plan.canvas"), canvas::tests::SAMPLE).unwrap();
@@ -1613,7 +1679,9 @@ mod tests {
             }
             app.workspace.as_mut().unwrap().open("Big.md", None);
             let first = frame(&mut app, vec![]);
-            (0..5).for_each(|_| drop(frame(&mut app, vec![])));
+            for _ in 0..5 {
+                frame(&mut app, vec![]);
+            }
             let mut key = Vec::new();
             for _ in 0..15 {
                 key.push(frame(&mut app, vec![egui::Event::Text("x".into())]));

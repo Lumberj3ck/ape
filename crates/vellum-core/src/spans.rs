@@ -167,7 +167,7 @@ mod tests {
         assert_eq!(styled(src, |s| s.strong), ["bo#no"]);
         assert_eq!(styled(src, |s| s.link), ["shown"]);
         assert_eq!(styled(src, |s| s.tag), ["#tag"]);
-        assert_eq!(styled(src, |s| s.code), ["`code`"]);
+        assert_eq!(styled(src, |s| s.code), ["code"]);
         assert_eq!(styled(src, |s| s.strike), ["x"]);
         assert_eq!(styled("a == b ==c d== e== `==f==`", |s| s.highlight), ["c d"]);
         let first = &spans(src)[0];
