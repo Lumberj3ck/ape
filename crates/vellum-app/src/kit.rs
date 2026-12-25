@@ -98,7 +98,8 @@ pub fn galley(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> 
 pub fn section(ui: &mut Ui, title: &str, count: Option<usize>) {
     let c = colors(ui);
     ui.add_space(4.0);
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, title));
     let r = ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, title, bold(12.0), c.muted);
     if let Some(n) = count {
         ui.painter().text(pos2(r.right() + 7.0, rect.center().y), Align2::LEFT_CENTER, n, FontId::proportional(11.5), c.dim);

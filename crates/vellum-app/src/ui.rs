@@ -47,6 +47,8 @@ pub struct App {
     side: Side,
     left: bool,
     right: bool,
+    /// Whether there is room for both sidebars next to the note.
+    roomy: bool,
     lists: Lists,
     host: Option<Host>,
     sync: Sync,
@@ -197,6 +199,7 @@ impl App {
             side: Side::Files,
             left: true,
             right: true,
+            roomy: true,
             lists: Lists::default(),
             host: None,
             sync: Sync::default(),
@@ -433,7 +436,9 @@ impl App {
                 }
             });
         }
-        if self.right {
+        self.roomy = ctx.content_rect().width() >= 860.0;
+        let right = self.right && !w.tabs.is_empty() && (self.roomy || !self.left);
+        if right {
             egui::Panel::right("context").default_size(260.0).size_range(180.0..=480.0).frame(side(8)).show(ui, |ui| {
                 let strip = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.available_width(), kit::STRIP));
                 kit::drag_area(ui, strip, "drag context");
@@ -449,7 +454,7 @@ impl App {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c.panel)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            tabs(ui, w, self.graph.is_some(), !self.right, &mut actions);
+            tabs(ui, w, self.graph.is_some(), !right, &mut actions);
             messages(ui, w, &mut actions);
             let side = self.split.as_ref().map_or(0, |s| s.active);
             let active = w.active;
@@ -911,7 +916,13 @@ impl App {
                 return;
             }
             Command::LeftPanel => return self.left = !self.left,
-            Command::RightPanel => return self.right = !self.right,
+            Command::RightPanel => {
+                // In a small window it takes the place of the other one.
+                let hidden = !self.roomy && self.left;
+                self.right = hidden || !self.right;
+                self.left &= !hidden;
+                return;
+            }
             Command::LivePreview => Action::Settings(Settings { live_preview: !self.settings.live_preview, ..self.settings.clone() }),
             Command::Theme => {
                 let theme = if ctx.theme() == egui::Theme::Dark { Theme::Light } else { Theme::Dark };
@@ -1504,7 +1515,7 @@ fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, last: bool, actions: &mut Vec<A
     if last {
         let mut right = ui.new_child(egui::UiBuilder::new().max_rect(strip.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(Align::Center)));
         kit::window_buttons(&mut right);
-        if kit::button(&mut right, icon::PANEL_RIGHT, "Show right sidebar", false).clicked() {
+        if !w.tabs.is_empty() && kit::button(&mut right, icon::PANEL_RIGHT, "Show right sidebar", false).clicked() {
             actions.push(Action::Run(Command::RightPanel));
         }
         space.max.x = right.min_rect().left() - 8.0;
@@ -2502,6 +2513,22 @@ mod tests {
         app(&mut h).workspace.as_mut().unwrap().check_task("Chores.md", 2, "Sweep");
         assert!(workspace(&h).error.is_some());
         assert_eq!(fs::read_to_string(d.path().join("Chores.md")).unwrap(), "- [ ] Something else\n");
+    }
+
+    #[test]
+    fn small_windows_show_one_sidebar() {
+        let d = vault();
+        let mut h = start_at(d.path(), [700.0, 500.0], 1.0);
+        assert!(h.query_by_label("Show right sidebar").is_none(), "it is about a note");
+        app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
+        h.run_steps(3);
+        assert!(h.query_by_label("Files").is_some() && h.query_by_label("Outline").is_none());
+        h.get_by_label("Show right sidebar").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Files").is_none() && h.query_by_label("Outline").is_some());
+        h.get_by_label("Hide right sidebar").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Files").is_none() && h.query_by_label("Outline").is_none());
     }
 
     #[test]

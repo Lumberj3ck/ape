@@ -4,9 +4,10 @@ A native notes app that works on Obsidian vaults: plain Markdown files in a fold
 `.obsidian` settings where they make sense. "Vellum" is a working name.
 
 - **`vellum`** is the app: Rust, no web engine, one file.
-- **`vellum-plugins`** runs Obsidian's community plugins in a window of its own. It loads the
-  system's WebKitGTK, and only starts when plugins are used, so they cost nothing until then.
+- The best community plugins are being rebuilt as **features of the app**, see below.
 - **Add-ons** are Vellum's own plugins: small sandboxed WebAssembly programs inside the native app.
+- **`vellum-plugins`** runs Obsidian's community plugins themselves, in a window of its own. It is
+  meant to go away; for now PDF export needs it, and it only starts when it is used.
 
 It was made from public material: the published `obsidian.d.ts` API, the JSON Canvas
 specification, Obsidian's help pages, and the code of plugins. Obsidian's own code was not used.
@@ -37,7 +38,34 @@ replace, properties as a form, tags, backlinks, outline, bookmarks, quick switch
 Obsidian's operators, graph, canvas, Bases (table, cards, list, board), daily
 notes, templates, split view, saved workspaces, earlier versions, PDF export, changeable keys.
 
-`Ctrl+P` lists every command.
+`Ctrl+P` lists every command. The window has no frame from the desktop: drag it by the strip along
+the top, and resize it at its edges.
+
+## Features that came from plugins
+
+Written from scratch after what the plugins do, without their code. They read the same text in
+notes, so existing notes keep working.
+
+| Here | In place of | What is missing |
+|--|--|--|
+| Sync with Git, by hand or every few minutes | Git | branches, history and choosing single files |
+| `tasks` blocks, repeating tasks, done dates | Tasks | `by function`, regex, urgency, the edit window |
+| `dataview` blocks: TABLE, LIST, TASK | Dataview | `dataviewjs`, inline queries, FLATTEN, CALENDAR |
+| Calendar in the sidebar, with tasks that are due | Calendar | weekly notes |
+| Tables with Tab and Enter, columns, sorting | Advanced Tables | formulas |
+| Board view of a base | Kanban | the format of that plugin's own files |
+| Moving list items with what is below them | Outliner | zooming and dragging |
+| Adding a line to today's note (`Ctrl+Shift+N`) | QuickAdd | other targets, macros |
+| Renaming a tag everywhere (right click on it) | Tag Wrangler | |
+| Tidying up a note | Linter | everything but empty lines and spaces |
+| Recent notes first in the quick switcher | Recent Files | a list of its own |
+
+A query with something that is missing says so instead of showing a wrong answer. Not started:
+Excalidraw drawings, Templater scripts, encrypted or phone sync, AI plugins.
+
+**Licences.** Every plugin belongs to its author. Code may be taken over from MIT, ISC, BSD and
+Apache plugins if their notice is kept. GPL and AGPL code would put this whole app under that
+licence once it is distributed. Without a licence, nothing may be copied.
 
 ## Community plugins
 
@@ -80,13 +108,13 @@ from a virtual display without a graphics card, and other programs were running.
 
 | | |
 |--|--:|
-| Start to first frame | 67–147 ms, usually about 130 ms |
-| Memory, 10,000 notes / a tiny vault | 166–181 MB / 114 MB |
+| Start to first frame | 78–138 ms, usually about 119 ms |
+| Memory, 10,000 notes | 185 MB |
 | First scan of the vault, once | about 260 ms |
 | Load the saved index / check for changes | 50 ms / 45 ms |
 | Quick switcher, each key | 3 ms |
 | Search in all text | 32–48 ms |
-| Key press in a note of 10 KB / 100 KB / 1 MB | 2 ms / 18 ms / 190 ms |
+| Key press in a note of 10 KB / 100 KB / 1 MB | 2 ms / 13 ms / 190 ms |
 
 Obsidian was not measured, so these are not a comparison.
 
@@ -99,7 +127,7 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 
 | | |
 |--|--|
-| `~/.config/vellum` | settings, last vault, open notes |
+| `~/.config/vellum` | settings, last vault, open and recent notes |
 | `~/.cache/vellum` | index, which can be deleted |
 | `~/.local/share/vellum/versions` | earlier versions of notes, for 14 days |
 | `~/.local/share/vellum/secrets` | secrets saved by plugins, readable only by you, not encrypted |
