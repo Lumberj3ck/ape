@@ -3601,6 +3601,22 @@ mod tests {
         assert_eq!(&p.text()[at..at + 6], "Hello ");
         assert!(!p.text().contains('🌱'));
 
+        // Below a short text is its end.
+        let v2 = vault();
+        fs::write(v2.path().join("Short.md"), "Milk\nEggs").unwrap();
+        let mut q = Handset::new(Some(v2.path()), 1.0);
+        q.loaded();
+        q.tap("Files and more");
+        q.frames(15);
+        q.tap("Short");
+        q.frames(15);
+        q.finger(&[(200.0, 700.0), (200.0, 700.0)]);
+        assert_eq!((q.keyboard(), q.field().from), (Some(true), 9));
+        q.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 320.0, keyboard: true });
+        q.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+        q.finger(&[(24.0, 106.0), (24.0, 106.0)]);
+        assert_eq!((q.keyboard(), q.field().from), (Some(true), 0));
+
         // Closing the keyboard means to go on reading.
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 320.0, keyboard: true });
         assert!(p.h.query_by_label("Checkbox").is_some());

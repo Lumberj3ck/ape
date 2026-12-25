@@ -200,15 +200,24 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 galley
             };
             let under = ui.painter().add(egui::Shape::Noop);
+            let line_height = ui.fonts_mut(|f| f.row_height(&egui::FontSelection::Default.resolve(ui.style())));
             let mut output = egui::TextEdit::multiline(&mut tab.text)
                 .id(id)
                 .frame(egui::Frame::NONE)
                 .desired_width(width)
-                .desired_rows(24)
+                // A click anywhere below the text goes to its end.
+                .desired_rows(((ui.clip_rect().height() - 48.0) / line_height).max(4.0) as usize)
                 .lock_focus(true)
                 .hint_text("Start writing…")
                 .layouter(&mut layouter)
                 .show(ui);
+            // The toolkit leaves the cursor where it was when a finger is what gives it the focus.
+            if !focused && let Some(p) = output.response.interact_pointer_pos().filter(|_| output.response.clicked() && !output.response.double_clicked()) {
+                let range = CCursorRange::one(output.galley.cursor_from_pos(p - output.galley_pos));
+                output.state.cursor.set_char_range(Some(range));
+                output.state.clone().store(ui.ctx(), id);
+                output.cursor_range = Some(range);
+            }
             ui.painter().set(under, kit::boxes(ui, &output.galley, output.galley_pos, width, &look.colors));
             if output.response.changed() {
                 match fresh {

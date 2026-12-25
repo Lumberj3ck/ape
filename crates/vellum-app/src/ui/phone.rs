@@ -358,6 +358,8 @@ impl Phone {
                 _ => {}
             }
         }
+        // The toolkit has its own way to the keyboard, which closes it whenever a button is pressed.
+        ctx.output_mut(|o| o.ime = None);
         let field = self.typing.after(ctx, tab);
         let typing = self.typing.field.is_some();
         if let Some(field) = field {
