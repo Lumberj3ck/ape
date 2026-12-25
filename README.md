@@ -4,6 +4,8 @@ A native notes app that works on Obsidian vaults: plain Markdown files in a fold
 `.obsidian` settings where they make sense. "Vellum" is a working name.
 
 - **`vellum`** is the app: Rust, no web engine, one file.
+- **The Android app** is the same program with a layout for phones.
+- **Sync** between devices goes through a bucket of your own, encrypted end to end.
 - The best community plugins are being rebuilt as **features of the app**, see below.
 - **Add-ons** are Vellum's own plugins: small sandboxed WebAssembly programs inside the native app.
 - **`vellum-plugins`** runs Obsidian's community plugins themselves, in a window of its own. It is
@@ -31,6 +33,19 @@ programs in the same folder, or in `PATH`.
 Without a folder, `vellum` opens the vault used last. `--startup-time` prints the time to the
 first frame and exits.
 
+### Android
+
+```sh
+rustup target add aarch64-linux-android
+crates/vellum-android/build.sh              # target/android/vellum-<version>.apk
+crates/vellum-android/build.sh --install    # and onto a phone connected with adb
+```
+
+Needs the Android SDK (`~/Android/Sdk` or `ANDROID_HOME`) with build tools, a platform and an NDK,
+and a JDK. No Gradle. The file is signed with the debug key of the SDK unless `VELLUM_KEYSTORE` is
+set, see the top of the script; updates only install over a version signed with the same key. The
+app runs on Android 11 and newer.
+
 ## What it does
 
 Editor with live preview, reading view, tables, callouts, embeds, section folding, find and
@@ -41,6 +56,43 @@ notes, templates, split view, saved workspaces, earlier versions, PDF export, ch
 `Ctrl+P` lists every command. The window has no frame from the desktop: drag it by the strip along
 the top, and resize it at its edges.
 
+## Sync between devices
+
+Settings, Sync. It works with Cloudflare R2, Amazon S3, Backblaze B2 and other S3-compatible
+buckets, and takes the place of the plugin Remotely Save. The format is the one of that plugin with
+its encryption method "rclone crypt", so an existing bucket can be used, also together with
+Obsidian, and `rclone` can read it without this app.
+
+For R2: create a bucket, then an API token with "Object Read & Write" for this bucket only. Enter
+the S3 API address, the bucket, both keys, and a password of your own. "Set up another device" then
+shows a code for the camera of the phone, with everything but the password.
+
+- Contents and names of notes are encrypted on the device. The provider sees how many files there
+  are, how large they are, when they changed, and the name of the folder in the bucket. Without the
+  password nobody can get the notes back, you included.
+- It syncs on start, five seconds after changes, every five minutes, and when the phone app is left
+  or opened.
+- If a note changed on two devices, both changes are merged. Where they touch the same lines, both
+  versions are kept, the second one as "name (other version)". A change wins over a deletion.
+- What was deleted elsewhere goes to `.trash` in the vault. If more than half of the files would be
+  deleted, it asks first.
+- Hidden files stay on the device, except the settings for daily notes, templates, bookmarks and
+  property types. Files over 200 MB are left out.
+
+## Android
+
+Files on the left, properties and backlinks on the right: swipe, or use the buttons. Above the
+keyboard are undo, links, checkboxes, indenting and formatting. Hold a word to select it, and a
+file for its menu. Sharing text or a picture with Vellum adds it to today's note, and holding the
+app's icon offers a new note or a line for today.
+
+Vaults are in the app's own storage, which Android deletes together with the app, so set up sync.
+A folder that belongs to another app, such as an Obsidian vault in Documents, can be opened too;
+Android asks for access to all files then.
+
+Not on phones: Git, community plugins, PDF export, two notes side by side. There is no sync while
+the app is closed.
+
 ## Features that came from plugins
 
 Written from scratch after what the plugins do, without their code. They read the same text in
@@ -48,6 +100,7 @@ notes, so existing notes keep working.
 
 | Here | In place of | What is missing |
 |--|--|--|
+| Encrypted sync with a bucket | Remotely Save | Dropbox, OneDrive, WebDAV; choosing files |
 | Sync with Git, by hand or every few minutes | Git | branches, history and choosing single files |
 | `tasks` blocks, repeating tasks, done dates | Tasks | `by function`, regex, urgency, the edit window |
 | `dataview` blocks: TABLE, LIST, TASK | Dataview | `dataviewjs`, inline queries, FLATTEN, CALENDAR |
@@ -61,7 +114,7 @@ notes, so existing notes keep working.
 | Recent notes first in the quick switcher | Recent Files | a list of its own |
 
 A query with something that is missing says so instead of showing a wrong answer. Not started:
-Excalidraw drawings, Templater scripts, encrypted or phone sync, AI plugins.
+Excalidraw drawings, Templater scripts, AI plugins.
 
 **Licences.** Every plugin belongs to its author. Code may be taken over from MIT, ISC, BSD and
 Apache plugins if their notice is kept. GPL and AGPL code would put this whole app under that
@@ -130,18 +183,20 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 | `~/.config/vellum` | settings, last vault, open and recent notes |
 | `~/.cache/vellum` | index, which can be deleted |
 | `~/.local/share/vellum/versions` | earlier versions of notes, for 14 days |
+| `~/.config/vellum/buckets.json` | how vaults are synced, with keys and password, readable only by you, not encrypted |
+| `~/.local/share/vellum/sync` | what the last sync saw, with the text of notes, for merging |
 | `~/.local/share/vellum/secrets` | secrets saved by plugins, readable only by you, not encrypted |
 
 ## Not there
 
-- Obsidian Sync and Publish, which are private services.
+- Obsidian Sync and Publish, which are private services. An app for iPhones.
 - In the native app: pictures from the web (shown as links, since loading them tells the site),
   Obsidian themes, Mermaid diagrams, fully typeset formulas (shown as plain characters). The
   plugin window has the last three.
 - Vim mode, several windows, slides, audio recording, a map view for Bases,
   building Bases filters from a menu (edit them as text with `Ctrl+E`).
 - Fast typing in notes near 1 MB.
-- Only Linux has been tried.
+- On computers, only Linux has been tried.
 
 ## Tests
 

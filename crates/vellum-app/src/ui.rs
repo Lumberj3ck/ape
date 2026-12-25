@@ -3750,7 +3750,7 @@ mod tests {
         let mut p = Handset::new(None, 2.0);
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
         p.say(Message::Dark(false));
-        let mut shot = |p: &mut Handset, name: &str| p.h.render().unwrap().save(out.join(format!("phone-{name}.png"))).unwrap();
+        let shot = |p: &mut Handset, name: &str| p.h.render().unwrap().save(out.join(format!("phone-{name}.png"))).unwrap();
         shot(&mut p, "welcome");
         let mut p = Handset::new(Some(v.path()), 2.0);
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
