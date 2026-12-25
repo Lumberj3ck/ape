@@ -1,5 +1,6 @@
 //! An open vault: tabs, saving, and background work. Contains no drawing code.
 
+use crate::fold;
 use crate::canvas;
 use crate::settings::write as write_file;
 use serde_json::{Value, json};
@@ -38,6 +39,8 @@ pub struct Tab {
     /// What the editor should select, without scrolling to the middle as `jump` does.
     pub select: Option<Range<usize>>,
     pub reading: bool,
+    /// Headings, by their offset, whose sections are folded away.
+    pub folds: Vec<usize>,
     stamp: Stamp,
     edited_at: Instant,
 }
@@ -101,6 +104,36 @@ impl Tab {
         }
         let new = format!("{mark}{inner}{mark}");
         self.replace(start..end, &new, start + n..end + n);
+    }
+
+    /// Folds the section of a heading, or opens it again.
+    pub fn fold(&mut self, heading: usize) {
+        if let Some(i) = self.folds.iter().position(|f| *f == heading) {
+            self.folds.remove(i);
+        } else if let Some(range) = fold::section(&self.text, &self.note.headings, heading) {
+            self.folds.push(heading);
+            self.leave(&range);
+        }
+    }
+
+    /// Folds every section, or none.
+    pub fn fold_all(&mut self, fold: bool) {
+        self.folds.clear();
+        if fold {
+            let headings = self.note.headings.iter().map(|h| h.offset as usize);
+            self.folds = headings.filter(|h| fold::section(&self.text, &self.note.headings, *h).is_some()).collect();
+            for range in fold::hidden(&self.text, &self.note.headings, &self.folds) {
+                self.leave(&range);
+            }
+        }
+    }
+
+    /// Takes the cursor out of what was just folded, to the end of its heading.
+    fn leave(&mut self, range: &Range<usize>) {
+        if fold::hides(range, self.selection.start, &self.text) || fold::hides(range, self.selection.end, &self.text) {
+            let at = range.start - 1;
+            (self.cursor, self.selection, self.select) = (at, at..at, Some(at..at));
+        }
     }
 
     pub fn line(&self, at: usize) -> Range<usize> {
@@ -528,6 +561,7 @@ impl Workspace {
                     select,
                     // What a base shows is of more use than how it is written.
                     reading: self.open_reading || path.ends_with(".base"),
+                    folds: Vec::new(),
                     stamp,
                     edited_at: Instant::now(),
                 };

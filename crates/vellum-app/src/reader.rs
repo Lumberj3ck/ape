@@ -2,12 +2,13 @@
 
 use crate::addons::Addons;
 use crate::base;
+use crate::fold;
 use crate::images::{Images, Picture, is_picture};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, section};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::text_selection::LabelSelectionState;
-use eframe::egui::{self, Color32, CursorIcon, FontId, Frame, Margin, Pos2, RichText, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Color32, CursorIcon, FontId, Frame, Margin, Pos2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
@@ -108,10 +109,14 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
     }
     let blocks = reader.shown.as_ref().unwrap().2.clone();
     let jump = tab.jump.take().map(|at| {
+        fold::open(&mut tab.folds, &tab.text, &tab.note.headings, at);
         // The last heading at or before the place asked for.
         blocks.iter().rposition(|b| matches!(b, Block::Heading { offset, .. } if *offset <= at)).unwrap_or(0)
     });
     let from = env.index.find(&tab.path);
+    let mut toggle = None;
+    // The level of the folded heading that hides what comes.
+    let mut under = None;
     let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look, memory: &mut reader.memory, depth: 0, click: None, over: None, whole: false };
     egui::ScrollArea::vertical().id_salt(("reader", &tab.path)).auto_shrink(false).show(ui, |ui| {
         let space = ui.available_width();
@@ -123,6 +128,15 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 for (i, block) in blocks.iter().enumerate() {
+                    let heading = match block {
+                        Block::Heading { level, offset, .. } => Some((*level, *offset)),
+                        _ => None,
+                    };
+                    if under.is_some_and(|under| heading.is_none_or(|(level, _)| level > under)) {
+                        continue;
+                    }
+                    let folded = heading.is_some_and(|(_, at)| tab.folds.contains(&at));
+                    under = heading.filter(|_| folded).map(|(level, _)| level);
                     let known = reader.heights.get(&i).filter(|(w, _)| *w == width).map(|(_, h)| *h);
                     if let (Some(height), None) = (known, jump)
                         && !ui.is_rect_visible(egui::Rect::from_min_size(ui.cursor().min, vec2(width, height)))
@@ -135,6 +149,15 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
                         draw.block(ui, block, i == 0);
                     }).response.rect).inner;
                     reader.heights.insert(i, (width, rect.height()));
+                    if let Some((level, at)) = heading
+                        && (folded || fold::section(&tab.text, &tab.note.headings, at).is_some())
+                    {
+                        // Without the space above it.
+                        let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - look.heading(level) * 1.5), rect.max);
+                        if fold::arrow(ui, line, folded, ui.id().with(("fold", at)), look) {
+                            toggle = Some(at);
+                        }
+                    }
                     if jump == Some(i) {
                         ui.scroll_to_rect(rect, Some(egui::Align::TOP));
                     }
@@ -143,7 +166,12 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
             });
         });
     });
-    draw.click
+    let click = draw.click;
+    if let Some(at) = toggle {
+        tab.fold(at);
+        ui.ctx().request_repaint();
+    }
+    click
 }
 
 struct Draw<'a> {

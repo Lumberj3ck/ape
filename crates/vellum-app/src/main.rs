@@ -4,6 +4,7 @@ mod canvas;
 mod commands;
 mod editor;
 mod find;
+mod fold;
 mod graph;
 mod images;
 mod math;

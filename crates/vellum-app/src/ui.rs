@@ -200,6 +200,7 @@ impl App {
                     w.open(&tab.path, None);
                     if let Some(t) = w.tabs.last_mut() {
                         t.reading = tab.reading;
+                        t.folds = tab.folds.iter().filter_map(|i| Some(t.note.headings.get(*i)?.offset as usize)).collect();
                     }
                 }
                 let active = self.session.tabs.get(self.session.active).map(|t| &t.path);
@@ -226,7 +227,11 @@ impl App {
     fn keep_session(&mut self) {
         let (Some(w), Some(file)) = (&mut self.workspace, &self.settings_file) else { return };
         let session = Session {
-            tabs: w.tabs.iter().map(|t| OpenTab { path: t.path.clone(), reading: t.reading }).collect(),
+            tabs: w.tabs.iter().map(|t| OpenTab {
+                path: t.path.clone(),
+                reading: t.reading,
+                folds: t.folds.iter().filter_map(|f| t.note.headings.iter().position(|h| h.offset as usize == *f)).collect(),
+            }).collect(),
             active: w.active,
             second: self.split.as_ref().map(|s| s.path.clone()),
             left: self.left,
@@ -605,6 +610,15 @@ impl App {
                         Command::DeleteLine => tab.delete_lines(),
                         _ => tab.move_lines(command == Command::LineUp),
                     }
+                }
+                return;
+            }
+            Command::Fold | Command::FoldAll | Command::UnfoldAll => {
+                let tab = &mut w.tabs[active];
+                if command != Command::Fold {
+                    tab.fold_all(command == Command::FoldAll);
+                } else if let Some(h) = tab.note.headings.iter().rfind(|h| h.offset as usize <= tab.cursor) {
+                    tab.fold(h.offset as usize);
                 }
                 return;
             }
@@ -1601,6 +1615,42 @@ mod tests {
         assert!(app(&mut h).graph.is_none());
     }
 
+    #[test]
+    fn sections_fold() {
+        let d = vault();
+        let text = "# One\nfirst\n\n| a |\n|--|\n\n## Sub\ndeep needle\n\n# Two\nlast\n";
+        fs::write(d.path().join("F.md"), text).unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("F.md", None);
+        h.run_steps(4);
+        let two = text.find("# Two").unwrap();
+        command(&mut h, "fold or unfold current");
+        assert_eq!((workspace(&h).tab().unwrap().folds.clone(), workspace(&h).tab().unwrap().cursor), (vec![0], 0));
+        // Down goes to the next heading in sight, and up comes back.
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        assert_eq!(workspace(&h).tab().unwrap().cursor, two);
+        press(&mut h, Modifiers::NONE, Key::ArrowUp);
+        assert_eq!(workspace(&h).tab().unwrap().cursor, 5);
+        // The fold stays with its heading while text is typed around it.
+        type_text(&mut h, "!");
+        assert_eq!(workspace(&h).tab().unwrap().folds, [0]);
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        press(&mut h, Modifiers::COMMAND, Key::F);
+        type_text(&mut h, "needle");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert!(workspace(&h).tab().unwrap().folds.is_empty(), "a match is shown");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        command(&mut h, "fold all");
+        assert_eq!(workspace(&h).tab().unwrap().folds.len(), 3);
+        command(&mut h, "toggle reading");
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("deep needle").is_none() && h.query_by_label_contains("last").is_none());
+        h.get_all_by_label("Unfold section").last().unwrap().click();
+        h.run_steps(4);
+        assert_eq!(workspace(&h).tab().unwrap().folds.len(), 2);
+        assert!(workspace(&h).tab().unwrap().text == text.replacen("One", "One!", 1));
+    }
+
     fn export(h: &mut Test, to: &Path) {
         command(h, "export current note as pdf");
         let Some(Dialog::Pdf { to: field, .. }) = &mut app(h).dialog else { panic!("no dialog") };
@@ -1985,6 +2035,12 @@ mod tests {
         h.get_by_label_contains("⏵ Projects").click();
         h.run_steps(6);
         h.render().unwrap().save(out.join("editor.png")).unwrap();
+        let links = workspace(&h).tab().unwrap().text.find("## Links").unwrap();
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].fold(links);
+        h.hover_at(egui::pos2(600.0, 125.0));
+        h.run_steps(6);
+        h.render().unwrap().save(out.join("fold.png")).unwrap();
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].fold(links);
         press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
         type_text(&mut h, "welcome");
         until(&mut h, |w| w.found.as_ref().is_some_and(|f| f.query == "welcome"));

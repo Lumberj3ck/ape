@@ -57,6 +57,8 @@ pub struct Session {
 pub struct OpenTab {
     pub path: String,
     pub reading: bool,
+    /// Which headings are folded, counted from the first in the note.
+    pub folds: Vec<usize>,
 }
 
 impl Default for Session {

@@ -1,6 +1,7 @@
 //! The Markdown editor: styled source text in a readable column.
 
 use crate::addons::Addons;
+use crate::fold;
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, list_marker, plain_spans};
@@ -109,6 +110,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), old.job.text.clone()));
         state.set_undoer(undoer);
         state.store(ui.ctx(), id);
+        fold::shift(&mut tab.folds, &old.job.text, &tab.text);
     }
     let focused = ui.memory(|m| m.has_focus(id));
     if focused {
@@ -122,6 +124,14 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     } else {
         usize::MAX..usize::MAX
     };
+    // What is looked for must not stay hidden.
+    if !tab.folds.is_empty() {
+        let match_ = current.as_ref().filter(|_| *reveal).map(|m| m.start);
+        for at in [tab.jump, tab.select.as_ref().map(|s| s.end), match_].into_iter().flatten() {
+            fold::open(&mut tab.folds, &tab.text, &tab.note.headings, at);
+        }
+    }
+    let folded = fold::hidden(&tab.text, &tab.note.headings, &tab.folds);
     let version = (id, tab.version);
     let markdown = !tab.is_plain();
     let live = look.live && markdown;
@@ -140,7 +150,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             away.map(|p| (p.clone(), height(p))).collect()
         };
         let key = (id, tab.version, shown.clone(), (look.colors.text, look.size.to_bits(), look.live));
-        let drawn = place(&known, &shown);
+        let drawn = with_folds(place(&known, &shown), &folded);
         let same = |s: &Styled| s.key == key && s.drawn.len() == drawn.len() && s.drawn.iter().zip(&drawn).all(|(a, b)| a.1 == b.1 && a.0.range == b.0.range);
         if !styled.as_ref().is_some_and(same) {
             let (job, marks, formulas) = style(&tab.text, &tab.spans, &shown, &drawn, look, &|t| formula_width(ui, t, look));
@@ -152,6 +162,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             let before = tab.selection.clone();
             let heights_known = &*heights;
             let addons = &*env.addons;
+            let folds = &mut tab.folds;
             // What an edit made in this frame leads to, which the next one needs as well.
             let mut fresh = None;
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
@@ -162,7 +173,9 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                     let new = Rc::new(if live { find_parts(text, sections, addons) } else { Vec::new() });
                     let line = (look.size * 1.55).round();
                     let away = new.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
-                    styled.drawn = away.map(|p| (p.clone(), heights_known.get(&p.key).copied().unwrap_or(line))).collect();
+                    let away = away.map(|p| (p.clone(), heights_known.get(&p.key).copied().unwrap_or(line))).collect();
+                    fold::shift(folds, &styled.job.text, text);
+                    styled.drawn = with_folds(away, &fold::hidden(text, &note.headings, folds));
                     (styled.job, styled.marks, styled.formulas) = style(text, &spans, &shown, &styled.drawn, look, &|t| formula_width(ui, t, look));
                     styled.galley = None;
                     fresh = Some((note, spans, new));
@@ -201,8 +214,20 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                     None => tab.edited(),
                 }
             }
-            if let Some(range) = output.cursor_range {
+            if let Some(mut range) = output.cursor_range {
                 let place = |c: CCursor| byte_offset(&tab.text, c.index.0);
+                let at = place(range.primary);
+                if output.response.changed() {
+                    fold::open(&mut tab.folds, &tab.text, &tab.note.headings, at);
+                } else if let Some(hidden) = folded.iter().find(|r| tab.select.is_none() && tab.jump.is_none() && fold::hides(r, at, &tab.text)) {
+                    // Moving the cursor goes past what is folded.
+                    let to = if tab.cursor < hidden.start && hidden.end < tab.text.len() { hidden.end } else { hidden.start - 1 };
+                    let to = CCursor::new(tab.text[..to].chars().count());
+                    range = CCursorRange { primary: to, secondary: if range.is_empty() { to } else { range.secondary }, ..range };
+                    output.state.cursor.set_char_range(Some(range));
+                    output.state.clone().store(ui.ctx(), id);
+                    ui.ctx().request_repaint();
+                }
                 let (a, b) = (place(range.primary), place(range.secondary));
                 if tab.select.is_none() {
                     tab.cursor = a;
@@ -245,6 +270,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 }
             }
             let pointer = Pointer { at: output.response.hover_pos(), clicked: output.response.clicked() };
+            arrows(ui, tab, &output, width, look);
             let click = draw(ui, tab, styled, heights, memory, env, &output, width, pointer);
             if let Some(click) = click {
                 // The cursor went to what was clicked, which was not to edit it.
@@ -303,6 +329,47 @@ fn formula_width(ui: &Ui, text: &str, look: &Look) -> f32 {
     formula(ui, text, look).size().x
 }
 
+/// Adds folded sections to the parts, as parts of no height with nothing in them.
+fn with_folds(mut drawn: Vec<(Part, f32)>, folded: &[Range<usize>]) -> Vec<(Part, f32)> {
+    if !folded.is_empty() {
+        drawn.retain(|(p, _)| !folded.iter().any(|r| r.start < p.range.end && p.range.start < r.end));
+        drawn.extend(folded.iter().map(|r| (Part { range: r.clone(), blocks: Rc::default(), key: 0 }, 0.0)));
+        drawn.sort_by_key(|(p, _)| p.range.start);
+    }
+    drawn
+}
+
+/// Lets sections be folded with an arrow next to their heading.
+fn arrows(ui: &Ui, tab: &mut Tab, output: &egui::text_edit::TextEditOutput, width: f32, look: &Look) {
+    let mut headings = tab.note.headings.iter().map(|h| h.offset as usize).peekable();
+    let (mut start, mut toggle) = (0, None);
+    for row in &output.galley.rows {
+        let Some(next) = headings.peek() else { break };
+        let rest = &tab.text[start..];
+        let end = start + rest.char_indices().nth(row.char_count_including_newline().0).map_or(rest.len(), |(i, _)| i);
+        if *next < end {
+            let at = *next;
+            while headings.next_if(|h| *h < end).is_some() {}
+            let rect = row.rect().translate(output.galley_pos.to_vec2());
+            let line = egui::Rect::from_x_y_ranges(output.galley_pos.x..=output.galley_pos.x + width, rect.y_range());
+            if rect.height() > 0.0 && ui.is_rect_visible(line) && fold::section(&tab.text, &tab.note.headings, at).is_some() {
+                let folded = tab.folds.contains(&at);
+                if fold::arrow(ui, line, folded, output.response.id.with(("fold", at)), look) {
+                    toggle = Some(at);
+                }
+                if folded {
+                    ui.painter().text(rect.right_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, "…", FontId::proportional(look.size), look.colors.dim);
+                }
+            }
+        }
+        start = end;
+    }
+    if let Some(at) = toggle {
+        tab.fold(at);
+        ui.ctx().request_repaint();
+    }
+}
+
 /// Draws parts, bullets and checkboxes in the room left for them.
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -321,7 +388,7 @@ fn draw(
         let rect = row.rect().translate(origin);
         let visible = ui.is_rect_visible(rect.expand2(egui::vec2(width, 1.0)));
         while let Some((i, (part, height))) = drawn.next_if(|(_, (p, _))| p.range.start < end || end == tab.text.len()) {
-            if !visible {
+            if !visible || part.blocks.is_empty() {
                 continue;
             }
             let space = egui::Rect::from_min_size(egui::pos2(origin.x, rect.top()), egui::vec2(width, *height));
@@ -724,7 +791,7 @@ mod tests {
     #[ignore = "measures time"]
     fn steps() {
         let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| 1 | 2 |\n\n> [!tip] Tip\n> body\n\n";
-        let mut text = part.repeat(100 * 1024 / part.len());
+        let mut text = part.repeat(1000 * 1024 / part.len());
         let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);

@@ -56,6 +56,9 @@ pub enum Command {
     Code,
     CopyLink,
     Pdf,
+    Fold,
+    FoldAll,
+    UnfoldAll,
 }
 
 pub struct Info {
@@ -124,6 +127,9 @@ commands! {
     Code "code" "Toggle code" "" true;
     CopyLink "copy-link" "Copy link to current note" "" true;
     Pdf "export-pdf" "Export current note as PDF" "" true;
+    Fold "toggle-fold" "Fold or unfold current section" "Ctrl+Shift+OpenBracket" true;
+    FoldAll "fold-all" "Fold all sections" "" true;
+    UnfoldAll "unfold-all" "Unfold all sections" "" true;
     OpenVault "open-vault" "Open another vault" "" false;
 }
 
