@@ -1,0 +1,250 @@
+import * as cmState from "@codemirror/state";
+import * as cmView from "@codemirror/view";
+import * as cmLanguage from "@codemirror/language";
+import * as cmCommands from "@codemirror/commands";
+import * as cmSearch from "@codemirror/search";
+import * as cmAutocomplete from "@codemirror/autocomplete";
+import * as cmLint from "@codemirror/lint";
+import * as lezerCommon from "@lezer/common";
+import * as lezerLr from "@lezer/lr";
+import * as lezerHighlight from "@lezer/highlight";
+import * as base from "./base.js";
+import * as ui from "./ui.js";
+import * as markdown from "./markdown.js";
+import * as vault from "./vault.js";
+import * as workspace from "./workspace.js";
+import * as values from "./values.js";
+import { tokenClassNodeProp } from "./language.js";
+import { nodeModule } from "./node.js";
+
+const { Component, Events, Keymap, Scope } = base;
+
+export class SecretStorage extends Events {
+  #secrets = new Map();
+  setSecret(id, v) { this.#secrets.set(id, v); this.trigger("change", id); }
+  getSecret(id) { return this.#secrets.get(id) ?? null; }
+  listSecrets() { return [...this.#secrets.keys()]; }
+}
+export class RenderContext { constructor(app) { this.app = app; this.hoverPopover = null; } }
+
+class ViewRegistry extends Events {
+  viewByType = { markdown: (leaf) => new workspace.MarkdownView(leaf) };
+  typeByExtension = { md: "markdown" };
+  registerView(type, make) { if (this.viewByType[type]) throw new Error(`View type “${type}” is already registered`); this.viewByType[type] = make; }
+  unregisterView(type) { delete this.viewByType[type]; }
+  getViewCreatorByType(type) { return this.viewByType[type]; }
+  getTypeByExtension(e) { return this.typeByExtension[e]; }
+  isExtensionRegistered(e) { return e in this.typeByExtension; }
+  registerExtensions(list, type) { for (const e of list) this.typeByExtension[e] = type; this.trigger("extensions-updated"); }
+  unregisterExtensions(list) { for (const e of list) delete this.typeByExtension[e]; this.trigger("extensions-updated"); }
+}
+
+class Commands {
+  commands = {}; editorCommands = {};
+  constructor(app) { this.app = app; }
+  addCommand(c) { this.commands[c.id] = c; if (c.editorCallback || c.editorCheckCallback) this.editorCommands[c.id] = c; }
+  removeCommand(id) { delete this.commands[id]; delete this.editorCommands[id]; }
+  findCommand(id) { return this.commands[id]; }
+  listCommands() { return Object.values(this.commands).filter((c) => this.#call(c, true)); }
+  executeCommandById(id) { const c = this.commands[id]; return c ? this.executeCommand(c) : false; }
+  executeCommand(c) { return this.#call(c, true) && (this.#call(c, false), true); }
+  #call(c, checking) {
+    const view = this.app.workspace.activeEditor;
+    if (c.editorCheckCallback) return view ? c.editorCheckCallback(checking, view.editor, view) !== false : false;
+    if (c.checkCallback) { const r = c.checkCallback(checking); return checking ? !!r : true; }
+    if (c.editorCallback) { if (!view) return false; if (!checking) c.editorCallback(view.editor, view); return true; }
+    if (!checking) c.callback?.();
+    return !!c.callback;
+  }
+}
+
+class SettingModal extends ui.Modal {
+  pluginTabs = []; settingTabs = []; activeTab = null;
+  constructor(app) { super(app); this.modalEl.addClass("mod-settings"); this.tabHeadersEl = this.contentEl.createDiv("vertical-tab-header"); this.tabContentContainer = this.contentEl.createDiv("vertical-tab-content-container"); }
+  addSettingTab(tab) { this.pluginTabs.push(tab); }
+  removeSettingTab(tab) { if (this.activeTab === tab) this.closeActiveTab(); this.pluginTabs.remove(tab); }
+  openTabById(id) { const tab = [...this.settingTabs, ...this.pluginTabs].find((t) => t.id === id); if (tab) this.openTab(tab); return tab ?? null; }
+  openTab(tab) { this.closeActiveTab(); this.activeTab = tab; this.tabContentContainer.appendChild(tab.containerEl); tab.display(); }
+  closeActiveTab() { this.activeTab?.hide(); this.activeTab?.containerEl.detach(); this.activeTab = null; }
+  onOpen() {
+    this.tabHeadersEl.empty();
+    for (const t of this.pluginTabs) this.tabHeadersEl.createDiv({ cls: "vertical-tab-nav-item", text: t.name }).addEventListener("click", () => this.openTab(t));
+  }
+  onClose() { this.closeActiveTab(); }
+}
+
+/** Plugins compiled to ES5 call their base class as a function, which a class forbids. */
+function callable(C) {
+  function Callable(...args) { return Reflect.construct(C, args, new.target ?? this?.constructor ?? Callable); }
+  Object.defineProperty(Callable, "name", { value: C.name });
+  Object.setPrototypeOf(Callable, C);
+  Callable.prototype = C.prototype;
+  Object.defineProperty(C.prototype, "constructor", { value: Callable, writable: true, configurable: true });
+  return Callable;
+}
+const obsidianModule = { ...base, ...ui, ...markdown, ...vault, ...workspace, ...values, SecretStorage, RenderContext };
+for (const [name, v] of Object.entries(obsidianModule)) if (typeof v === "function" && /^class\b/.test(Function.prototype.toString.call(v))) obsidianModule[name] = callable(v);
+
+export class Plugin extends Component {
+  #data = null;
+  constructor(app, manifest) { super(); this.app = app; this.manifest = manifest; }
+  get #dir() { return this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`; }
+  addRibbonIcon(icon, title, fn) {
+    const el = this.app.workspace.leftRibbon.addRibbonItemButton(`${this.manifest.id}:${title}`, icon, title, fn);
+    this.register(() => el.detach());
+    return el;
+  }
+  addStatusBarItem() { const el = this.app.statusBar.containerEl.createDiv(`status-bar-item plugin-${this.manifest.id}`); this.register(() => el.detach()); return el; }
+  addCommand(c) {
+    c.id = c.id.startsWith(this.manifest.id + ":") ? c.id : `${this.manifest.id}:${c.id}`;
+    c.name = `${this.manifest.name}: ${c.name}`;
+    this.app.commands.addCommand(c);
+    this.register(() => this.app.commands.removeCommand(c.id));
+    return c;
+  }
+  removeCommand(id) { this.app.commands.removeCommand(`${this.manifest.id}:${id}`); }
+  addSettingTab(tab) { tab.id ??= this.manifest.id; tab.name ??= this.manifest.name; this.app.setting.addSettingTab(tab); this.register(() => this.app.setting.removeSettingTab(tab)); }
+  registerView(type, make) { this.app.viewRegistry.registerView(type, make); this.register(() => { this.app.workspace.detachLeavesOfType(type); this.app.viewRegistry.unregisterView(type); }); }
+  registerExtensions(list, type) { this.app.viewRegistry.registerExtensions(list, type); this.register(() => this.app.viewRegistry.unregisterExtensions(list)); }
+  registerHoverLinkSource() {}
+  registerPropertyType() {}
+  registerCliHandler() {}
+  registerBasesView() { return false; }
+  registerMarkdownPostProcessor(fn, order) { markdown.MarkdownPreviewRenderer.registerPostProcessor(fn, order); this.register(() => markdown.MarkdownPreviewRenderer.unregisterPostProcessor(fn)); return fn; }
+  registerMarkdownCodeBlockProcessor(lang, fn, order) { return this.registerMarkdownPostProcessor(markdown.MarkdownPreviewRenderer.createCodeBlockPostProcessor(lang, fn), order ?? -100); }
+  registerEditorExtension(ext) {
+    const ws = this.app.workspace;
+    ws.editorExtensions.push(ext);
+    ws.updateOptions();
+    this.register(() => { ws.editorExtensions.remove(ext); ws.updateOptions(); });
+  }
+  registerObsidianProtocolHandler(action, fn) { this.app.protocolHandlers.set(action, fn); this.register(() => this.app.protocolHandlers.delete(action)); }
+  registerEditorSuggest(s) { this.app.workspace.editorSuggest.addSuggest(s); this.register(() => this.app.workspace.editorSuggest.removeSuggest(s)); }
+  async loadData() {
+    const path = `${this.#dir}/data.json`, { adapter } = this.app.vault;
+    return (await adapter.exists(path)) ? JSON.parse(await adapter.read(path)) : null;
+  }
+  async saveData(data) { await this.app.vault.adapter.mkdir(this.#dir); await this.app.vault.adapter.write(`${this.#dir}/data.json`, JSON.stringify(data, null, 2)); }
+  onUserEnable() {}
+}
+obsidianModule.Plugin = callable(Plugin);
+
+const language = { ...cmLanguage, tokenClassNodeProp };
+
+class Plugins {
+  plugins = {}; manifests = {}; enabledPlugins = new Set();
+  constructor(app) { this.app = app; }
+  getPlugin(id) { return this.plugins[id] ?? null; }
+  isEnabled() { return true; }
+  getPluginFolder() { return `${this.app.vault.configDir}/plugins`; }
+  /** Runs a plugin's bundle and starts it. */
+  async load(manifest, code, css) {
+    const module = { exports: {} };
+    // The page is the plugin's sandbox: it reaches the disk and network only through the backend.
+    new Function("require", "module", "exports", "global", "process", `${code}\n//# sourceURL=plugin:${encodeURIComponent(manifest.id)}`)(
+      (name) => this.require(name), module, module.exports, window, nodeModule("process", this.app.backend));
+    manifest.dir ??= `${this.getPluginFolder()}/${manifest.id}`;
+    const Main = module.exports.default ?? module.exports;
+    if (typeof Main !== "function") throw new Error("The plugin does not export a class");
+    const plugin = new Main(this.app, manifest);
+    if (!(plugin instanceof Plugin)) throw new Error("The plugin's class does not extend Plugin");
+    this.manifests[manifest.id] = manifest;
+    this.plugins[manifest.id] = plugin;
+    this.enabledPlugins.add(manifest.id);
+    if (css) { const style = document.head.createEl("style", { text: css }); plugin.register(() => style.remove()); }
+    try { await plugin.load(); } catch (e) { this.unload(manifest.id); throw e; }
+    return plugin;
+  }
+  unload(id) { const p = this.plugins[id]; delete this.plugins[id]; this.enabledPlugins.delete(id); p?.unload(); }
+  async disablePlugin(id) { this.unload(id); }
+  async enablePlugin() {}
+  require(name) {
+    const found = {
+      obsidian: obsidianModule, "@codemirror/state": cmState, "@codemirror/view": cmView, "@codemirror/language": language, "@codemirror/commands": cmCommands,
+      "@codemirror/search": cmSearch, "@codemirror/autocomplete": cmAutocomplete, "@codemirror/lint": cmLint, "@lezer/common": lezerCommon, "@lezer/lr": lezerLr, "@lezer/highlight": lezerHighlight,
+    }[name] ?? nodeModule(name, this.app.backend);
+    if (!found) throw new Error(`Cannot find module '${name}'`);
+    return found;
+  }
+}
+
+const CORE = ["audio-recorder", "backlink", "bases", "bookmarks", "canvas", "command-palette", "daily-notes", "editor-status", "file-explorer", "file-recovery", "footnotes", "global-search", "graph", "markdown-importer", "note-composer", "outgoing-link", "outline", "page-preview", "properties", "publish", "random-note", "slash-command", "slides", "switcher", "sync", "tag-pane", "templates", "webviewer", "word-count", "workspaces", "zk-prefixer"];
+/** The built-in features live in the native app, so here they all read as turned off. */
+class InternalPlugins extends Events {
+  config = {}; plugins = {};
+  constructor(app) {
+    super();
+    for (const id of CORE) {
+      const instance = { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false };
+      this.plugins[id] = { id, enabled: false, instance, views: {}, commands: {}, _loaded: false, manager: this, async enable() {}, disable() {}, loadData: async () => null, saveData: async () => {}, addChild: (c) => c, register() {}, on: () => null };
+    }
+  }
+  getPluginById(id) { return this.plugins[id] ?? null; }
+  getEnabledPluginById(id) { return this.plugins[id]?.enabled ? this.plugins[id].instance : null; }
+  getEnabledPlugins() { return Object.values(this.plugins).filter((p) => p.enabled); }
+  requestSaveConfig() {}
+}
+
+export class App {
+  lastEvent = null; protocolHandlers = new Map(); isMobile = false; appId = "vellum";
+  constructor(backend) {
+    this.backend = backend;
+    this.scope = new Scope();
+    this.keymap = new Keymap(this.scope);
+    this.vault = new vault.Vault(new vault.FileSystemAdapter(backend));
+    this.metadataCache = new vault.MetadataCache(this, this.vault);
+    this.fileManager = new vault.FileManager(this);
+    this.viewRegistry = new ViewRegistry();
+    this.dom = { appContainerEl: createDiv("app-container") };
+    this.workspace = new workspace.Workspace(this);
+    this.statusBar = { containerEl: createDiv("status-bar") };
+    this.dom.appContainerEl.append(this.workspace.containerEl, this.statusBar.containerEl);
+    this.commands = new Commands(this);
+    this.setting = new SettingModal(this);
+    this.plugins = new Plugins(this);
+    this.secretStorage = new SecretStorage();
+    this.renderContext = new RenderContext(this);
+    this.internalPlugins = new InternalPlugins(this);
+    this.customCss = { theme: "", themes: {}, snippets: [], enabledSnippets: new Set(), getSnippetsFolder: () => `${this.vault.configDir}/snippets`, setCssEnabledStatus() {}, readSnippets() {}, requestLoadSnippets() {} };
+    this.hotkeyManager = { customKeys: {}, defaultKeys: {}, getHotkeys: () => undefined, getDefaultHotkeys: (id) => this.commands.commands[id]?.hotkeys, setHotkeys() {}, removeHotkeys() {}, addDefaultHotkeys() {}, removeDefaultHotkeys() {}, printHotkeyForCommand: () => "", bake() {}, save() {}, load() {} };
+    this.metadataTypeManager = { properties: {}, types: {}, registeredTypeWidgets: {}, getAllProperties: () => this.metadataCache.getAllPropertyInfos(), getPropertyInfo: () => undefined, getAssignedType: () => null, getAssignedWidget: () => null, getTypeInfo: () => ({ expected: { type: "text" }, inferred: { type: "text" } }), setType() {}, on: () => null, off() {}, offref() {}, trigger() {} };
+    this.embedRegistry = { embedByExtension: { md: (info, file, subpath) => new workspace.MarkdownEmbed(info, file, subpath) }, registerExtension(e, fn) { this.embedByExtension[e] = fn; }, registerExtensions(l, fn) { for (const e of l) this.embedByExtension[e] = fn; }, unregisterExtension(e) { delete this.embedByExtension[e]; }, unregisterExtensions(l) { for (const e of l) delete this.embedByExtension[e]; }, isExtensionRegistered(e) { return e in this.embedByExtension; }, getEmbedCreator(f) { return this.embedByExtension[f.extension]; }, on: () => null, off() {}, offref() {}, trigger() {} };
+    this.foldManager = { load: () => null, save() {} };
+    this.dragManager = { handleDrag() {}, handleDrop() {}, dragFile: () => null, dragLink: () => null, onDragStart() {}, draggable: null, setAction() {} };
+    obsidianModule.request = async (r) => (await this.#request(r)).text;
+    obsidianModule.requestUrl = (r) => {
+      const p = this.#request(r);
+      for (const key of ["text", "json", "arrayBuffer"]) Object.defineProperty(p, key, { get: () => p.then((x) => x[key]) });
+      return p;
+    };
+  }
+  async #request(r) {
+    const o = typeof r === "string" ? { url: r } : r, res = await this.backend.request({ method: "GET", ...o });
+    if (res.status >= 400 && o.throw !== false) throw Object.assign(new Error(`Request failed, status ${res.status}`), { status: res.status, headers: res.headers });
+    const text = new TextDecoder().decode(res.body);
+    return { status: res.status, headers: res.headers, arrayBuffer: res.body, text, get json() { return JSON.parse(text); } };
+  }
+  isDarkMode() { return document.body.hasClass("theme-dark"); }
+  getTheme() { return this.vault.getConfig("theme"); }
+  setTheme(theme) { this.vault.setConfig("theme", theme); this.updateTheme(); }
+  changeTheme(theme) { this.setTheme(theme); }
+  updateTheme() { const light = this.getTheme() === "moonstone"; document.body.toggleClass("theme-light", light); document.body.toggleClass("theme-dark", !light); this.workspace.trigger("css-change"); }
+  updateFontSize() { document.body.style.setProperty("--font-text-size", this.vault.getConfig("baseFontSize") + "px"); }
+  updateAccentColor() {}
+  updateInlineTitleDisplay() {}
+  updateViewHeaderDisplay() {}
+  updateRibbonDisplay() {}
+  getAccentColor() { return "#78beaa"; }
+  loadLocalStorage(k) { const v = localStorage.getItem(`${this.appId}-${k}`); return v && JSON.parse(v); }
+  saveLocalStorage(k, v) { v == null ? localStorage.removeItem(`${this.appId}-${k}`) : localStorage.setItem(`${this.appId}-${k}`, JSON.stringify(v)); }
+  openWithDefaultApp() { return Promise.reject(new Error("Not available yet")); }
+  showInFolder() {}
+  async start() {
+    this.vault.loadEntries(await this.backend.entries());
+    await this.metadataCache.indexAll();
+    document.body.addClass("is-linux", "is-focused");
+    this.updateTheme();
+    this.updateFontSize();
+    document.body.appendChild(this.dom.appContainerEl);
+  }
+}
