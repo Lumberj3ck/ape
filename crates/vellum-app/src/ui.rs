@@ -3614,7 +3614,11 @@ mod tests {
         q.finger(&[(200.0, 700.0), (200.0, 700.0)]);
         assert_eq!((q.keyboard(), q.field().from), (Some(true), 9));
         q.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 320.0, keyboard: true });
+        // A touch that was meant for the keyboard.
+        q.finger(&[(200.0, 800.0), (200.0, 800.0)]);
+        assert_eq!(q.keyboard(), Some(true));
         q.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+        q.frames(30);
         q.finger(&[(24.0, 106.0), (24.0, 106.0)]);
         assert_eq!((q.keyboard(), q.field().from), (Some(true), 0));
 
@@ -3635,6 +3639,10 @@ mod tests {
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 320.0, keyboard: true });
         assert!(p.h.query_by_label("Checkbox").is_some());
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+        p.frames(3);
+        // It could still come back.
+        assert!(p.h.query_by_label("Checkbox").is_some());
+        p.frames(30);
         assert!(p.h.query_by_label("Checkbox").is_none() && p.h.query_by_label("New note").is_some());
         // It is saved when the app is left.
         p.say(Message::Pause);
@@ -3842,14 +3850,15 @@ mod tests {
         shot(&mut p, "typing");
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
         p.say(Message::Dark(true));
+        p.frames(30);
         p.tap("Go to note");
         shot(&mut p, "switcher");
         p.say(Message::Back);
         app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Sync, filter: String::new(), capture: None });
-        p.frames(4);
+        p.frames(30);
         shot(&mut p, "sync");
         app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Appearance, filter: String::new(), capture: None });
-        p.frames(4);
+        p.frames(30);
         shot(&mut p, "settings");
         p.say(Message::Back);
         p.tap("More");

@@ -279,6 +279,8 @@ pub struct Phone {
     pub(super) drawer: Option<Drawer>,
     /// Whether the keyboard was asked for, and whether it is there.
     keyboard: (bool, bool),
+    /// When the keyboard went away by itself. Sometimes it comes back at once.
+    closed: Option<f64>,
     /// When the last text field lost the focus, and the frames since.
     idle: Option<(f64, u32)>,
     /// Touches that came after something that is not typed yet.
@@ -303,6 +305,7 @@ impl Phone {
             keys: Vec::new(),
             drawer: None,
             keyboard: (false, false),
+            closed: None,
             idle: None,
             held: Vec::new(),
             dark: None,
@@ -320,19 +323,18 @@ impl Phone {
     /// Adds what the system said to the input of a frame.
     pub fn input(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
         let mut touches = std::mem::take(&mut self.held);
+        let now = raw.time.unwrap_or_default();
         for message in self.inbox.try_iter() {
             match message {
+                // It can take a moment until Android gives the keyboard the touches on it.
+                Message::Touch(t) if t.phase == egui::TouchPhase::Start && self.keyboard.1 && t.at.y > ctx.viewport_rect().bottom() - self.edges.bottom => {}
                 Message::Touch(t) => touches.push(t),
                 Message::Edges { left, right, top, bottom, keyboard } => {
                     self.edges = MarginF32 { left, right, top, bottom };
-                    if self.keyboard == (true, true) && !keyboard {
-                        // Closed by the user, who wants to read.
-                        self.keyboard.0 = false;
-                        ctx.memory_mut(|m| {
-                            if let Some(id) = m.focused() {
-                                m.surrender_focus(id);
-                            }
-                        });
+                    if keyboard {
+                        self.closed = None;
+                    } else if self.keyboard == (true, true) {
+                        self.closed = Some(now);
                     }
                     self.keyboard.1 = keyboard;
                 }
@@ -347,6 +349,19 @@ impl Phone {
                 Message::Cut => raw.events.push(Event::Cut),
                 Message::Dark(dark) => self.system_dark = Some(dark),
                 other => self.news.push(other),
+            }
+        }
+        if let Some(since) = self.closed {
+            if now - since > 0.3 {
+                // Closed by the user, who wants to read.
+                (self.closed, self.keyboard.0) = (None, false);
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
         raw.safe_area_insets = Some(egui::SafeAreaInsets(self.edges));
