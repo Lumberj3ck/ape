@@ -35,6 +35,7 @@ struct Styled {
     /// Parts drawn as blocks, in room that the text leaves for them.
     drawn: Vec<(Part, f32)>,
     marks: Vec<Mark>,
+    formulas: Vec<Formula>,
     job: LayoutJob,
     galley: Option<Laid>,
 }
@@ -62,6 +63,12 @@ struct Part {
     blocks: Rc<Vec<Block>>,
     /// Made from the source, so that an edit elsewhere does not change it.
     key: u64,
+}
+
+/// A formula drawn before the place it is written at.
+struct Formula {
+    at: usize,
+    shown: String,
 }
 
 /// A bullet, or a checkbox with the place of its `[ ]`.
@@ -136,8 +143,8 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         let drawn = place(&known, &shown);
         let same = |s: &Styled| s.key == key && s.drawn.len() == drawn.len() && s.drawn.iter().zip(&drawn).all(|(a, b)| a.1 == b.1 && a.0.range == b.0.range);
         if !styled.as_ref().is_some_and(same) {
-            let (job, marks) = style(&tab.text, &tab.spans, &shown, &drawn, look);
-            *styled = Some(Styled { key, drawn, marks, job, galley: None });
+            let (job, marks, formulas) = style(&tab.text, &tab.spans, &shown, &drawn, look, &|t| formula_width(ui, t, look));
+            *styled = Some(Styled { key, drawn, marks, formulas, job, galley: None });
         }
         let styled = styled.as_mut().unwrap();
         ui.add_space(16.0);
@@ -156,7 +163,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                     let line = (look.size * 1.55).round();
                     let away = new.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
                     styled.drawn = away.map(|p| (p.clone(), heights_known.get(&p.key).copied().unwrap_or(line))).collect();
-                    (styled.job, styled.marks) = style(text, &spans, &shown, &styled.drawn, look);
+                    (styled.job, styled.marks, styled.formulas) = style(text, &spans, &shown, &styled.drawn, look, &|t| formula_width(ui, t, look));
                     styled.galley = None;
                     fresh = Some((note, spans, new));
                 }
@@ -287,6 +294,15 @@ fn mark_found(ui: &Ui, tab: &Tab, found: &[Range<usize>], current: Option<&Range
     }
 }
 
+fn formula(ui: &Ui, text: &str, look: &Look) -> Arc<egui::Galley> {
+    let format = TextFormat { italics: true, ..TextFormat::simple(FontId::proportional(look.size), look.colors.text) };
+    ui.fonts_mut(|f| f.layout_job(LayoutJob::single_section(text.to_owned(), format)))
+}
+
+fn formula_width(ui: &Ui, text: &str, look: &Look) -> f32 {
+    formula(ui, text, look).size().x
+}
+
 /// Draws parts, bullets and checkboxes in the room left for them.
 #[allow(clippy::too_many_arguments)]
 fn draw(
@@ -297,6 +313,7 @@ fn draw(
     let from = env.index.find(&tab.path);
     let mut click = None;
     let (mut drawn, mut marks) = (styled.drawn.iter().enumerate().peekable(), styled.marks.iter().peekable());
+    let mut formulas = styled.formulas.iter().peekable();
     let mut start = 0;
     for row in &output.galley.rows {
         let rest = &tab.text[start..];
@@ -316,6 +333,15 @@ fn draw(
             let height = (child.min_rect().height() + 3.0).ceil();
             if heights.insert(part.key, height) != Some(height) && height != styled.drawn[i].1 {
                 ui.ctx().request_discard("a block has another height than expected");
+            }
+        }
+        while let Some(f) = formulas.next_if(|f| f.at < end) {
+            if visible {
+                let galley = formula(ui, &f.shown, look);
+                let right = rect.left() + row.x_offset(tab.text[start..f.at].chars().count().into());
+                // Without its room, at the start of a line, there is only the margin.
+                let at = egui::pos2(right - galley.size().x, rect.center().y - galley.size().y / 2.0);
+                ui.painter().galley(at, galley, look.colors.text);
             }
         }
         while let Some(mark) = marks.next_if(|m| m.at < end) {
@@ -503,7 +529,7 @@ fn byte_offset(text: &str, chars: usize) -> usize {
 }
 
 /// Styles Markdown. `drawn` has the parts to leave room for, in order, with their heights.
-fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)], look: &Look) -> (LayoutJob, Vec<Mark>) {
+fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)], look: &Look, width: &dyn Fn(&str) -> f32) -> (LayoutJob, Vec<Mark>, Vec<Formula>) {
     let mut job = LayoutJob::default();
     // Empty sections would only take time.
     let add = |job: &mut LayoutJob, text: &str, format: TextFormat| {
@@ -512,6 +538,7 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
         }
     };
     let mut marks = Vec::new();
+    let mut formulas = Vec::new();
     // The characters stay, because the cursor's place is counted in them, but take up next to
     // no room.
     let tiny = TextFormat { font_id: FontId::new(0.1, FontFamily::Proportional), color: Color32::TRANSPARENT, ..Default::default() };
@@ -536,6 +563,17 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                 Some((p, _)) => p.range.start.min(span.range.end),
                 None => span.range.end,
             };
+            let away = end < active.start || active.end < at;
+            if look.live && span.style.math && away && end == span.range.end && at == span.range.start && !text[at..end].contains('\n') {
+                let shown = crate::math::plain(text[at..end].trim_matches('$'));
+                if !shown.trim().is_empty() && !shown.contains('\n') {
+                    // The formula is drawn in front of what it is written as.
+                    job.append(&text[at..end], width(&shown), TextFormat { line_height: normal.line_height, ..tiny.clone() });
+                    formulas.push(Formula { at, shown });
+                    at = end;
+                    continue;
+                }
+            }
             if !look.live || !span.style.markup {
                 add(&mut job, &text[at..end], normal.clone());
                 at = end;
@@ -565,7 +603,7 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
             }
         }
     }
-    (job, marks)
+    (job, marks, formulas)
 }
 
 /// A bullet at the start of a line, together with a checkbox if there is one: where it is, and
@@ -644,7 +682,7 @@ mod tests {
     fn live_preview_hides_only_punctuation_elsewhere() {
         let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
         let shown = |text: &str, active: Range<usize>| -> String {
-            let (job, _) = style(text, &spans(text), &active, &[], &look);
+            let (job, ..) = style(text, &spans(text), &active, &[], &look, &|_| 5.0);
             assert_eq!(job.text, text);
             job.sections.iter().filter(|s| s.format.font_id.size > 1.0).map(|s| &text[s.byte_range.start.0..s.byte_range.end.0]).collect()
         };
@@ -661,6 +699,9 @@ mod tests {
             assert_eq!(shown(text, away.clone()), want, "{text:?}");
         }
         assert_eq!(shown("**a**\n**b**\n", 6..11), "a\n**b**\n");
+        assert_eq!(shown("a $x^2$ b\n$y$ $ $", 11..12), "a  b\n$y$ $ $");
+        let (_, _, formulas) = style("a $x^2$ b", &spans("a $x^2$ b"), &away, &[], &look, &|_| 5.0);
+        assert_eq!(formulas.iter().map(|f| (f.at, f.shown.as_str())).collect::<Vec<_>>(), [(2, "x²")]);
     }
 
     #[test]
@@ -671,7 +712,7 @@ mod tests {
         let found: Vec<&str> = parts.iter().map(|p| &text[p.range.clone()]).collect();
         assert_eq!(found, ["---\na: é\n---", "| a |\n|--|\n| **b** |", "![[p.png]]", "***"]);
         let drawn: Vec<_> = parts.into_iter().map(|p| (p, 50.0)).collect();
-        let (job, marks) = style(text, &spans(text), &(usize::MAX..usize::MAX), &drawn, &look);
+        let (job, marks, _) = style(text, &spans(text), &(usize::MAX..usize::MAX), &drawn, &look, &|_| 5.0);
         assert_eq!(job.text, text);
         assert_eq!(job.sections.iter().filter(|s| s.format.line_height == Some(50.0)).count(), 4);
         let at = |t: &str| text.find(t).unwrap();
@@ -702,7 +743,7 @@ mod tests {
                 let parts = find_parts(&text, sections(&text), &Addons::default());
                 lap("parts");
                 let drawn: Vec<_> = parts.into_iter().map(|p| (p, 50.0)).collect();
-                let (mut job, _) = style(&text, &spans, &(0..10), &drawn, &look);
+                let (mut job, ..) = style(&text, &spans, &(0..10), &drawn, &look, &|_| 5.0);
                 println!("{} spans, {} sections", spans.len(), job.sections.len());
                 lap("style");
                 job.wrap.max_width = 700.0;

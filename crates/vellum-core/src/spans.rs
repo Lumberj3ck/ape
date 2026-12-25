@@ -20,6 +20,8 @@ pub struct Style {
     pub link: bool,
     pub tag: bool,
     pub highlight: bool,
+    /// A formula within a line, with its `$`.
+    pub math: bool,
     /// Markdown punctuation and frontmatter rather than content.
     pub markup: bool,
 }
@@ -88,7 +90,7 @@ pub fn spans(src: &str) -> Vec<Span> {
             }
             Event::InlineMath(_) | Event::DisplayMath(_) => {
                 out.push(start, markup(style));
-                out.push(end, Style { code: true, ..style });
+                out.push(end, Style { code: true, math: matches!(event, Event::InlineMath(_)), ..style });
             }
             _ => {}
         }
