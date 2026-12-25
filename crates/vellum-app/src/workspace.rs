@@ -1,7 +1,7 @@
 //! An open vault: tabs, saving, and background work. Contains no drawing code.
 
 use crate::canvas;
-use crate::dates;
+use vellum_core::dates;
 use crate::settings::write as write_file;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};

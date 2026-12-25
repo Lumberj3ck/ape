@@ -1,7 +1,6 @@
 mod addons;
 mod canvas;
 mod commands;
-mod dates;
 mod editor;
 mod graph;
 mod images;

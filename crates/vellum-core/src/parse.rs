@@ -1,4 +1,5 @@
 use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
+use crate::props::{Value, fields};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
 
@@ -14,6 +15,7 @@ pub struct Note {
     pub blocks: Vec<String>,
     pub tasks_open: u32,
     pub tasks_done: u32,
+    pub properties: Vec<(String, Value)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +51,8 @@ pub fn parse(src: &str) -> Note {
     let body_start = match frontmatter(src) {
         Some((yaml, end)) => {
             read_frontmatter(yaml, &mut note);
+            property_links(src, end, &mut note);
+            note.properties = fields(src).into_iter().map(|f| (f.name, f.value)).collect();
             end
         }
         None => 0,
@@ -217,6 +221,24 @@ pub(crate) fn frontmatter(src: &str) -> Option<(&str, usize)> {
         pos += line.len();
     }
     None
+}
+
+/// Finds `[[links]]` in the front matter.
+fn property_links(src: &str, end: usize, note: &mut Note) {
+    let mut at = 0;
+    while let Some(start) = src[at..end].find("[[").map(|i| at + i) {
+        let inner = &src[start + 2..end];
+        let line = &inner[..inner.find('\n').unwrap_or(inner.len())];
+        let Some(len) = line.find("]]") else {
+            at = start + 2;
+            continue;
+        };
+        let dest = line[..len].split('|').next().unwrap_or_default();
+        at = start + 2 + len + 2;
+        if !dest.trim().is_empty() && !dest.contains('[') {
+            push_link(note, LinkType::WikiLink { has_pothole: false }, dest, false, 0, start..at);
+        }
+    }
 }
 
 /// Reads only `tags` and `aliases`, in the list and comma-separated forms.

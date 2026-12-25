@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
 /// Bump whenever `Entry`, `Note` or the parser's output changes.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 
 /// Entries per independently decodable block of the cache.
 const CACHE_BLOCK: usize = 512;
@@ -16,7 +16,9 @@ pub struct Entry {
     /// Path relative to the vault, `/`-separated.
     pub path: String,
     mtime_ns: u64,
-    size: u64,
+    /// When it was created, or changed if that is not known.
+    ctime_ns: u64,
+    pub size: u64,
     /// `None` for attachments.
     pub note: Option<Note>,
 }
@@ -25,6 +27,11 @@ impl Entry {
     /// Changes when the file does.
     pub fn version(&self) -> u64 {
         self.mtime_ns
+    }
+
+    /// When it was created and last changed.
+    pub fn times(&self) -> [jiff::Timestamp; 2] {
+        [self.ctime_ns, self.mtime_ns].map(|t| jiff::Timestamp::from_nanosecond(t.into()).unwrap_or_default())
     }
 
     /// File name, without `.md` for notes.
@@ -252,7 +259,7 @@ fn walk(root: &Path, folder: &str) -> Vec<Entry> {
             match child.file_type() {
                 Ok(t) if t.is_dir() => walk(root, &path),
                 Ok(t) if t.is_file() => match child.metadata() {
-                    Ok(m) => vec![Entry { path, mtime_ns: mtime_ns(&m), size: m.len(), note: None }],
+                    Ok(m) => vec![Entry { path, mtime_ns: mtime_ns(&m), ctime_ns: m.created().ok().and_then(since_epoch).unwrap_or(mtime_ns(&m)), size: m.len(), note: None }],
                     Err(_) => Vec::new(),
                 },
                 _ => Vec::new(),
@@ -262,10 +269,11 @@ fn walk(root: &Path, folder: &str) -> Vec<Entry> {
 }
 
 pub(crate) fn mtime_ns(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_nanos() as u64)
+    meta.modified().ok().and_then(since_epoch).unwrap_or(0)
+}
+
+fn since_epoch(time: std::time::SystemTime) -> Option<u64> {
+    Some(time.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as u64)
 }
 
 /// Kept outside the vault so it never reaches the user's sync or Git history.

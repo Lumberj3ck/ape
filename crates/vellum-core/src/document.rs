@@ -1,5 +1,6 @@
 //! A note as blocks and pieces of text, for the reading view.
 
+use crate::props::fields;
 use crate::parse::{Note, OPTIONS, frontmatter, parse, tag_ranges};
 use crate::spans::{Span, spans};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
@@ -80,8 +81,8 @@ pub fn sections(src: &str) -> Vec<Section> {
         }
     };
     let base = match frontmatter(src) {
-        Some((yaml, end)) => {
-            let all = properties(yaml);
+        Some((_, end)) => {
+            let all: Vec<_> = fields(src).into_iter().map(|f| (f.name, f.value.text())).collect();
             if !all.is_empty() {
                 add(0..end, vec![Block::Properties(all)]);
             }
@@ -111,25 +112,6 @@ pub fn sections(src: &str) -> Vec<Section> {
 /// Where the text begins, after any front matter.
 pub fn body_start(src: &str) -> usize {
     frontmatter(src).map_or(0, |(_, end)| end)
-}
-
-/// Top-level values only; nested ones are shown as they are written.
-pub fn properties(yaml: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for line in yaml.lines().filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#')) {
-        let nested = line.starts_with([' ', '\t', '-']);
-        if let (false, Some((name, value))) = (nested, line.split_once(':')) {
-            let value = value.trim().trim_matches(['"', '\'']);
-            let value = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')).filter(|v| !v.starts_with('[')).unwrap_or(value);
-            out.push((name.trim().trim_matches('"').to_owned(), value.to_owned()));
-        } else if let Some((_, value)) = out.last_mut() {
-            if !value.is_empty() {
-                value.push_str(", ");
-            }
-            value.push_str(line.trim().trim_start_matches("- ").trim_matches(['"', '\'']));
-        }
-    }
-    out
 }
 
 #[derive(Default)]
