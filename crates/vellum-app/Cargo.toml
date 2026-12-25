@@ -8,14 +8,17 @@ rust-version.workspace = true
 eframe = { version = "0.35.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 jiff = "1.1.1"
+qrcode = { version = "0.15.0", default-features = false }
 resvg = "0.51.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 vellum-core = { version = "0.1.0", path = "../vellum-core" }
+vellum-sync = { version = "0.1.0", path = "../vellum-sync" }
 # The faster way of running needs tail calls, and overflows the stack in builds without them.
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "stable", "portable-dispatch"] }
 
 [dev-dependencies]
 egui_kittest = { version = "0.35.0", features = ["wgpu", "snapshot"] }
 tempfile = "3.27.0"
+vellum-sync = { path = "../vellum-sync", features = ["fake"] }
 wat = "1.264.0"

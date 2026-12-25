@@ -49,4 +49,3 @@ pub const KEYBOARD: char = '\u{e284}';
 pub const PUZZLE: char = '\u{e29c}';
 pub const BLOCKS: char = '\u{e4fa}';
 pub const CHEVRONS_UP_DOWN: char = '\u{e211}';
-pub const GIT_BRANCH: char = '\u{e0e2}';

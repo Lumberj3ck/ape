@@ -8,7 +8,8 @@ use crate::images::is_picture;
 use crate::kit::{self, Row};
 use crate::icon;
 use crate::plugins::Host;
-use crate::sync::Sync;
+use crate::bucket::{self, Chosen, Place};
+use crate::sync::{How, Sync};
 use crate::props::{self, Form};
 use crate::reader::{self, Click, Reader};
 use crate::settings::{data_folder, OpenTab, Session, Settings, Theme, save_session, sessions, write};
@@ -20,9 +21,10 @@ use jiff::civil::Date;
 use jiff::{ToSpan, ZonedDateTime};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use vellum_core::tasks::{Task, When};
 use vellum_core::{Index, fuzzy, link_to, vault_id};
+use vellum_sync::Stop;
 
 pub struct App {
     pub workspace: Option<Workspace>,
@@ -52,6 +54,11 @@ pub struct App {
     lists: Lists,
     host: Option<Host>,
     sync: Sync,
+    /// The bucket of this vault, and what is being typed about it.
+    place: Option<Place>,
+    bucket: bucket::Form,
+    /// The notes at the last sync, and when a change since then was noticed.
+    synced: (Option<Arc<Index>>, Option<Instant>),
     focus_editor: bool,
     was_focused: bool,
     /// The last notice, and when it came up.
@@ -130,6 +137,8 @@ enum Dialog {
     Capture { text: String, task: bool },
     Pdf { note: String, to: String },
     Settings { page: Page, filter: String, capture: Option<&'static str> },
+    /// A sync would delete this many files here and there.
+    Deletions { here: usize, there: usize, of: usize },
     Vault,
 }
 
@@ -156,6 +165,8 @@ enum Action {
     Folder(String),
     RenameTag(String, String),
     Capture(String),
+    Place(Option<Place>),
+    SyncAnyway,
     Template(String),
     Restore(PathBuf),
     Pdf(String, PathBuf),
@@ -203,6 +214,9 @@ impl App {
             lists: Lists::default(),
             host: None,
             sync: Sync::default(),
+            place: None,
+            bucket: Default::default(),
+            synced: Default::default(),
             toast: Default::default(),
             focus_editor: false,
             was_focused: true,
@@ -234,6 +248,14 @@ impl App {
                 let start = self.settings.plugins.get(&w.root).is_some_and(|p| p.start_with_vault);
                 self.vault_error = None;
                 (self.graph, self.host, self.lists, self.sync) = (None, None, Lists::default(), Sync::default());
+                self.synced = Default::default();
+                self.place = match self.settings_file.as_ref().map_or(Ok(None), |f| bucket::load(f, &w.root)) {
+                    Ok(place) => place,
+                    Err(e) => {
+                        w.error = Some(format!("Could not read how this vault is synced: {e}"));
+                        None
+                    }
+                };
                 (self.readers, self.editors, self.canvases, self.split) = Default::default();
                 self.session = self.settings_file.as_ref().and_then(|f| sessions(f).remove(&w.root)).unwrap_or_default();
                 self.workspace = Some(w);
@@ -373,26 +395,42 @@ impl App {
             w.scan();
             match result {
                 Ok(text) if asked || text.contains("other version") => w.notice = Some(text),
-                Err(e) if asked => (w.notice, w.error) = (None, Some(format!("Could not sync. {e}"))),
+                Err(Stop::Deletions { here, there, of }) if asked => self.dialog = Some(Dialog::Deletions { here, there, of }),
+                Err(Stop::Failed(e)) if asked => (w.notice, w.error) = (None, Some(format!("Could not sync. {e}"))),
                 _ => {}
             }
         }
-        let minutes = self.settings.plugins.get(&w.root).map_or(0, |p| p.sync_minutes);
-        if minutes > 0 && !w.is_loading() && self.measure_from.is_none() && !self.sync.is_running() {
-            let wait = self.sync.due_in(minutes);
-            if !wait.is_zero() {
-                ctx.request_repaint_after(wait);
-            } else if w.tabs.iter().any(|t| t.dirty) {
+        if self.measure_from.is_none() && !w.is_loading() && !self.sync.is_running() {
+            let minutes = self.settings.plugins.get(&w.root).map_or(0, |p| p.sync_minutes);
+            let wait = match &self.place {
+                Some(p) if p.by_hand => None,
+                Some(_) => {
+                    if self.synced.0.as_ref().is_none_or(|i| !Arc::ptr_eq(i, &w.index)) {
+                        self.synced = (Some(w.index.clone()), Some(Instant::now()));
+                    }
+                    Some(wait(self.sync.age(), self.synced.1.map(|c| c.elapsed()), matches!(self.sync.last, Some(Err(_)))))
+                }
+                None => (minutes > 0).then(|| self.sync.due_in(minutes)),
+            };
+            match wait {
+                None => {}
+                Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
                 // Soon saved.
-                ctx.request_repaint_after(std::time::Duration::from_secs(2));
-            } else {
-                self.sync.start(&w.root, false, w.waker());
+                Some(_) if w.tabs.iter().any(|t| t.dirty) => ctx.request_repaint_after(Duration::from_secs(2)),
+                Some(_) => {
+                    self.synced.1 = None;
+                    self.sync.start(&w.root, how(self.place.as_ref(), &w.root, self.settings_file.as_deref(), false), false, w.waker());
+                }
             }
         }
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
             w.scan();
             self.lists.index = None;
+            if self.sync.age().is_some_and(|a| a > Duration::from_secs(60)) {
+                // Another device may have been used in the meantime.
+                self.synced.1.get_or_insert_with(Instant::now);
+            }
         }
         self.was_focused = focused;
         self.lists.update(w);
@@ -529,7 +567,8 @@ impl App {
             overlay.show(&ctx, w, &self.settings, self.host.as_ref(), &self.addons, &mut actions);
         }
         if let Some(dialog) = &mut self.dialog {
-            dialog.show(&ctx, w, &self.settings, &self.addons, &mut self.vault_input, &mut actions);
+            let around = Around { settings: &self.settings, addons: &self.addons, place: self.place.as_ref(), sync: &self.sync };
+            dialog.show(&ctx, w, &around, &mut self.bucket, &mut self.vault_input, &mut actions);
         }
         for action in actions {
             self.apply(&ctx, action);
@@ -632,6 +671,9 @@ impl App {
             Action::Rename(from, to) => w.rename(&from, &to),
             Action::Trash(path) => w.trash(&path),
             Action::Folder(name) => w.create_folder(&name),
+            // The page stays open and shows how it goes.
+            Action::Place(place) => return self.set_place(place),
+            Action::SyncAnyway => self.sync_now(true),
             Action::RenameTag(from, to) => w.rename_tag(&from, &to),
             Action::Capture(line) => w.capture(&line, &ZonedDateTime::now()),
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
@@ -930,14 +972,43 @@ impl App {
             }
             Command::Plugins => return self.plugins(Host::present),
             Command::Sync => {
-                if w.save_all() {
-                    self.sync.start(&w.root, true, w.waker());
+                if self.place.is_none() && !w.root.join(".git").exists() {
+                    // Nothing is set up yet.
+                    Action::Dialog(Dialog::Settings { page: Page::Sync, filter: String::new(), capture: None })
+                } else {
+                    return self.sync_now(false);
                 }
-                return;
             }
             Command::OpenInPlugins => return self.plugins(|h| h.open(&path)),
         };
+        if matches!(next, Action::Dialog(Dialog::Settings { .. })) {
+            self.bucket = bucket::Form::new(self.place.as_ref(), &w.root);
+        }
         self.apply(ctx, next);
+    }
+
+    fn sync_now(&mut self, delete_many: bool) {
+        let Some(w) = &mut self.workspace else { return };
+        if w.save_all() {
+            self.synced = (Some(w.index.clone()), None);
+            self.sync.start(&w.root, how(self.place.as_ref(), &w.root, self.settings_file.as_deref(), delete_many), true, w.waker());
+        }
+    }
+
+    /// Remembers another bucket for this vault, or none.
+    fn set_place(&mut self, place: Option<Place>) {
+        let (Some(w), Some(file)) = (&mut self.workspace, &self.settings_file) else { return };
+        if let Err(e) = bucket::save(file, &w.root, place.as_ref()) {
+            return w.error = Some(format!("Could not save how this vault is synced: {e}"));
+        }
+        let sync = place.is_some();
+        // Stops one that is still going on with the old settings.
+        self.sync = Sync::default();
+        self.place = place;
+        self.bucket = bucket::Form::new(self.place.as_ref(), &w.root);
+        if sync {
+            self.sync_now(false);
+        }
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
@@ -1040,6 +1111,23 @@ fn shortcuts(ctx: &egui::Context, bindings: &[(Modifiers, Key, Command)], overla
 }
 
 /// The buttons along the left edge.
+/// How long until a vault is synced by itself: soon after changes, and every few minutes, since
+/// other devices do not say when they have something new.
+fn wait(last: Option<Duration>, changed: Option<Duration>, failed: bool) -> Duration {
+    let Some(last) = last else { return Duration::ZERO };
+    let regular = Duration::from_secs(300).saturating_sub(last);
+    let pause = Duration::from_secs(if failed { 60 } else { 10 }).saturating_sub(last);
+    changed.map_or(regular, |c| regular.min(pause.max(Duration::from_secs(5).saturating_sub(c))))
+}
+
+fn how(place: Option<&Place>, root: &Path, settings: Option<&Path>, delete_many: bool) -> How {
+    let folder = if cfg!(test) { settings.and_then(Path::parent).map(Path::to_owned) } else { data_folder() };
+    match (place, folder) {
+        (Some(p), Some(folder)) => How::Bucket { config: p.config.clone(), state: folder.join("sync").join(vault_id(root)), delete_many },
+        _ => How::Git,
+    }
+}
+
 fn ribbon(ui: &mut Ui, left: bool, graph: bool, sync: &Sync, actions: &mut Vec<Action>) {
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.add_space(6.0);
@@ -1056,7 +1144,7 @@ fn ribbon(ui: &mut Ui, left: bool, graph: bool, sync: &Sync, actions: &mut Vec<A
     item(ui, icon::TABLE, "Create new base", false, Command::NewBase);
     item(ui, icon::CALENDAR_DAYS, "Open today's daily note", false, Command::DailyNote);
     item(ui, icon::TERMINAL, "Open command palette (Ctrl+P)", false, Command::Palette);
-    item(ui, icon::REFRESH_CW, "Sync with Git", sync.is_running(), Command::Sync);
+    item(ui, icon::REFRESH_CW, "Sync", sync.is_running(), Command::Sync);
 }
 
 /// The name of the vault, which leads to the others, and the settings.
@@ -1381,8 +1469,8 @@ fn status(ctx: &egui::Context, w: &Workspace, lists: &Lists, host: Option<&Host>
                         actions.push(Action::Run(Command::Plugins));
                     }
                 }
-                if sync.is_running() {
-                    ui.label(small("Syncing…".into(), c.muted));
+                if let Some(text) = sync.text() {
+                    ui.label(small(text, c.muted));
                 } else if let Some(e) = failed
                     && ui.add(egui::Label::new(small("Not synced".into(), ui.visuals().warn_fg_color)).sense(Sense::click())).on_hover_text(e).clicked()
                 {
@@ -1603,8 +1691,16 @@ fn messages(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
     });
 }
 
+/// What the settings are about.
+struct Around<'a> {
+    settings: &'a Settings,
+    addons: &'a Addons,
+    place: Option<&'a Place>,
+    sync: &'a Sync,
+}
+
 impl Dialog {
-    fn show(&mut self, ctx: &egui::Context, w: &Workspace, settings: &Settings, addons: &Addons, vault: &mut String, actions: &mut Vec<Action>) {
+    fn show(&mut self, ctx: &egui::Context, w: &Workspace, around: &Around, form: &mut bucket::Form, vault: &mut String, actions: &mut Vec<Action>) {
         // Escape belongs to the field that waits for keys.
         let capturing = matches!(self, Dialog::Settings { capture: Some(_), .. });
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -1679,7 +1775,17 @@ impl Dialog {
                     ui.add(egui::TextEdit::singleline(vault).desired_width(f32::INFINITY).margin(FIELD)).request_focus();
                     answer(ui, "Open", Action::Vault(PathBuf::from(vault.trim())));
                 }
-                Dialog::Settings { page, filter, capture } => settings_page(ui, w, settings, addons, page, filter, capture, actions),
+                Dialog::Settings { page, filter, capture } => settings_page(ui, w, around, form, page, filter, capture, actions),
+                Dialog::Deletions { here, there, of } => {
+                    title(ui, "Delete that many files?");
+                    let text = if here >= there {
+                        format!("{here} of {of} files are no longer in the bucket. If you did not delete them on another device, the bucket may have been emptied, or its folder renamed. Going on moves them to the trash in this vault.")
+                    } else {
+                        format!("{there} of {of} files are no longer in this vault. If you did not delete them, a disk may be missing. Going on deletes them in the bucket, and then on your other devices.")
+                    };
+                    ui.add(egui::Label::new(text).wrap());
+                    answer(ui, "Delete them", Action::SyncAnyway);
+                }
             }
         });
         if !capturing && modal.should_close() {
@@ -1703,7 +1809,8 @@ fn input(ui: &mut Ui, text: &mut String, started: &mut bool, select: std::ops::R
 }
 
 #[expect(clippy::too_many_arguments)]
-fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, addons: &Addons, page: &mut Page, filter: &mut String, capture: &mut Option<&'static str>, actions: &mut Vec<Action>) {
+fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket::Form, page: &mut Page, filter: &mut String, capture: &mut Option<&'static str>, actions: &mut Vec<Action>) {
+    let (old, addons) = (around.settings, around.addons);
     let mut new = old.clone();
     let c = kit::colors(ui);
     let window = ui.ctx().content_rect().size();
@@ -1721,7 +1828,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, addons: &Addons, pa
     let names = [
         (Page::Appearance, icon::PALETTE, "Appearance"),
         (Page::Editor, icon::SQUARE_PEN, "Editor"),
-        (Page::Sync, icon::GIT_BRANCH, "Git sync"),
+        (Page::Sync, icon::REFRESH_CW, "Sync"),
         (Page::Plugins, icon::PUZZLE, "Community plugins"),
         (Page::Addons, icon::BLOCKS, "Add-ons"),
         (Page::Keys, icon::KEYBOARD, "Hotkeys"),
@@ -1778,8 +1885,17 @@ fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, addons: &Addons, pa
                 kit::setting(ui, "Open notes for reading", "New tabs start in the reading view.", |ui| kit::toggle(ui, &mut new.open_in_reading_view, "Open notes for reading"));
             }
             Page::Sync => {
+                let last = if around.place.is_some() { around.sync.last.as_ref() } else { None };
+                match form.show(ui, around.place, last, around.sync.text()) {
+                    Some(Chosen::Save(place)) => actions.push(Action::Place(Some(place))),
+                    Some(Chosen::Forget) => actions.push(Action::Place(None)),
+                    None => {}
+                }
+                if around.place.is_some() || !w.root.join(".git").exists() {
+                    return;
+                }
                 let about = "Records every change in this vault, gets what is new from the remote branch, and sends yours. If a note changed on both sides, both versions are kept. The vault must be a Git repository of its own.";
-                kit::setting(ui, "Sync this vault", about, |ui| {
+                kit::setting(ui, "Sync with Git", about, |ui| {
                     if kit::primary(ui, "Sync now").clicked() {
                         actions.push(Action::Run(Command::Sync));
                     }
@@ -2132,7 +2248,6 @@ mod tests {
     use super::*;
     use egui_kittest::{Harness, kittest::Queryable};
     use std::fs;
-    use std::time::Duration;
 
     type Test = Harness<'static, Option<App>>;
 
@@ -2362,9 +2477,9 @@ mod tests {
         };
         let mut h = start(d.path());
         command(&mut h, "sync vault");
-        until(&mut h, |w| w.error.is_some());
-        assert!(workspace(&h).error.as_ref().unwrap().contains("not a Git repository"));
-        app(&mut h).workspace.as_mut().unwrap().error = None;
+        h.run_steps(2);
+        assert!(h.query_by_label("Server address").is_some(), "nothing is set up yet");
+        press(&mut h, Modifiers::NONE, Key::Escape);
         git(&["init", "--quiet"]);
         for (k, v) in [("user.name", "Test"), ("user.email", "test"), ("commit.gpgSign", "false"), ("core.hooksPath", "/dev/null")] {
             git(&["config", k, v]);
@@ -2375,6 +2490,104 @@ mod tests {
         command(&mut h, "sync vault");
         until(&mut h, |w| w.notice.as_ref().is_some_and(|n| n.contains("Recorded 3 files")) || w.error.is_some());
         assert!(git(&["show", "HEAD:Projects/Garden.md"]).contains("typed just now "));
+    }
+
+    #[test]
+    fn two_devices_share_a_bucket() {
+        let (bucket, endpoint) = vellum_sync::fake::Bucket::start();
+        let (one, two) = (vault(), tempfile::tempdir().unwrap());
+        let configs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let device = |n: usize, folder: &Path| {
+            let mut h = start(folder);
+            app(&mut h).settings_file = Some(configs[n].path().join("settings.json"));
+            h
+        };
+        let mut a = device(0, one.path());
+        command(&mut a, "sync vault");
+        a.run_steps(2);
+        for (name, text) in [("Server address", endpoint.as_str()), ("Bucket", "notes"), ("Access key", "key"), ("Secret access key", "secret"), ("Encryption password", "pass")] {
+            let field = a.get_by_role_and_label(egui::accesskit::Role::TextInput, name);
+            field.focus();
+            a.run_steps(2);
+            type_text(&mut a, text);
+        }
+        a.get_by_label("Save and sync").scroll_to_me();
+        a.run_steps(20);
+        a.get_by_label("Save and sync").click();
+        a.run_steps(3);
+        let done = |h: &mut Test, asked: bool| {
+            for _ in 0..400 {
+                h.step();
+                if !app(h).sync.is_running() && app(h).sync.last.is_some() && !(asked && workspace(h).is_loading()) {
+                    return app(h).sync.last.clone().unwrap().unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("the sync did not end: {:?} {:?}", app(h).sync.text(), app(h).sync.last);
+        };
+        assert_eq!(done(&mut a, true), "Synced: 3 files sent");
+        assert!(!bucket.keys().iter().any(|k| k.contains("Welcome")));
+        a.run_steps(2);
+        a.get_by_label("Set up another device").scroll_to_me();
+        a.run_steps(20);
+        a.get_by_label("Set up another device").click();
+        a.run_steps(3);
+        assert!(a.query_by_label("Code to set up another device").is_some());
+
+        // The other device gets everything but the password from the link.
+        let link = app(&mut a).place.as_ref().unwrap().config.link();
+        let mut b = device(1, two.path());
+        command(&mut b, "sync vault");
+        b.run_steps(2);
+        assert!(app(&mut b).bucket.read_link(&link));
+        b.run_steps(2);
+        b.get_by_role_and_label(egui::accesskit::Role::TextInput, "Encryption password").focus();
+        b.run_steps(2);
+        type_text(&mut b, "pass");
+        b.get_by_label("Save and sync").scroll_to_me();
+        b.run_steps(20);
+        b.get_by_label("Save and sync").click();
+        b.run_steps(3);
+        assert_eq!(done(&mut b, true), "Synced: 3 files received");
+        assert_eq!(fs::read_to_string(two.path().join("Projects/Garden.md")).unwrap(), "tomatoes and [[Welcome#Links]]\n");
+
+        // Changes are sent without asking.
+        press(&mut b, Modifiers::NONE, Key::Escape);
+        fs::write(two.path().join("New.md"), "from b").unwrap();
+        app(&mut b).workspace.as_mut().unwrap().scan();
+        until(&mut b, |w| !w.is_loading() && w.index.find("New.md").is_some());
+        app(&mut b).sync.last = None;
+        b.run_steps(2);
+        app(&mut b).synced.1 = Some(Instant::now() - Duration::from_secs(60));
+        app(&mut b).sync.back_date(Duration::from_secs(60));
+        b.run_steps(2);
+        assert_eq!(done(&mut b, false), "Synced: 1 file sent");
+
+        // Someone emptied the bucket, so it asks first.
+        bucket.clear();
+        press(&mut a, Modifiers::NONE, Key::Escape);
+        command(&mut a, "sync vault");
+        for _ in 0..200 {
+            a.step();
+            if a.query_by_label("Delete them").is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(a.query_by_label("Delete them").is_some());
+        press(&mut a, Modifiers::NONE, Key::Escape);
+        a.run_steps(3);
+        assert!(one.path().join("Welcome.md").exists());
+    }
+
+    #[test]
+    fn syncing_waits_for_a_pause() {
+        let s = Duration::from_secs;
+        assert_eq!(wait(None, None, false), s(0));
+        assert_eq!(wait(Some(s(100)), None, false), s(200));
+        assert_eq!((wait(Some(s(100)), Some(s(1)), false), wait(Some(s(100)), Some(s(9)), false)), (s(4), s(0)));
+        assert_eq!((wait(Some(s(3)), Some(s(9)), false), wait(Some(s(3)), Some(s(9)), true)), (s(7), s(57)));
+        assert_eq!(wait(Some(s(400)), None, true), s(0));
     }
 
     #[test]
@@ -2610,6 +2823,21 @@ mod tests {
         press(&mut h, Modifiers::COMMAND, Key::P);
         h.run_steps(3);
         h.render().unwrap().save(out.join("palette.png")).unwrap();
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        let config = vellum_sync::Config { endpoint: "https://0123456789abcdef.r2.cloudflarestorage.com".into(), bucket: "notes".into(), folder: "Notes".into(), key: "0123456789abcdef0123456789abcdef".into(), secret: "0123456789abcdef".repeat(4), password: "long password".into(), ..Default::default() };
+        app(&mut h).place = Some(Place { config, by_hand: true });
+        app(&mut h).sync.last = Some(Ok("Synced: 3 files received, 1 file sent".into()));
+        press(&mut h, Modifiers::COMMAND, Key::Comma);
+        h.run_steps(3);
+        h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Sync").next().unwrap().click();
+        h.run_steps(4);
+        h.render().unwrap().save(out.join("sync.png")).unwrap();
+        app(&mut h).bucket.show_code();
+        h.run_steps(3);
+        h.event(egui::Event::PointerMoved(egui::pos2(700.0, 500.0)));
+        h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -2000.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE });
+        h.run_steps(20);
+        h.render().unwrap().save(out.join("sync-code.png")).unwrap();
     }
 
     #[test]

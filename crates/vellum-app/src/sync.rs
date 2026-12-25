@@ -1,4 +1,7 @@
-//! Keeps a vault that is a Git repository in step with its remote, using the installed `git`.
+//! Syncs in the background, with a bucket or with Git.
+//!
+//! For Git, it keeps a vault that is a repository in step with its remote, using the installed
+//! `git`.
 //!
 //! Notes never get conflict markers: where both sides changed the same lines, this side's note
 //! stays, and the other one is put next to it.
@@ -8,9 +11,13 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 use std::{env, fs, thread};
+use vellum_sync::{Config, Run, Stop};
+
+use crate::bucket;
 
 /// A command that takes longer waits for something that will not come.
 const PATIENCE: Duration = Duration::from_secs(300);
@@ -45,41 +52,98 @@ impl Done {
 /// A sync that runs in the background, and how the last one went.
 #[derive(Default)]
 pub struct Sync {
-    running: Option<(Receiver<Result<Done, String>>, bool)>,
+    running: Option<(Receiver<Result<String, Stop>>, bool)>,
     started: Option<Instant>,
+    /// How many files are done, and how many there are.
+    progress: Arc<(AtomicUsize, AtomicUsize)>,
+    stop: Arc<AtomicBool>,
     pub last: Option<Result<String, String>>,
 }
 
+pub enum How {
+    Git,
+    /// With a private folder to remember the last sync in, and whether many deletions are fine.
+    Bucket { config: Config, state: PathBuf, delete_many: bool },
+}
+
+impl Drop for Sync {
+    /// What is done so far is remembered.
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 impl Sync {
+    /// What it is doing, if it is.
+    pub fn text(&self) -> Option<String> {
+        self.is_running().then(|| match (self.progress.0.load(Ordering::Relaxed), self.progress.1.load(Ordering::Relaxed)) {
+            (_, 0..20) => "Syncing…".into(),
+            (done, all) => format!("Syncing {done} of {all}…"),
+        })
+    }
+
+    /// Makes the last sync seem older.
+    #[cfg(test)]
+    pub fn back_date(&mut self, by: Duration) {
+        self.started = self.started.and_then(|s| s.checked_sub(by));
+    }
+
+    /// How long ago the last sync began.
+    pub fn age(&self) -> Option<Duration> {
+        self.started.map(|s| s.elapsed())
+    }
+
     pub fn is_running(&self) -> bool {
         self.running.is_some()
     }
 
-    pub fn start(&mut self, root: &Path, asked: bool, wake: Arc<dyn Fn() + Send + std::marker::Sync>) {
+    pub fn start(&mut self, root: &Path, how: How, asked: bool, wake: Arc<dyn Fn() + Send + std::marker::Sync>) {
         if self.is_running() {
             return;
         }
         let (sender, receiver) = channel();
         let root = root.to_owned();
+        self.progress.1.store(0, Ordering::Relaxed);
+        let (progress, stop) = (self.progress.clone(), self.stop.clone());
         thread::spawn(move || {
+            let result = match how {
+                How::Git => sync(&Git::new(&root)).map(|d| d.text()).map_err(Stop::Failed),
+                How::Bucket { config, state, delete_many } => {
+                    let show = |done: usize, all: usize| {
+                        progress.0.store(done, Ordering::Relaxed);
+                        progress.1.store(all, Ordering::Relaxed);
+                        if done.is_multiple_of(16) {
+                            wake();
+                        }
+                    };
+                    let report = vellum_sync::run(&Run { config: &config, root: &root, state: &state, delete_many, progress: &show, stop: &stop });
+                    report.and_then(|r| match r.failed.first() {
+                        None => Ok(bucket::text(&r)),
+                        Some((path, why)) => Err(Stop::Failed(format!("{path}: {why}{}", if r.failed.len() > 1 { format!(". The same goes for {} more files", r.failed.len() - 1) } else { String::new() }))),
+                    })
+                }
+            };
             // The receiver is gone if the vault was closed.
-            let _ = sender.send(sync(&Git::new(&root)));
+            let _ = sender.send(result);
             wake();
         });
         (self.running, self.started) = (Some((receiver, asked)), Some(Instant::now()));
     }
 
     /// The result of a sync that has just ended, and whether the user asked for it.
-    pub fn finished(&mut self) -> Option<(Result<String, String>, bool)> {
+    pub fn finished(&mut self) -> Option<(Result<String, Stop>, bool)> {
         let (receiver, asked) = self.running.as_ref()?;
         let result = match receiver.try_recv() {
-            Ok(r) => r.map(|d| d.text()),
+            Ok(r) => r,
             Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err("The sync ended unexpectedly".into()),
+            Err(TryRecvError::Disconnected) => Err(Stop::Failed("The sync ended unexpectedly".into())),
         };
         let asked = *asked;
         self.running = None;
-        self.last = Some(result.clone());
+        self.last = Some(result.clone().map_err(|e| match e {
+            Stop::Failed(e) => e,
+            Stop::Deletions { .. } => "Most files would be deleted, so it stopped to ask".into(),
+        }));
         Some((result, asked))
     }
 

@@ -1,5 +1,6 @@
 mod addons;
 mod base;
+mod bucket;
 mod canvas;
 mod commands;
 mod editor;

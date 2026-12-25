@@ -141,7 +141,7 @@ commands! {
     FoldAll "fold-all" "Fold all sections" "" true;
     UnfoldAll "unfold-all" "Unfold all sections" "" true;
     Workspaces "workspaces" "Open or save a workspace" "" false;
-    Sync "sync" "Sync vault with Git" "" false;
+    Sync "sync" "Sync vault" "" false;
     Capture "capture" "Add a line to today's note" "Ctrl+Shift+N" false;
     Tidy "tidy" "Tidy up current note" "" true;
     Calendar "calendar" "Show calendar" "" false;
