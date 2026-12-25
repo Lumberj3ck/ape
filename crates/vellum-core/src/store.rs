@@ -1,4 +1,4 @@
-use crate::index::mtime_ns;
+use crate::index::{is_markdown, mtime_ns};
 use std::io::{self, Write};
 use std::path::Path;
 use std::{fmt, fs};
@@ -71,6 +71,29 @@ pub fn save(path: &Path, text: &str, expected: Option<Stamp>) -> Result<Stamp, S
     Ok(result?)
 }
 
+/// Creates an empty note and returns its path within the vault. Never replaces a file
+/// or writes outside `root`.
+pub fn create(root: &Path, name: &str) -> io::Result<String> {
+    let invalid = |why| io::Error::new(io::ErrorKind::InvalidInput, why);
+    let name = name.trim().trim_matches('/');
+    for part in name.split('/') {
+        if part.trim().is_empty() || part.starts_with('.') || part.contains(['\\', ':', '*', '?', '"', '<', '>', '|', '\0']) {
+            return Err(invalid("not a valid note name"));
+        }
+    }
+    let name = if is_markdown(name) { name.to_owned() } else { format!("{name}.md") };
+    let path = root.join(&name);
+    let folder = path.parent().unwrap();
+    // Check the part that exists before creating folders: it may be a link elsewhere.
+    let existing = folder.ancestors().find(|p| p.exists()).ok_or(io::ErrorKind::NotFound)?;
+    if !existing.canonicalize()?.starts_with(root.canonicalize()?) {
+        return Err(invalid("that folder is outside the vault"));
+    }
+    fs::create_dir_all(folder)?;
+    fs::File::create_new(&path)?;
+    Ok(name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -103,6 +126,20 @@ mod tests {
         assert!(matches!(save(&p, "mine", Some(stamp)), Err(SaveError::ChangedOnDisk)));
         assert!(!p.exists());
         save(&p, "mine", None).unwrap();
+    }
+
+    #[test]
+    fn create_stays_in_the_vault_and_never_replaces() {
+        let d = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), d.path().join("link")).unwrap();
+        assert_eq!(create(d.path(), "a/New note").unwrap(), "a/New note.md");
+        assert_eq!(create(d.path(), "v1.2").unwrap(), "v1.2.md");
+        assert_eq!(create(d.path(), "a/New note").unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        for bad in ["", "../x", "a/../../x", ".hidden", "a//b", "a:b", "link/x", "link/deep/x"] {
+            assert!(create(d.path(), bad).is_err(), "{bad}");
+        }
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
     }
 
     #[test]

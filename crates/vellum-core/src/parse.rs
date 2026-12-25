@@ -32,9 +32,17 @@ pub struct Link {
     pub subpath: Option<String>,
     pub embed: bool,
     pub wiki: bool,
-    /// Byte offset in the file.
+    /// Byte range in the file.
     pub offset: u32,
+    pub end: u32,
 }
+
+pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS)
+    .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_MATH)
+    .union(Options::ENABLE_WIKILINKS);
 
 pub fn parse(src: &str) -> Note {
     let mut note = Note::default();
@@ -46,12 +54,6 @@ pub fn parse(src: &str) -> Note {
         None => 0,
     };
     let body = &src[body_start..];
-    let options = Options::ENABLE_TABLES
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_MATH
-        | Options::ENABLE_WIKILINKS;
 
     let mut heading: Option<Heading> = None;
     let mut in_code = false;
@@ -60,7 +62,7 @@ pub fn parse(src: &str) -> Note {
     // while an escape such as `\#` leaves a gap and splits them.
     let mut run: Option<Range<usize>> = None;
 
-    for (event, range) in Parser::new_ext(body, options).into_offset_iter() {
+    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
         if let Event::Text(text) = &event {
             if let Some(h) = &mut heading {
                 h.text.push_str(text);
@@ -98,11 +100,11 @@ pub fn parse(src: &str) -> Note {
             Event::End(TagEnd::CodeBlock) => in_code = false,
             Event::Start(Tag::Link { link_type, dest_url, .. }) => {
                 link_depth += 1;
-                push_link(&mut note, link_type, &dest_url, false, body_start + range.start);
+                push_link(&mut note, link_type, &dest_url, false, body_start, range);
             }
             Event::Start(Tag::Image { link_type, dest_url, .. }) => {
                 link_depth += 1;
-                push_link(&mut note, link_type, &dest_url, true, body_start + range.start);
+                push_link(&mut note, link_type, &dest_url, true, body_start, range);
             }
             Event::End(TagEnd::Link | TagEnd::Image) => link_depth -= 1,
             Event::Code(code) => {
@@ -119,7 +121,7 @@ pub fn parse(src: &str) -> Note {
     note
 }
 
-fn push_link(note: &mut Note, kind: LinkType, dest: &str, embed: bool, offset: usize) {
+fn push_link(note: &mut Note, kind: LinkType, dest: &str, embed: bool, base: usize, range: Range<usize>) {
     let wiki = matches!(kind, LinkType::WikiLink { .. });
     let decoded;
     let dest = if wiki {
@@ -141,7 +143,8 @@ fn push_link(note: &mut Note, kind: LinkType, dest: &str, embed: bool, offset: u
         subpath,
         embed,
         wiki,
-        offset: offset as u32,
+        offset: (base + range.start) as u32,
+        end: (base + range.end) as u32,
     });
 }
 
@@ -156,15 +159,8 @@ fn has_scheme(dest: &str) -> bool {
 fn flush(body: &str, run: Option<Range<usize>>, note: &mut Note) {
     let Some(run) = run else { return };
     let text = &body[run.clone()];
-    let mut before = body[..run.start].chars().next_back();
-    let mut chars = text.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        if c == '#' && before.is_none_or(char::is_whitespace) {
-            let rest = &text[i + 1..];
-            let end = rest.find(|c| !is_tag_char(c)).unwrap_or(rest.len());
-            push_tag(note, &rest[..end]);
-        }
-        before = Some(c);
+    for tag in tag_ranges(body, run) {
+        push_tag(note, &body[tag.start + 1..tag.end]);
     }
     if let Some((head, id)) = text.trim_end().rsplit_once('^') {
         let starts_word = head.is_empty() || head.ends_with(char::is_whitespace);
@@ -173,6 +169,22 @@ fn flush(body: &str, run: Option<Range<usize>>, note: &mut Note) {
             note.blocks.push(id.to_owned());
         }
     }
+}
+
+/// Finds `#tag` candidates within `run`, including the `#`.
+pub(crate) fn tag_ranges(body: &str, run: Range<usize>) -> impl Iterator<Item = Range<usize>> {
+    let mut before = body[..run.start].chars().next_back();
+    body[run.clone()].char_indices().filter_map(move |(i, c)| {
+        let starts_word = before.is_none_or(char::is_whitespace);
+        before = Some(c);
+        if c != '#' || !starts_word {
+            return None;
+        }
+        let start = run.start + i;
+        let rest = &body[start + 1..run.end];
+        let len = rest.find(|c| !is_tag_char(c)).unwrap_or(rest.len());
+        rest[..len].chars().any(|c| !c.is_ascii_digit()).then(|| start..start + 1 + len)
+    })
 }
 
 fn is_tag_char(c: char) -> bool {
@@ -192,7 +204,7 @@ fn push_tag(note: &mut Note, tag: &str) {
 }
 
 /// Returns the YAML text and the offset where the body starts.
-fn frontmatter(src: &str) -> Option<(&str, usize)> {
+pub(crate) fn frontmatter(src: &str) -> Option<(&str, usize)> {
     let first = src.split_inclusive('\n').next()?;
     if first.trim_end() != "---" || !first.ends_with('\n') {
         return None;
@@ -262,7 +274,7 @@ mod tests {
             ("pic.png", None, true),
             ("", Some("Here"), false),
         ]);
-        assert_eq!(n.links[0].offset, 4);
+        assert_eq!((n.links[0].offset, n.links[0].end), (4, 14));
     }
 
     #[test]
