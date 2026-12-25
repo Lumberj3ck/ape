@@ -19,8 +19,9 @@ use std::{fs, io};
 use vellum_core::{Block, Index, document};
 use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder};
 
-/// Instructions one call may take, roughly a second of work.
-const WORK: u64 = 400_000_000;
+/// Instructions one call may take. Blocks are drawn with the rest of a note, so they get less.
+const COMMAND_WORK: u64 = 800_000_000;
+const BLOCK_WORK: u64 = 80_000_000;
 const MEMORY: usize = 64 << 20;
 /// The longest message in either direction.
 const MESSAGE: usize = 16 << 20;
@@ -121,7 +122,7 @@ impl Addons {
         if let Some(tab) = w.tab() {
             input["note"] = json!({ "path": tab.path, "text": tab.text, "selection": [tab.selection.start, tab.selection.end] });
         }
-        let answer = addon.run(&input, &w.root, &w.index)?;
+        let answer = addon.run(&input, &w.root, &w.index, COMMAND_WORK)?;
         let may_write = addon.manifest.permissions.iter().any(|p| p == "write");
         apply(&answer, w, may_write)
     }
@@ -136,7 +137,7 @@ impl Addons {
         }
         let key = (language.to_owned(), text.to_owned());
         let drawn = self.drawn.entry(key).or_insert_with(|| {
-            let answer = addon.run(&json!({ "block": language, "text": text }), root, index)?;
+            let answer = addon.run(&json!({ "block": language, "text": text }), root, index, BLOCK_WORK)?;
             let markdown = answer["markdown"].as_str().ok_or("It did not answer with any Markdown")?;
             Ok(Rc::new(document(markdown)))
         });
@@ -179,7 +180,7 @@ fn apply(answer: &Value, w: &mut Workspace, may_write: bool) -> Result<(), Strin
 }
 
 impl Addon {
-    fn run(&mut self, input: &Value, root: &Path, index: &Arc<Index>) -> Result<Value, String> {
+    fn run(&mut self, input: &Value, root: &Path, index: &Arc<Index>, work: u64) -> Result<Value, String> {
         let module = match &self.module {
             Some(m) => m,
             None => {
@@ -198,7 +199,7 @@ impl Addon {
         // A fresh start each time, so that a failed call leaves nothing behind.
         let mut store = Store::new(module.engine(), host);
         store.limiter(|h| &mut h.limits);
-        store.set_fuel(WORK).map_err(|e| e.to_string())?;
+        store.set_fuel(work).map_err(|e| e.to_string())?;
         let mut linker = Linker::new(module.engine());
         linker.func_wrap("vellum", "call", call).map_err(|e| e.to_string())?;
         let failed = |e: wasmi::Error| if e.to_string().contains("fuel") { "It took too long and was stopped".into() } else { format!("It failed: {e}") };
@@ -211,7 +212,11 @@ impl Addon {
         memory.write(&mut store, at as u32 as usize, input.as_bytes()).map_err(|_| "It has no room for the note")?;
         let answer = run.call(&mut store, (at, input.len() as i32)).map_err(failed)?;
         let bytes = slice(memory.data(&store), (answer >> 32) as u32, answer as u32).ok_or("Its answer is outside its memory")?;
-        serde_json::from_slice(bytes).map_err(|e| format!("Its answer is not valid JSON: {e}"))
+        let answer: Value = serde_json::from_slice(bytes).map_err(|e| format!("Its answer is not valid JSON: {e}"))?;
+        match answer["error"].as_str() {
+            Some(e) => Err(e.to_owned()),
+            None => Ok(answer),
+        }
     }
 }
 
@@ -340,6 +345,42 @@ mod tests {
         addon(d.path(), "ask", r#","blocks":["q"],"permissions":["read"]"#, r#"{"read":"A.md"}"#, Some("(call $call (i32.const 8) (i32.const 15))"));
         let mut a = find(d.path(), &[("ask", &["read"])]);
         assert_eq!(a.block("q", "", &w.root, &w.index).unwrap().unwrap_err(), "ask: It did not answer with any Markdown");
+        assert!(find(d.path(), &[]).block("q", "", &w.root, &w.index).is_none());
+    }
+
+    /// Needs `cargo build --release --target wasm32-unknown-unknown` in `addons/overview`.
+    #[test]
+    #[ignore = "needs the example add-on to be built"]
+    fn the_example_works() {
+        let (d, _) = vault();
+        let mut long = String::from("---\ntags: [p]\n---\n- [ ] é\n- [x] b\n");
+        long += &"line z\nline a\n".repeat(20_000);
+        fs::write(d.path().join("Long.md"), &long).unwrap();
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addons/overview");
+        let to = d.path().join(".vellum/addons/overview");
+        fs::create_dir_all(&to).unwrap();
+        fs::copy(from.join("addon.json"), to.join("addon.json")).unwrap();
+        fs::copy(from.join("target/wasm32-unknown-unknown/release/overview.wasm"), to.join("addon.wasm")).unwrap();
+        let mut w = Workspace::open_vault(d.path(), Arc::new(|| {})).unwrap();
+        while w.is_loading() || w.index.find("Long.md").is_none() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            w.poll();
+        }
+        w.open("Long.md", None);
+        let mut a = find(d.path(), &[("overview", &["read"])]);
+        for round in ["first", "second"] {
+            let start = std::time::Instant::now();
+            let blocks = a.block("overview", round, &w.root, &w.index).unwrap().unwrap();
+            println!("{round} block: {:?}", start.elapsed());
+            assert!(matches!(&blocks[..], [Block::Table { rows, .. }] if rows.len() == 1));
+        }
+        let blocks = a.block("overview", "#p", &w.root, &w.index).unwrap().unwrap();
+        assert!(matches!(&blocks[..], [Block::Table { rows, .. }] if rows.len() == 2));
+        w.tabs[0].selection = long.find("line").unwrap()..long.len() - 1;
+        let start = std::time::Instant::now();
+        a.run_command("overview:sort", &mut w).unwrap();
+        println!("sorting 40,000 lines: {:?}", start.elapsed());
+        assert!(w.tabs[0].text.contains("- [x] b\nline a\nline a\n") && w.tabs[0].text.len() == long.len());
     }
 
     #[test]

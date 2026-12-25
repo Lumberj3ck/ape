@@ -1,0 +1,11 @@
+{
+  "id": "overview",
+  "name": "Overview",
+  "version": "0.1.0",
+  "commands": [
+    { "id": "sort", "name": "Sort the selected lines" },
+    { "id": "contents", "name": "Insert a table of contents" }
+  ],
+  "blocks": ["overview"],
+  "permissions": ["read"]
+}
