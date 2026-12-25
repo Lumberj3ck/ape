@@ -133,8 +133,12 @@ pub fn run(run: &Run) -> Result<Report, Stop> {
     }
     fs::DirBuilder::new().recursive(true).mode(0o700).create(run.state).map_err(|e| format!("Could not create {}: {e}", run.state.display()))?;
     let lock = fs::File::create(run.state.join("lock")).map_err(|e| e.to_string())?;
-    if lock.try_lock().is_err() {
-        return Err("This vault is being synced already".into());
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => return Err("This vault is being synced already".into()),
+        // Android has no such locks here, but also no second process that could get at the state.
+        Err(fs::TryLockError::Error(e)) if e.kind() == std::io::ErrorKind::Unsupported => {}
+        Err(fs::TryLockError::Error(e)) => return Err(format!("Could not lock {}: {e}", run.state.display()).into()),
     }
     let config = run.config;
     let folder = config.folder.trim().trim_matches('/');
