@@ -121,6 +121,18 @@ impl Index {
         Ok(Index::build(entries))
     }
 
+    /// What the index will be once files are renamed; `moved` gives new paths.
+    pub(crate) fn renamed(&self, moved: &dyn Fn(&str) -> Option<String>) -> Index {
+        let mut entries = self.entries.clone();
+        for e in &mut entries {
+            if let Some(path) = moved(&e.path) {
+                e.path = path;
+            }
+        }
+        entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Index::build(entries)
+    }
+
     fn build(entries: Vec<Entry>) -> Index {
         let mut index = Index { backlinks: vec![Vec::new(); entries.len()], ..Default::default() };
         for (i, e) in entries.iter().enumerate() {

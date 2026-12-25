@@ -1,12 +1,16 @@
 //! Vault engine: parsing, indexing, link resolution and search. No UI code.
 
+mod document;
 mod index;
+mod ops;
 mod parse;
 mod search;
 mod spans;
 mod store;
 
+pub use document::{Block, Inline, Item, Look, Target, document};
 pub use index::{Backlink, Entry, Index};
+pub use ops::{Renamed, create_folder, fill_template, is_note, link_to, rename, trash};
 pub use parse::{Heading, Link, Note, parse};
 pub use search::{Hit, SearchResult, fuzzy, search};
 pub use spans::{Span, Style, spans};

@@ -71,24 +71,36 @@ pub fn save(path: &Path, text: &str, expected: Option<Stamp>) -> Result<Stamp, S
     Ok(result?)
 }
 
+/// Refuses names that other programs or systems cannot handle.
+pub(crate) fn check_name(name: &str) -> io::Result<()> {
+    for part in name.split('/') {
+        if part.trim().is_empty() || part.starts_with('.') || part.contains(['\\', ':', '*', '?', '"', '<', '>', '|', '\0']) {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "that is not a valid name"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a folder that leads outside the vault, for example through a symlink. It need not
+/// exist yet.
+pub(crate) fn inside(root: &Path, folder: &Path) -> io::Result<()> {
+    let existing = folder.ancestors().find(|p| p.exists()).ok_or(io::ErrorKind::NotFound)?;
+    if existing.canonicalize()?.starts_with(root.canonicalize()?) {
+        Ok(())
+    } else {
+        Err(io::Error::new(io::ErrorKind::InvalidInput, "that folder is outside the vault"))
+    }
+}
+
 /// Creates an empty note and returns its path within the vault. Never replaces a file
 /// or writes outside `root`.
 pub fn create(root: &Path, name: &str) -> io::Result<String> {
-    let invalid = |why| io::Error::new(io::ErrorKind::InvalidInput, why);
     let name = name.trim().trim_matches('/');
-    for part in name.split('/') {
-        if part.trim().is_empty() || part.starts_with('.') || part.contains(['\\', ':', '*', '?', '"', '<', '>', '|', '\0']) {
-            return Err(invalid("not a valid note name"));
-        }
-    }
+    check_name(name)?;
     let name = if is_markdown(name) { name.to_owned() } else { format!("{name}.md") };
     let path = root.join(&name);
     let folder = path.parent().unwrap();
-    // Check the part that exists before creating folders: it may be a link elsewhere.
-    let existing = folder.ancestors().find(|p| p.exists()).ok_or(io::ErrorKind::NotFound)?;
-    if !existing.canonicalize()?.starts_with(root.canonicalize()?) {
-        return Err(invalid("that folder is outside the vault"));
-    }
+    inside(root, folder)?;
     fs::create_dir_all(folder)?;
     fs::File::create_new(&path)?;
     Ok(name)
