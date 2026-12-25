@@ -276,6 +276,10 @@ export class SettingTab {
     await (this.plugin.saveSettings?.() ?? this.plugin.saveData(this.plugin.settings));
   }
   update() { this.settingItems = this.getSettingDefinitions(); this.containerEl.empty(); renderDefinitions(this, this.settingItems, new SettingGroup(this.containerEl)); }
+  #elements = new Map();
+  /** Where a definition from `getSettingDefinitions` is shown. */
+  getElementForDefinition(item) { return this.#elements.get(item) ?? null; }
+  keepElement(item, el) { this.#elements.set(item, el); }
   refreshDomState() {}
   /** Tabs that only declare definitions do not override this. */
   display() { this.update(); }
@@ -287,11 +291,13 @@ function renderDefinitions(tab, items, parent) {
   for (const item of items ?? []) {
     if (item.items) {
       const group = new SettingGroup(parent.groupEl);
+      tab.keepElement(item, group.groupEl);
       if (item.heading) group.setHeading(item.heading);
       renderDefinitions(tab, typeof item.items === "function" ? item.items() : item.items, group);
       continue;
     }
     const setting = new Setting(el).setName(item.name ?? "").setDesc(item.desc ?? "");
+    tab.keepElement(item, setting.settingEl);
     item.render?.(setting, parent);
     const c = item.control;
     if (!c) continue;

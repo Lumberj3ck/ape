@@ -38,5 +38,6 @@ export function memoryBackend(files) {
     resourceUrl: (p) => "data:," + encodeURIComponent(p),
     async request({ url }) { throw new Error(`Network is off in tests: ${url}`); },
     openExternal() {},
+    async openFile() {},
   };
 }

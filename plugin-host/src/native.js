@@ -58,6 +58,7 @@ export async function nativeBackend(token) {
       const [head, bytes] = split(await call("request", {}, message({ url, method, headers }, await toBytes(body))));
       return { ...head, body: bytes.buffer };
     },
+    openFile: (path) => call("open-file", { path }).then(() => {}),
     openExternal: (url) => call("open", { url }).then(() => {}),
     tell: (what, data = null) => call(what, {}, JSON.stringify(data)).then(() => {}),
     report: (data) => call("report", {}, JSON.stringify(data)),

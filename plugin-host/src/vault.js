@@ -124,6 +124,8 @@ export class Vault extends Events {
   getMarkdownFiles() { return this.getFiles().filter((f) => f.extension === "md"); }
   getResourcePath(f) { return this.adapter.getResourcePath(f.path) + "?" + f.stat.mtime; }
   getConfig(key) { return this.config[key] ?? { readableLineLength: true, livePreview: true, useTab: true, tabSize: 4, useMarkdownLinks: false, newLinkFormat: "shortest", attachmentFolderPath: "/", showLineNumber: false, theme: "obsidian", baseFontSize: 16, mobileToolbarCommands: [], spellcheck: true, defaultViewMode: "source", foldHeading: true, foldIndent: true, vimMode: false, showInlineTitle: true, alwaysUpdateLinks: true, trashOption: "system", newFileLocation: "root", userIgnoreFilters: [] }[key]; }
+  async readConfigJson(name) { const path = `${this.configDir}/${name}.json`; return (await this.adapter.exists(path)) ? JSON.parse(await this.adapter.read(path)) : null; }
+  async writeConfigJson(name, data) { await this.adapter.write(`${this.configDir}/${name}.json`, JSON.stringify(data, null, 2)); }
   setConfig(key, v) { this.config[key] = v; this.trigger("config-changed", key); }
   exists(path) { return this.adapter.exists(path); }
   getAvailablePath(stem, ext) {
@@ -190,6 +192,8 @@ export class MetadataCache extends Events {
   constructor(app, vault) {
     super();
     this.app = app; this.vault = vault;
+    /* Everything here is up to date as soon as it is asked for. */
+    this.onCleanCache = (fn) => { this.initialized ? fn() : this.on("resolved", function once() { app.metadataCache.off("resolved", once); fn(); }); };
     vault.on("create", (f) => { this.#byName.clear(); this.#update(f); });
     vault.on("modify", (f) => this.#update(f));
     vault.on("delete", (f) => {

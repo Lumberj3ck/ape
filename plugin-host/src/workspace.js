@@ -4,10 +4,10 @@ import { defaultKeymap, history, historyKeymap, undo, redo, indentMore, indentLe
 import * as commands from "@codemirror/commands";
 import { StreamLanguage } from "@codemirror/language";
 import { openSearchPanel, search } from "@codemirror/search";
-import { Component, Events, Scope, debounce } from "./base.js";
+import { Component, Events, Scope, debounce, prepareFuzzySearch, renderResults } from "./base.js";
 import { hypermd } from "./hypermd.js";
 import { continueList, highlighting, livePreview, refreshBlocks } from "./live.js";
-import { setIcon, setTooltip, Menu, Notice } from "./ui.js";
+import { EditorSuggest, setIcon, setTooltip, Menu, Notice } from "./ui.js";
 import { MarkdownRenderer, resolveSubpath } from "./markdown.js";
 import { TFile } from "./vault.js";
 
@@ -464,6 +464,7 @@ export class WorkspaceTabs extends WorkspaceParent {
   tabHeaderContainerEl = createDiv("workspace-tab-header-container");
   constructor(workspace) { super(workspace, "workspace-tabs"); this.containerEl.prepend(this.tabHeaderContainerEl); }
   insertChild(i, c) { if (i < 0) i = this.children.length; this.children.splice(i, 0, c); c.parent = this; this.containerEl.appendChild(c.containerEl); this.tabHeaderContainerEl.insertBefore(c.tabHeaderEl, this.tabHeaderContainerEl.children[i] ?? null); }
+  selectTabIndex(i) { const leaf = this.children[Math.min(i, this.children.length - 1)]; if (leaf) this.selectTab(leaf); }
   selectTab(leaf) {
     this.currentTab = Math.max(0, this.children.indexOf(leaf));
     this.children.forEach((c, i) => { c.containerEl.toggle(i === this.currentTab); c.tabHeaderEl.toggleClass("is-active", i === this.currentTab); });
@@ -483,8 +484,32 @@ export class WorkspaceRibbon {
   onChange() { for (const i of this.items) i.buttonEl.toggle(!i.hidden); }
   removeRibbonAction(title) { for (const i of this.items.filter((i) => i.title === title)) { i.buttonEl.remove(); this.items.remove(i); } }
 }
+/** Offers notes while a `[[link` is typed. Plugins look for this one in the first place. */
+class LinkSuggest extends EditorSuggest {
+  limit = 20;
+  onTrigger(cursor, editor) {
+    const typed = /\[\[([^\[\]|#^]*)$/.exec(editor.getLine(cursor.line).slice(0, cursor.ch));
+    return typed && { start: { line: cursor.line, ch: cursor.ch - typed[1].length }, end: cursor, query: typed[1] };
+  }
+  getSuggestions({ query }) {
+    const files = this.app.vault.getFiles(), text = (f) => (f.extension === "md" ? f.path.slice(0, -3) : f.path);
+    if (!query.trim()) return files.sort((a, b) => b.stat.mtime - a.stat.mtime).slice(0, this.limit).map((file) => ({ type: "file", file, path: text(file), match: null }));
+    const search = prepareFuzzySearch(query.trim()), found = [];
+    for (const file of files) { const match = search(text(file)); if (match) found.push({ type: "file", file, path: text(file), match }); }
+    return found.sort((a, b) => b.match.score - a.match.score).slice(0, this.limit);
+  }
+  renderSuggestion(s, el) { renderResults(el, s.path, s.match); }
+  selectSuggestion(s) {
+    const { editor, start, end, file } = this.context, text = `${this.app.metadataCache.fileToLinktext(s.file, file?.path ?? "")}]]`;
+    const closed = editor.getLine(end.line).startsWith("]]", end.ch);
+    editor.replaceRange(text, start, { line: end.line, ch: end.ch + (closed ? 2 : 0) });
+    editor.setCursor({ line: start.line, ch: start.ch + text.length });
+    this.close();
+  }
+}
 export class WorkspaceLeaf extends WorkspaceItem {
   hoverPopover = null; pinned = false; group = null;
+  canNavigate() { return !this.pinned && (this.view?.navigation ?? true); }
   constructor(app, parent) {
     super(app);
     app = this.app;
@@ -567,7 +592,7 @@ export class Workspace extends Events {
     this.rightRibbon = new WorkspaceRibbon(this, "right");
     window.addEventListener("resize", () => { this.iterateAllLeaves((l) => l.onResize()); this.trigger("resize"); });
     this.floatingSplit = new WorkspaceFloating(this, "workspace-floating");
-    const suggests = [];
+    const suggests = [new LinkSuggest(app)];
     this.editorSuggest = {
       suggests,
       addSuggest: (s) => suggests.push(s), removeSuggest: (s) => { suggests.remove(s); s.close(); },

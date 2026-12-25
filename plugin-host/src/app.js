@@ -167,7 +167,11 @@ class Plugins extends Events {
     this.plugins[manifest.id] = plugin;
     this.enabledPlugins.add(manifest.id);
     if (css) { const style = document.head.createEl("style", { text: css }); plugin.register(() => style.remove()); }
-    try { await plugin.load(); } catch (e) { this.unload(manifest.id); throw e; }
+    try { await plugin.load(); } catch (e) {
+      // A plugin that is half loaded often cannot unload, which matters less than why.
+      try { this.unload(manifest.id); } catch (after) { console.error(after); }
+      throw e;
+    }
     return plugin;
   }
   unload(id) { const p = this.plugins[id]; delete this.plugins[id]; this.enabledPlugins.delete(id); p?.unload(); }
@@ -232,6 +236,44 @@ class InternalPlugins extends Events {
   requestSaveConfig() {}
 }
 
+/** The theme and snippets that are turned on in the vault. */
+class CustomCss {
+  theme = ""; themes = {}; snippets = []; enabledSnippets = new Set(); #styles = new Map();
+  constructor(app) { this.app = app; }
+  get #dir() { return this.app.vault.configDir; }
+  getSnippetsFolder() { return `${this.#dir}/snippets`; }
+  getThemeFolder() { return `${this.#dir}/themes`; }
+  getSnippetPath(name) { return `${this.getSnippetsFolder()}/${name}.css`; }
+  async load() {
+    const { adapter } = this.app.vault, look = (await this.app.vault.readConfigJson("appearance")) ?? {};
+    this.theme = look.cssTheme ?? "";
+    this.enabledSnippets = new Set(look.enabledCssSnippets);
+    await this.readSnippets();
+    const path = `${this.getThemeFolder()}/${this.theme}/theme.css`;
+    await this.#show("theme", this.theme && (await adapter.exists(path)) ? path : null);
+  }
+  async readSnippets() {
+    const { adapter } = this.app.vault, folder = this.getSnippetsFolder();
+    const files = (await adapter.exists(folder)) ? (await adapter.list(folder)).files.filter((f) => f.endsWith(".css")) : [];
+    this.snippets = files.map((f) => f.slice(folder.length + 1, -4));
+    for (const key of [...this.#styles.keys()]) if (key !== "theme") await this.#show(key, null);
+    for (const name of this.snippets) if (this.enabledSnippets.has(name)) await this.#show(`snippet ${name}`, this.getSnippetPath(name));
+    this.app.workspace.trigger("css-change");
+  }
+  requestLoadSnippets() { return this.readSnippets(); }
+  async #show(key, path) {
+    this.#styles.get(key)?.remove(); this.#styles.delete(key);
+    if (path) this.#styles.set(key, document.head.createEl("style", { text: await this.app.vault.adapter.read(path) }));
+  }
+  async #save(change) { await this.app.vault.writeConfigJson("appearance", { ...(await this.app.vault.readConfigJson("appearance")), ...change }); }
+  async setCssEnabledStatus(name, on) {
+    this.enabledSnippets[on ? "add" : "delete"](name);
+    await this.#save({ enabledCssSnippets: [...this.enabledSnippets] });
+    await this.readSnippets();
+  }
+  async setTheme(name) { await this.#save({ cssTheme: name }); await this.load(); }
+}
+
 export class App {
   lastEvent = null; isMobile = false; appId = "vellum";
   constructor(backend) {
@@ -253,7 +295,7 @@ export class App {
     this.secretStorage = new SecretStorage();
     this.renderContext = new RenderContext(this);
     this.internalPlugins = new InternalPlugins(this);
-    this.customCss = { theme: "", themes: {}, snippets: [], enabledSnippets: new Set(), getSnippetsFolder: () => `${this.vault.configDir}/snippets`, setCssEnabledStatus() {}, readSnippets() {}, requestLoadSnippets() {} };
+    this.customCss = new CustomCss(this);
     this.hotkeyManager = { customKeys: {}, defaultKeys: {}, getHotkeys: () => undefined, getDefaultHotkeys: (id) => this.commands.commands[id]?.hotkeys, setHotkeys() {}, removeHotkeys() {}, addDefaultHotkeys() {}, removeDefaultHotkeys() {}, printHotkeyForCommand: () => "", bake() {}, save() {}, load() {} };
     this.metadataTypeManager = { properties: {}, types: {}, registeredTypeWidgets: {}, getAllProperties: () => this.metadataCache.getAllPropertyInfos(), getPropertyInfo: () => undefined, getAssignedType: () => null, getAssignedWidget: () => null, getTypeInfo: () => ({ expected: { type: "text" }, inferred: { type: "text" } }), setType() {}, on: () => null, off() {}, offref() {}, trigger() {} };
     this.embedRegistry = { embedByExtension: { md: (info, file, subpath) => new workspace.MarkdownEmbed(info, file, subpath) }, registerExtension(e, fn) { this.embedByExtension[e] = fn; }, registerExtensions(l, fn) { for (const e of l) this.embedByExtension[e] = fn; }, unregisterExtension(e) { delete this.embedByExtension[e]; }, unregisterExtensions(l) { for (const e of l) delete this.embedByExtension[e]; }, isExtensionRegistered(e) { return e in this.embedByExtension; }, getEmbedCreator(f) { return this.embedByExtension[f.extension]; }, on: () => null, off() {}, offref() {}, trigger() {} };
@@ -272,6 +314,8 @@ export class App {
     const text = new TextDecoder().decode(res.body);
     return { status: res.status, headers: res.headers, arrayBuffer: res.body, text, get json() { return JSON.parse(text); } };
   }
+  on(...args) { return this.workspace.on(...args); }
+  off(...args) { return this.workspace.off(...args); }
   isDarkMode() { return document.body.hasClass("theme-dark"); }
   getTheme() { return this.vault.getConfig("theme"); }
   setTheme(theme) { this.vault.setConfig("theme", theme); this.updateTheme(); }
@@ -285,12 +329,15 @@ export class App {
   getAccentColor() { return "#78beaa"; }
   loadLocalStorage(k) { const v = localStorage.getItem(`${this.appId}-${k}`); return v && JSON.parse(v); }
   saveLocalStorage(k, v) { v == null ? localStorage.removeItem(`${this.appId}-${k}`) : localStorage.setItem(`${this.appId}-${k}`, JSON.stringify(v)); }
-  openWithDefaultApp() { return Promise.reject(new Error("Not available yet")); }
-  showInFolder() {}
+  #open(path) { return this.backend.openFile(path).catch((e) => { new ui.Notice(e.message); }); }
+  openWithDefaultApp(path) { return this.#open(path); }
+  showInFolder(path) { return this.#open(path.split("/").slice(0, -1).join("/")); }
   async start() {
     this.setting.settingTabs.push(new CommunityTab(this));
     this.vault.loadEntries(await this.backend.entries());
     await this.metadataCache.indexAll();
+    // A damaged theme is not worth keeping the window closed for.
+    await this.customCss.load().catch((e) => console.error(e));
     document.body.addClass("is-linux", "is-focused");
     this.updateTheme();
     this.updateFontSize();

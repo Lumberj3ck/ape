@@ -80,6 +80,7 @@ function httpClient(backend, protocol) {
 
 function make(name, backend) {
   const home = () => window.process.env.HOME ?? backend.basePath;
+  const inVault = (p) => (p === backend.basePath || p.startsWith(`${backend.basePath}/`) ? p.slice(backend.basePath.length + 1) : `../${p}`);
   switch (name) {
     case "path": case "path/posix": return Object.assign(path, { posix: path, default: path });
     case "events": return Object.assign(EventEmitter, { EventEmitter, default: EventEmitter, setMaxListeners() {}, getMaxListeners: () => 10, getEventListeners: () => [], errorMonitor: Symbol("events.errorMonitor") });
@@ -101,13 +102,18 @@ function make(name, backend) {
     case "zlib": return Object.assign(zlib, { brotliDecompressSync: (d) => buffer.Buffer.from(brotliDecompress(buffer.Buffer.from(d))), brotliDecompress: (d, o, cb = o) => { try { cb(null, zlib.brotliDecompressSync(d)); } catch (e) { cb(e); } }, default: zlib });
     case "assert": case "assert/strict": return Object.assign(assert, { default: assert });
     case "timers": return { setTimeout, setInterval, clearTimeout, clearInterval, setImmediate: (fn, ...a) => setTimeout(fn, 0, ...a) };
+    case "stream/consumers": {
+      const all = async (s) => { const parts = []; for await (const p of s) parts.push(typeof p === "string" ? buffer.Buffer.from(p) : p); return buffer.Buffer.concat(parts); };
+      const text = async (s) => (await all(s)).toString("utf8");
+      return { buffer: all, text, json: async (s) => JSON.parse(await text(s)), arrayBuffer: async (s) => new Uint8Array(await all(s)).buffer, blob: async (s) => new Blob([await all(s)]) };
+    }
     case "string_decoder": return { StringDecoder: class { #d = new TextDecoder(); write(b) { return this.#d.decode(b, { stream: true }); } end(b) { return b ? this.#d.decode(b) : ""; } } };
     case "os": return { platform: () => "linux", type: () => "Linux", arch: () => "x64", homedir: home,  tmpdir: () => "/tmp", hostname: () => "localhost", release: () => "", cpus: () => [], EOL: "\n", constants: { signals: SIGNALS, errno: {}, priority: {} }, networkInterfaces: () => ({}), loadavg: () => [0, 0, 0], uptime: () => 0, endianness: () => "LE", version: () => "", totalmem: () => 0, freemem: () => 0, userInfo: () => ({ username: window.process.env.USER ?? "user", homedir: home(), shell: window.process.env.SHELL ?? null, uid: 1000, gid: 1000 }) };
     case "process": return window.process;
     case "@electron/remote": return nodeModule("electron", backend).remote;
     case "electron": {
       const e = {
-        shell: { openExternal: (u) => backend.openExternal(u), openPath: unavailable("electron.shell.openPath"), showItemInFolder() {} },
+        shell: { openExternal: (u) => backend.openExternal(u), openPath: (p) => backend.openFile(inVault(p)).then(() => "", (e) => e.message), showItemInFolder: (p) => { backend.openFile(inVault(p).split("/").slice(0, -1).join("/")).catch(() => {}); } },
         clipboard: { writeText: (s) => navigator.clipboard.writeText(s), readText: () => "", write() {}, writeImage() {}, readImage: () => ({ isEmpty: () => true, toPNG: () => buffer.Buffer.alloc(0), toDataURL: () => "" }), readHTML: () => "", availableFormats: () => [], clear() {} },
         ipcRenderer: { on() {}, once() {}, send() {}, sendSync: () => null, invoke: async () => null, removeListener() {}, removeAllListeners() {} },
         webFrame: { setZoomLevel() {}, getZoomLevel: () => 0, getZoomFactor: () => 1, setZoomFactor() {} }, nativeImage: unavailable("electron.nativeImage"), webUtils: { getPathForFile: () => "" },

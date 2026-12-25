@@ -96,6 +96,22 @@ impl Files {
         fs::set_permissions(self.locate_inside(path)?, fs::Permissions::from_mode(mode & 0o777))
     }
 
+    /// The absolute path of a document or folder, for opening it with the desktop's program for
+    /// it. Without `any`, only of kinds that cannot run anything.
+    pub fn for_opening(&self, path: &str, any: bool) -> io::Result<PathBuf> {
+        const DOCUMENTS: &[&str] = &[
+            "md", "txt", "csv", "json", "canvas", "pdf", "epub", "png", "jpg", "jpeg", "gif", "webp", "avif", "bmp", "mp3", "ogg", "wav", "flac", "m4a", "mp4", "webm", "mov",
+            "mkv", "docx", "xlsx", "pptx", "odt", "ods", "odp",
+        ];
+        // What is opened is where a link leads to, whatever the link is called.
+        let full = self.locate(path)?.canonicalize()?;
+        let extension = full.extension().and_then(|e| e.to_str()).unwrap_or_default().to_lowercase();
+        if any || full.is_dir() || DOCUMENTS.contains(&extension.as_str()) {
+            return Ok(full);
+        }
+        Err(denied("plugins may only open documents, pictures and recordings until you turn on full access for this vault"))
+    }
+
     /// The absolute path, for handing to the desktop's trash.
     pub fn for_trash(&self, path: &str) -> io::Result<PathBuf> {
         let full = self.locate_inside(path)?;
@@ -258,5 +274,19 @@ mod tests {
         let p = f.plugins().unwrap();
         assert_eq!((&p[0]["code"], &p[0]["css"]), (&json!("code"), &Value::Null));
         assert!(p[1]["error"].is_string() && p[2]["error"].is_string());
+    }
+
+    #[test]
+    fn only_documents_are_opened() {
+        let d = tempfile::tempdir().unwrap();
+        let files = Files::new(d.path()).unwrap();
+        for name in ["a.PDF", "run.desktop", "x.sh", "none"] {
+            fs::write(d.path().join(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink("x.sh", d.path().join("fake.png")).unwrap();
+        for (name, ok) in [("a.PDF", true), ("", true), ("run.desktop", false), ("x.sh", false), ("none", false), ("fake.png", false), ("../", false), ("gone.pdf", false)] {
+            assert_eq!(files.for_opening(name, false).is_ok(), ok, "{name}");
+        }
+        assert!(files.for_opening("x.sh", true).is_ok());
     }
 }

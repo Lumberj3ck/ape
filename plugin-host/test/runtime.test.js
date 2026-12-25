@@ -321,3 +321,29 @@ test("community plugins can be installed, updated and refused", async () => {
   assert.deepEqual(r.notices, ["This plugin's name or address is not valid", "The plugin calls itself “good”, not “liar”", "Good one is on"]);
   assert.deepEqual({ ...r, notices: 0 }, { first: true, ran: 1, enabled: ["good"], version: "1.10.0", folders: [".obsidian/plugins/good", ".obsidian/plugins/old"], notices: 0 });
 });
+
+test("themes and snippets of the vault are used", async () => {
+  const r = await inApp({ ".obsidian/appearance.json": '{"cssTheme":"T","enabledCssSnippets":["one","gone"],"x":1}', ".obsidian/themes/T/theme.css": "body{--a:1}", ".obsidian/snippets/one.css": "body{--b:2}", ".obsidian/snippets/two.css": "body{--c:3}" }, `
+    const now = () => ["--a", "--b", "--c"].map((v) => getComputedStyle(document.body).getPropertyValue(v).trim());
+    const out = { first: now() };
+    await app.customCss.setCssEnabledStatus("two", true);
+    await app.customCss.setCssEnabledStatus("one", false);
+    await app.customCss.setTheme("");
+    out.then = now(); out.kept = JSON.parse(await app.vault.adapter.read(".obsidian/appearance.json"));
+    return out;`);
+  assert.deepEqual(r, { first: ["1", "2", ""], then: ["", "", "3"], kept: { cssTheme: "", enabledCssSnippets: ["gone", "two"], x: 1 } });
+});
+
+test("typing a link offers notes", async () => {
+  const r = await inApp({ "A.md": "see [[ar]] x\n", "d/Garden.md": "", "Other.md": "" }, `
+    const leaf = app.workspace.getLeaf();
+    await leaf.openFile(file("A.md"));
+    leaf.view.editor.focus();
+    leaf.view.editor.setCursor({ line: 0, ch: 8 });
+    await sleep(50);
+    const shown = document.querySelector(".suggestion-container")?.textContent;
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    await sleep(20);
+    return { shown, text: leaf.view.editor.getValue(), open: !!document.querySelector(".suggestion-container") };`);
+  assert.deepEqual(r, { shown: "d/Garden", text: "see [[Garden]] x\n", open: false });
+});

@@ -246,6 +246,7 @@ fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<
             Ok(done(()))
         }
         "open" => open_external(&arg("url")).map(done),
+        "open-file" => launch(files.for_opening(&path, state.everything.is_some())?.as_os_str()).map(done),
         "ready" | "stay" | "quit" => {
             match operation {
                 "ready" => webkit::ready(),
@@ -307,7 +308,12 @@ fn open_external(url: &str) -> io::Result<()> {
     if !["https://", "http://", "mailto:"].iter().any(|s| url.starts_with(s)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "only web and mail links can be opened"));
     }
-    let mut child = Command::new("xdg-open").arg(url).spawn()?;
+    launch(url.as_ref())
+}
+
+/// Opens a file or address with the desktop's program for it.
+fn launch(what: &std::ffi::OsStr) -> io::Result<()> {
+    let mut child = Command::new("xdg-open").arg(what).spawn()?;
     thread::spawn(move || child.wait());
     Ok(())
 }
