@@ -1,5 +1,6 @@
 //! Vault engine: parsing, indexing, link resolution and search. No UI code.
 
+mod base;
 pub mod dates;
 mod document;
 mod index;
@@ -10,6 +11,7 @@ mod search;
 mod spans;
 mod store;
 
+pub use base::{Base, Column, Group, Line, Link as BaseLink, Table, Val, View};
 pub use document::{Align, Block, Inline, Item, Look, Section, Target, analyse, body_start, document, sections};
 pub use index::{Backlink, Entry, Index};
 pub use ops::{Renamed, create_folder, fill_template, is_note, link_to, rename, trash};
