@@ -29,10 +29,10 @@ const highlight = HighlightStyle.define([
 
 /** Space-separated class names for syntax nodes, which plugins read to tell what is under the cursor. */
 const tokenClasses = tokenClassNodeProp.add({
-  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`ATXHeading${n}/...`, `header header-${n}`])),
-  HeaderMark: "formatting formatting-header header", "StrongEmphasis/...": "strong", "Emphasis/...": "em", EmphasisMark: "formatting", "Strikethrough/...": "strikethrough",
-  InlineCode: "inline-code", CodeMark: "formatting formatting-code", "FencedCode/...": "hmd-codeblock", "Blockquote/...": "quote", QuoteMark: "formatting formatting-quote quote",
-  ListMark: "formatting formatting-list", TaskMarker: "formatting formatting-task meta", Link: "link", LinkMark: "formatting formatting-link link", URL: "string url", "Table/...": "hmd-table", HTMLTag: "tag",
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`ATXHeading${n}`, `header header-${n}`])),
+  HeaderMark: "formatting formatting-header header", StrongEmphasis: "strong", Emphasis: "em", EmphasisMark: "formatting", Strikethrough: "strikethrough",
+  InlineCode: "inline-code", CodeMark: "formatting formatting-code", FencedCode: "hmd-codeblock", Blockquote: "quote", QuoteMark: "formatting formatting-quote quote",
+  ListMark: "formatting formatting-list", TaskMarker: "formatting formatting-task meta", Link: "link", LinkMark: "formatting formatting-link link", URL: "string url", Table: "hmd-table", HTMLTag: "tag",
 });
 
 const MARKS = { bold: "**", italic: "*", strikethrough: "~~", highlight: "==", code: "`", comment: "%%", math: "$" };
@@ -274,6 +274,7 @@ class ClipboardManager {
 /** A Markdown editor in any container. Plugins subclass this for their own inputs. */
 class EmbeddableMarkdownEditor extends Component {
   type = "source"; sourceMode = false; cleanupLivePreview = null;
+  /** `buildLocalExtensions` first runs in `set`, once a subclass has finished its constructor. */
   constructor(app, containerEl, owner) {
     super();
     this.app = app; this.containerEl = containerEl; this.owner = owner;
@@ -281,12 +282,13 @@ class EmbeddableMarkdownEditor extends Component {
     this.editorEl = containerEl.createDiv("markdown-source-view cm-s-obsidian mod-cm6 is-live-preview is-readable-line-width");
     this.clipboardManager = new ClipboardManager(app, owner);
     this.dynamic = new Compartment();
-    this.cm = new EditorView({ parent: this.editorEl, state: this.#state("") });
+    this.cm = new EditorView({ parent: this.editorEl });
     this.editor = new CodeMirrorEditor(this.cm);
     this.cm.contentDOM.cmView ??= { view: this.cm };
   }
   get file() { return this.owner?.file ?? null; }
   get activeCM() { return this.cm; }
+  #built = false;
   #state(doc) { return EditorState.create({ doc, extensions: [this.dynamic.of(this.getDynamicExtensions()), this.buildLocalExtensions(), this.getLocalExtensions()] }); }
   getDynamicExtensions() { return [...this.app.workspace.editorExtensions]; }
   getLocalExtensions() { return []; }
@@ -310,12 +312,14 @@ class EmbeddableMarkdownEditor extends Component {
     if (changed) { this.owner?.requestSave?.(); this.app.workspace.trigger("editor-change", this.editor, this.owner); }
     if (!this.loading && (update.docChanged || update.selectionSet)) this.app.workspace.editorSuggest.trigger(this.editor, this.file);
   }
-  updateOptions() { this.cm.dispatch({ effects: this.dynamic.reconfigure(this.getDynamicExtensions()) }); }
+  updateOptions() { if (this.#built) this.cm.dispatch({ effects: this.dynamic.reconfigure(this.getDynamicExtensions()) }); }
   get() { return this.editor.getValue(); }
   set(text, clear) {
     this.loading = true;
     // A new document also gets a new undo history.
-    try { clear ? this.cm.setState(this.#state(text)) : this.editor.setValue(text); } finally { this.loading = false; }
+    try {
+      if (clear || !this.#built) { this.#built = true; this.cm.setState(this.#state(text)); } else this.editor.setValue(text);
+    } finally { this.loading = false; }
   }
   clear() { this.set("", true); }
   focus() { this.editor.focus(); }
@@ -354,6 +358,7 @@ export class MarkdownEmbed extends Component {
   showEditor() { if (this.editable && !this.editMode) { this.editMode = this.addChild(new EmbeddedEditMode(this.app, this.containerEl, this)); this.editMode.set(this.text, true); } }
   showPreview() { if (this.editMode) { this.removeChild(this.editMode); this.editMode = null; } }
   requestSave() {}
+  set(text) { this.text = text; this.editMode?.set(text, true); }
   // The editor exists as soon as `showEditor` returns, even if this was never loaded.
   unload() { if (this.editMode && !this._loaded) this.editMode.destroy(); super.unload(); }
 }
@@ -366,7 +371,7 @@ export class MarkdownView extends TextFileView {
     this.metadataEditor.containerEl.append(this.metadataEditor.contentEl);
     this.inlineTitleEl = createDiv("inline-title");
     this.editMode = this.sourceMode = this.currentMode = this.addChild(new MarkdownEditView(this.app, this.contentEl, this));
-    this.editMode.owner = this;
+    this.editMode.set("", true);
     this.sourceEl = this.editMode.editorEl;
     this.editor = this.editMode.editor;
     this.previewMode = this.addChild(new MarkdownPreviewView(this));
@@ -449,6 +454,7 @@ export class WorkspaceRibbon {
     return el;
   }
   addRibbonItem(id, icon, title, fn) { return this.addRibbonItemButton(id, icon, title, fn); }
+  onChange() { for (const i of this.items) i.buttonEl.toggle(!i.hidden); }
   removeRibbonAction(title) { for (const i of this.items.filter((i) => i.title === title)) { i.buttonEl.remove(); this.items.remove(i); } }
 }
 export class WorkspaceLeaf extends WorkspaceItem {
@@ -620,8 +626,11 @@ export class Workspace extends Events {
   get recentFileTracker() { return { getLastOpenFiles: () => this.getLastOpenFiles(), getRecentFiles: () => this.getLastOpenFiles(), lastOpenFiles: this.#files }; }
   updateOptions() { this.iterateAllLeaves((l) => l.view instanceof MarkdownView && l.view.updateOptions()); }
   handleLinkContextMenu(menu, text, source) { const f = this.app.metadataCache.getFirstLinkpathDest(text.split("#")[0], source); if (f) this.trigger("file-menu", menu, f, "link-context-menu"); return !!f; }
-  registerHoverLinkSource() {}
-  unregisterHoverLinkSource() {}
-  registerObsidianProtocolHandler() {}
+  hoverLinkSources = {};
+  registerHoverLinkSource(id, info) { this.hoverLinkSources[id] = info; }
+  unregisterHoverLinkSource(id) { delete this.hoverLinkSources[id]; }
+  protocolHandlers = new Map();
+  registerObsidianProtocolHandler(action, fn) { this.protocolHandlers.set(action, fn); }
+  unregisterObsidianProtocolHandler(action) { this.protocolHandlers.delete(action); }
 }
 export { StateEffect, TFile };

@@ -106,7 +106,7 @@ export class Plugin extends Component {
   addSettingTab(tab) { tab.id ??= this.manifest.id; tab.name ??= this.manifest.name; this.app.setting.addSettingTab(tab); this.register(() => this.app.setting.removeSettingTab(tab)); }
   registerView(type, make) { this.app.viewRegistry.registerView(type, make); this.register(() => { this.app.workspace.detachLeavesOfType(type); this.app.viewRegistry.unregisterView(type); }); }
   registerExtensions(list, type) { this.app.viewRegistry.registerExtensions(list, type); this.register(() => this.app.viewRegistry.unregisterExtensions(list)); }
-  registerHoverLinkSource() {}
+  registerHoverLinkSource(id, info) { this.app.workspace.registerHoverLinkSource(id, info); this.register(() => this.app.workspace.unregisterHoverLinkSource(id)); }
   registerPropertyType() {}
   registerCliHandler() {}
   registerBasesView() { return false; }
@@ -118,7 +118,7 @@ export class Plugin extends Component {
     ws.updateOptions();
     this.register(() => { ws.editorExtensions.remove(ext); ws.updateOptions(); });
   }
-  registerObsidianProtocolHandler(action, fn) { this.app.protocolHandlers.set(action, fn); this.register(() => this.app.protocolHandlers.delete(action)); }
+  registerObsidianProtocolHandler(action, fn) { const ws = this.app.workspace; ws.registerObsidianProtocolHandler(action, fn); this.register(() => ws.unregisterObsidianProtocolHandler(action)); }
   registerEditorSuggest(s) { this.app.workspace.editorSuggest.addSuggest(s); this.register(() => this.app.workspace.editorSuggest.removeSuggest(s)); }
   async loadData() {
     const path = `${this.#dir}/data.json`, { adapter } = this.app.vault;
@@ -175,8 +175,8 @@ class InternalPlugins extends Events {
   constructor(app) {
     super();
     for (const id of CORE) {
-      const instance = Object.assign(new Events(), { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false, getBookmarks: () => [], getRecentFiles: () => [], openGlobalSearch() {}, getGlobalSearchQuery: () => "", revealInFolder() {} });
-      this.plugins[id] = { id, enabled: false, instance, views: {}, commands: {}, _loaded: false, manager: this, async enable() {}, disable() {}, loadData: async () => null, saveData: async () => {}, addChild: (c) => c, register() {}, on: () => null };
+      const instance = Object.assign(new Events(), { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false, getBookmarks: () => [], getRecentFiles: () => [], apiList: async () => null, syncStatus: "", openGlobalSearch() {}, getGlobalSearchQuery: () => "", revealInFolder() {} });
+      this.plugins[id] = { id, enabled: false, instance, views: {}, commands: {}, _loaded: false, manager: this, async load() {}, async enable() {}, disable() {}, loadData: async () => null, saveData: async () => {}, addChild: (c) => c, register() {}, on: () => null };
     }
   }
   getPluginById(id) { return this.plugins[id] ?? null; }
@@ -186,7 +186,7 @@ class InternalPlugins extends Events {
 }
 
 export class App {
-  lastEvent = null; protocolHandlers = new Map(); isMobile = false; appId = "vellum";
+  lastEvent = null; isMobile = false; appId = "vellum";
   constructor(backend) {
     this.backend = backend;
     this.scope = new Scope();

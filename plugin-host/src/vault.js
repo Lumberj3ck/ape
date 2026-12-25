@@ -125,6 +125,12 @@ export class Vault extends Events {
   getResourcePath(f) { return this.adapter.getResourcePath(f.path) + "?" + f.stat.mtime; }
   getConfig(key) { return this.config[key] ?? { readableLineLength: true, livePreview: true, useTab: true, tabSize: 4, useMarkdownLinks: false, newLinkFormat: "shortest", attachmentFolderPath: "/", showLineNumber: false, theme: "obsidian", baseFontSize: 16, mobileToolbarCommands: [], spellcheck: true, defaultViewMode: "source", foldHeading: true, foldIndent: true, vimMode: false, showInlineTitle: true, alwaysUpdateLinks: true, trashOption: "system", newFileLocation: "root", userIgnoreFilters: [] }[key]; }
   setConfig(key, v) { this.config[key] = v; this.trigger("config-changed", key); }
+  getAvailablePath(stem, ext) {
+    const at = (n) => (n ? `${stem} ${n}` : stem) + (ext ? `.${ext}` : "");
+    let n = 0;
+    while (this.getAbstractFileByPathInsensitive(at(n))) n++;
+    return at(n);
+  }
   async create(path, data) { return this.createBinary(path, encoder.encode(data).buffer); }
   async createBinary(path, data) {
     path = normalizePath(path);

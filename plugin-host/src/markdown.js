@@ -138,9 +138,11 @@ export const htmlToMarkdown = (v) => turndown.turndown(typeof v === "string" ? v
 
 const postProcessors = [];
 export class MarkdownPreviewRenderer {
+  static codeBlockPostProcessors = {};
   static registerPostProcessor(fn, sortOrder = 0) { fn.sortOrder = sortOrder; postProcessors.push(fn); postProcessors.sort((a, b) => a.sortOrder - b.sortOrder); }
   static unregisterPostProcessor(fn) { postProcessors.remove(fn); }
   static createCodeBlockPostProcessor(language, handler) {
+    MarkdownPreviewRenderer.codeBlockPostProcessors[language] = handler;
     return async (el, ctx) => {
       for (const code of el.findAll(`pre > code.language-${CSS.escape(language)}`)) {
         const box = createDiv(`block-language-${language}`);

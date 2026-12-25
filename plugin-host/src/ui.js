@@ -228,6 +228,7 @@ export class Setting {
   setHeading() { this.settingEl.addClass("setting-item-heading"); return this; }
   setNoInfo() { this.infoEl.remove(); return this; }
   setDisabled(v) { this.settingEl.toggleClass("is-disabled", v); for (const c of this.components) c.setDisabled(v); return this; }
+  setNavigable(fn) { this.settingEl.addClass("is-navigable"); if (typeof fn === "function") this.settingEl.addEventListener("click", fn); return this; }
   setVisibility(v) { this.settingEl.toggle(v); return this; }
   setErrorMessage(m) {
     this.errorEl?.remove();
@@ -385,6 +386,7 @@ export class ConfirmationModal extends Modal {
 /** The list shared by every kind of suggestion popup. */
 class SuggestList {
   items = [];
+  suggestions = [];
   selectedItem = 0;
   constructor(owner, el, scope) {
     this.owner = owner; this.containerEl = el;
@@ -456,7 +458,7 @@ export class SuggestModal extends Modal {
 export class FuzzySuggestModal extends SuggestModal {
   getSuggestions(query) {
     const match = prepareFuzzySearch(query);
-    const found = this.getItems().map((item) => ({ item, match: match(this.getItemText(item)) })).filter((r) => r.match);
+    const found = (this.getItems() ?? []).map((item) => ({ item, match: match(this.getItemText(item)) })).filter((r) => r.match);
     return query.trim() ? sortSearchResults(found) : found;
   }
   renderSuggestion(r, el) { renderResults(el, this.getItemText(r.item), r.match); }

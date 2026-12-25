@@ -1,0 +1,122 @@
+// Behaviour of the plugin runtime itself. Needs `npm run build` first.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { after, before, test } from "node:test";
+import { build } from "esbuild";
+import { closeBrowser, openPage } from "./browser.js";
+
+const dist = (f) => readFile(new URL(`../dist/${f}`, import.meta.url), "utf8");
+let files;
+before(async () => {
+  const memory = (await build({ entryPoints: [new URL("../src/memory.js", import.meta.url).pathname], bundle: true, write: false, format: "iife", globalName: "memory" })).outputFiles[0].text;
+  files = {
+    "": ["text/html", "<!doctype html><title>t</title><link rel=stylesheet href=host.css><body></body><script src=host.js></script><script src=memory.js></script>"],
+    "host.js": ["text/javascript", await dist("host.js")], "host.css": ["text/css", await dist("host.css")], "mathjax.js": ["text/javascript", await dist("mathjax.js")], "memory.js": ["text/javascript", memory],
+  };
+});
+after(closeBrowser);
+
+/** Runs `body` in a page with a started app on the given vault. */
+async function inApp(vault, body) {
+  const page = await openPage(files);
+  try {
+    const result = await page.evaluate(`(async () => {
+      const app = await vellumStart(memory.memoryBackend(${JSON.stringify(vault)})), o = window.require("obsidian");
+      const file = (p) => app.vault.getFileByPath(p), read = (p) => app.vault.read(file(p));
+      ${body}
+    })()`);
+    assert.deepEqual(page.errors, []);
+    return result;
+  } finally { page.close(); }
+}
+
+test("editor styles Markdown and fits the window", async () => {
+  const r = await inApp({ "A.md": "---\nk: v\n---\n# Title\n\n**bold** `code`\n" }, `
+    await app.workspace.getLeaf().openFile(file("A.md"));
+    await sleep(300);
+    const box = (s) => document.querySelector(s).getBoundingClientRect();
+    const root = box(".mod-root"), content = box(".cm-content");
+    const all = (s) => [...document.querySelectorAll(".cm-content " + s)].map((e) => e.textContent).join(""), size = (s) => parseFloat(getComputedStyle(document.querySelector(s)).fontSize);
+    return { header: all(".cm-header-1"), bigger: size(".cm-header-1") > size(".cm-content"), strong: all(".cm-strong"), weight: getComputedStyle(document.querySelector(".cm-strong")).fontWeight >= 600, code: all(".cm-inline-code"),
+      overflow: document.documentElement.scrollWidth - innerWidth, right: root.right - innerWidth, centred: Math.abs((content.left + content.right) - (root.left + root.right)) < 24, status: box(".status-bar").bottom <= innerHeight };`);
+  assert.deepEqual(r, { header: "# Title", bigger: true, strong: "**bold**", weight: true, code: "code", overflow: 0, right: 0, centred: true, status: true });
+});
+
+test("metadata has the documented shape", async () => {
+  const text = "---\ntags: [x]\nup: \"[[B]]\"\n---\n# H\n\n[[B|shown]] ![[p.png]] #t `#no` [m](B.md)\n\n- [x] a ^id\n  - b\n";
+  const m = await inApp({ "A.md": text, "B.md": "" }, `return app.metadataCache.getFileCache(file("A.md"));`);
+  assert.deepEqual(m.frontmatter, { tags: ["x"], up: "[[B]]" });
+  assert.deepEqual(m.frontmatterLinks, [{ key: "up", link: "B", original: "[[B]]", displayText: "B" }]);
+  assert.deepEqual(m.links.map((l) => [l.link, l.displayText]), [["B", "shown"], ["B.md", "m"]]);
+  for (const x of [...m.links, ...m.embeds]) assert.equal(text.slice(x.position.start.offset, x.position.end.offset), x.original);
+  assert.deepEqual(m.tags.map((t) => t.tag), ["#t"]);
+  assert.deepEqual([m.headings[0].heading, m.headings[0].level, m.headings[0].position.start.line], ["H", 1, 4]);
+  assert.deepEqual(m.listItems.map((i) => [i.task, i.parent, i.id]), [["x", -8, "id"], [undefined, 8, undefined]]);
+  assert.equal(m.blocks.id.id, "id");
+});
+
+test("renaming a note updates links and nothing else", async () => {
+  const r = await inApp({ "A.md": "[[Old]] [[Old#H|x]] ![[Old]] [m](Old.md) [[Older]] `[[Old]]`", "Old.md": "[[Old]]", "Older.md": "", "d/x.md": "" }, `
+    await app.fileManager.renameFile(file("Old.md"), "d/New.md");
+    return [await read("A.md"), await read("d/New.md"), file("Old.md")];`);
+  assert.deepEqual(r, ["[[New]] [[New#H|x]] ![[New]] [m](d/New.md) [[Older]] `[[Old]]`", "[[New]]", null]);
+});
+
+test("links resolve the same way as in the native app", async () => {
+  const vault = { "Home.md": "", "a/Note.md": "", "a/b/Note.md": "", "a/b/Only.md": "", "img/p.png": "", "Note.v2.md": "", "a/b/src.md": "" };
+  const cases = [["only", "Home.md", "a/b/Only.md"], ["Note", "Home.md", "a/Note.md"], ["b/Note", "Home.md", "a/b/Note.md"], ["Note", "a/b/src.md", "a/b/Note.md"], ["../Note.md", "a/b/src.md", "a/Note.md"], ["p.png", "Home.md", "img/p.png"], ["Note.v2", "Home.md", "Note.v2.md"], ["", "Home.md", "Home.md"], ["x/Only", "Home.md", null]];
+  const r = await inApp(vault, `return ${JSON.stringify(cases)}.map(([l, s]) => app.metadataCache.getFirstLinkpathDest(l, s)?.path ?? null);`);
+  assert.deepEqual(r, cases.map((c) => c[2]));
+});
+
+test("front matter edits keep the body", async () => {
+  const r = await inApp({ "A.md": "---\na: 1\n---\nbody\n", "B.md": "only body" }, `
+    await app.fileManager.processFrontMatter(file("A.md"), (f) => { f.b = [1, 2]; });
+    await app.fileManager.processFrontMatter(file("B.md"), (f) => { f.x = "y"; });
+    return [await read("A.md"), await read("B.md")];`);
+  assert.deepEqual(r, ["---\na: 1\nb:\n  - 1\n  - 2\n---\nbody\n", "---\nx: y\n---\nonly body"]);
+});
+
+test("typing is saved, and edits from elsewhere reach the editor", async () => {
+  const r = await inApp({ "A.md": "one" }, `
+    await app.workspace.getLeaf().openFile(file("A.md"));
+    const view = app.workspace.getActiveViewOfType(o.MarkdownView);
+    view.editor.replaceRange(" two", { line: 0, ch: 3 });
+    await view.save();
+    const saved = await read("A.md");
+    await app.vault.modify(file("A.md"), "outside");
+    await sleep(50);
+    return [saved, view.editor.getValue()];`);
+  assert.deepEqual(r, ["one two", "outside"]);
+});
+
+test("formatting commands toggle", async () => {
+  const r = await inApp({ "A.md": "word\nitem" }, `
+    await app.workspace.getLeaf().openFile(file("A.md"));
+    const { editor } = app.workspace.activeEditor, out = [], log = () => out.push(editor.getValue());
+    editor.setCursor(0, 2);
+    editor.toggleMarkdownFormatting("bold"); log(); editor.toggleMarkdownFormatting("bold"); log();
+    editor.setCursor(1, 0);
+    editor.toggleCheckList(); log(); editor.toggleBulletList(); log(); editor.toggleBulletList(); log();
+    return out;`);
+  assert.deepEqual(r, ["**word**\nitem", "word\nitem", "word\n- [ ] item", "word\n- item", "word\nitem"]);
+});
+
+test("rendered Markdown is sanitised", async () => {
+  const r = await inApp({ "A.md": "" }, `
+    const el = createDiv();
+    await o.MarkdownRenderer.render(app, "<img src=x onerror=\\"window.hacked=1\\"> <script>window.hacked=1</script>\\n\\n[x](javascript:alert(1)) [[A|note]]\\n\\n- [x] done\\n\\n> [!tip] Hey\\n> body", el, "A.md", new o.Component());
+    return { hacked: window.hacked, bad: el.querySelectorAll("script,[onerror],[href^=javascript]").length, link: el.querySelector(".internal-link").dataset.href, task: el.querySelector(".task-list-item").dataset.task, callout: el.querySelector(".callout-title").textContent, body: el.querySelector(".callout-content").textContent.trim() };`);
+  assert.deepEqual(r, { bad: 0, link: "A", task: "x", callout: "Hey", body: "body" });
+});
+
+test("math loads on request", async () => {
+  assert.equal(await inApp({ "A.md": "" }, `await o.loadMathJax(); const el = o.renderMath("x^2", true); await o.finishRenderMath(); return el.tagName;`), "MJX-CONTAINER");
+});
+
+test("fs reaches the vault and nothing else", async () => {
+  const r = await inApp({ "a/A.md": "hi" }, `
+    const fs = require("fs").promises, code = (p) => p.then(() => "ok", (e) => e.code);
+    return [await fs.readFile("/vault/a/A.md", "utf8"), await fs.readdir("/vault/a"), await code(fs.readFile("/etc/passwd")), await code(fs.readFile("/vault/../etc/passwd")), await code(fs.writeFile("/tmp/x", "")), await code(fs.access("/vault/none"))];`);
+  assert.deepEqual(r, ["hi", ["A.md"], "EACCES", "EACCES", "EACCES", "ENOENT"]);
+});
