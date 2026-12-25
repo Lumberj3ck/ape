@@ -4,8 +4,11 @@ use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 use std::{io, thread};
 
+/// How long a picture is kept after it was last shown.
+const KEEP: Duration = Duration::from_secs(60);
 /// Larger pictures are scaled down, to keep memory use reasonable.
 const MAX_SIDE: u32 = 2048;
 
@@ -17,8 +20,14 @@ pub enum Picture {
 
 type Loaded = (PathBuf, Result<ColorImage, String>);
 
+struct Known {
+    version: i64,
+    picture: Picture,
+    shown: Instant,
+}
+
 pub struct Images {
-    known: HashMap<PathBuf, (i64, Picture)>,
+    known: HashMap<PathBuf, Known>,
     sender: mpsc::Sender<Loaded>,
     receiver: mpsc::Receiver<Loaded>,
 }
@@ -44,11 +53,13 @@ impl Images {
                 Err(e) => Picture::Failed(e),
             };
             if let Some(known) = self.known.get_mut(&path) {
-                known.1 = picture;
+                known.picture = picture;
             }
         }
-        if self.known.get(path).is_none_or(|(v, _)| *v != version) {
-            self.known.insert(path.to_owned(), (version, Picture::Loading));
+        let now = Instant::now();
+        if self.known.get(path).is_none_or(|k| k.version != version) {
+            self.known.retain(|_, k| now - k.shown < KEEP);
+            self.known.insert(path.to_owned(), Known { version, picture: Picture::Loading, shown: now });
             let (path, sender, ctx) = (path.to_owned(), self.sender.clone(), ctx.clone());
             thread::spawn(move || {
                 let result = read(&path).map_err(|e| e.to_string());
@@ -56,7 +67,9 @@ impl Images {
                 ctx.request_repaint();
             });
         }
-        &self.known[path].1
+        let known = self.known.get_mut(path).unwrap();
+        known.shown = now;
+        &known.picture
     }
 }
 

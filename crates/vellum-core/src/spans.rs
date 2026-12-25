@@ -78,7 +78,15 @@ pub fn spans(src: &str) -> Vec<Span> {
                 }
                 out.push(end, style);
             }
-            Event::Code(_) | Event::InlineMath(_) | Event::DisplayMath(_) => {
+            Event::Code(_) => {
+                let code = Style { code: true, ..style };
+                let ticks = src[start..end].bytes().take_while(|b| *b == b'`').count();
+                out.push(start, markup(style));
+                out.push(start + ticks, markup(code));
+                out.push(end - ticks, code);
+                out.push(end, markup(code));
+            }
+            Event::InlineMath(_) | Event::DisplayMath(_) => {
                 out.push(start, markup(style));
                 out.push(end, Style { code: true, ..style });
             }

@@ -6,13 +6,13 @@ use crate::theme::{Look, bold};
 use crate::workspace::{Tab, section};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::text_selection::LabelSelectionState;
-use eframe::egui::{self, Color32, CursorIcon, FontId, Frame, Margin, RichText, Sense, Stroke, Ui, vec2};
+use eframe::egui::{self, Color32, CursorIcon, FontId, Frame, Margin, Pos2, RichText, Sense, Stroke, Ui, vec2};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use vellum_core::{Block, Index, Inline, Item, Look as Style, Target, document, parse};
+use vellum_core::{Align, Block, Index, Inline, Item, Look as Style, Target, document, parse};
 
 /// Notes inside notes inside notes.
 const DEPTH: usize = 4;
@@ -27,13 +27,47 @@ pub struct Reader {
 
 type Shared = Rc<Vec<Block>>;
 
+/// What drawing needs to know about everything else.
+pub struct Env<'a> {
+    pub addons: &'a mut Addons,
+    pub root: &'a Path,
+    pub index: &'a Arc<Index>,
+    pub look: &'a Look,
+}
+
 /// What stays while blocks are drawn.
 #[derive(Default)]
-struct Memory {
+pub struct Memory {
     images: Images,
     embeds: HashMap<String, (i64, Option<Shared>)>,
     /// Callouts that were opened or closed.
     turned: HashSet<egui::Id>,
+    /// How wide the content of table cells is.
+    cells: HashMap<egui::Id, f32>,
+}
+
+/// The mouse, for blocks that lie on something else that handles it.
+#[derive(Clone, Copy, Default)]
+pub struct Pointer {
+    pub at: Option<Pos2>,
+    pub clicked: bool,
+}
+
+/// Draws blocks on top of something else, such as a card. Text cannot be selected there.
+pub fn blocks(ui: &mut Ui, blocks: &[Block], env: &mut Env, memory: &mut Memory, from: Option<usize>, pointer: Pointer) -> Option<Click> {
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(pointer), whole: false };
+    ui.spacing_mut().item_spacing.y = 0.0;
+    draw.blocks(ui, blocks);
+    draw.click
+}
+
+/// Fills a card with a picture or a note.
+pub fn file(ui: &mut Ui, entry: usize, part: Option<&str>, env: &mut Env, memory: &mut Memory, pointer: Pointer) -> Option<Click> {
+    let target = env.index.entries[entry].path.clone();
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from: Some(entry), look: env.look, memory, depth: 0, click: None, over: Some(pointer), whole: true };
+    ui.spacing_mut().item_spacing.y = 0.0;
+    draw.entry(ui, entry, part, "", &target);
+    draw.click
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -46,7 +80,8 @@ pub enum Click {
     Task(usize),
 }
 
-pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, addons: &mut Addons, root: &Path, index: &Arc<Index>, look: &Look) -> Option<Click> {
+pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> Option<Click> {
+    let look = env.look;
     if reader.shown.as_ref().is_none_or(|(p, v, _)| *p != tab.path || *v != tab.version) {
         reader.shown = Some((tab.path.clone(), tab.version, Rc::new(document(&tab.text))));
         reader.heights.clear();
@@ -56,7 +91,8 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, addons: &mut Addons
         // The last heading at or before the place asked for.
         blocks.iter().rposition(|b| matches!(b, Block::Heading { offset, .. } if *offset <= at)).unwrap_or(0)
     });
-    let mut draw = Draw { addons, root, index, from: index.find(&tab.path), look, memory: &mut reader.memory, depth: 0, click: None };
+    let from = env.index.find(&tab.path);
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look, memory: &mut reader.memory, depth: 0, click: None, over: None, whole: false };
     egui::ScrollArea::vertical().id_salt(("reader", &tab.path)).auto_shrink(false).show(ui, |ui| {
         let space = ui.available_width();
         let width = (space - 32.0).clamp(120.0, look.width);
@@ -100,6 +136,10 @@ struct Draw<'a> {
     memory: &'a mut Memory,
     depth: usize,
     click: Option<Click>,
+    /// Set where something underneath handles the mouse.
+    over: Option<Pointer>,
+    /// Whether a file fills the whole space, without a line and title of its own.
+    whole: bool,
 }
 
 impl Draw<'_> {
@@ -176,7 +216,7 @@ impl Draw<'_> {
                 let r = Frame::new().fill(c.code).corner_radius(6).inner_margin(12).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::horizontal().show(ui, |ui| {
-                        ui.add(egui::Label::new(highlight(language, text, self.look)).selectable(true).extend());
+                        ui.add(egui::Label::new(highlight(language, text, self.look)).selectable(self.over.is_none()).extend());
                     });
                 });
                 if ui.rect_contains_pointer(r.response.rect) {
@@ -186,19 +226,51 @@ impl Draw<'_> {
                     }
                 }
             }
-            Block::Table { rows, .. } => {
+            Block::Table { align, rows } => {
+                let table = ui.id();
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
                     let widest = (ui.available_width() / columns.max(1) as f32 - 14.0).max(90.0);
                     egui::Grid::new("table").striped(true).spacing([14.0, 8.0]).max_col_width(widest).show(ui, |ui| {
                         for (i, row) in rows.iter().enumerate() {
                             for (n, cell) in row.iter().enumerate() {
-                                ui.push_id(n, |ui| {
-                                    ui.vertical(|ui| {
-                                        ui.set_max_width(widest);
-                                        self.text(ui, cell, size - 0.5, i == 0);
+                                let share = match align.get(n) {
+                                    Some(Align::Center) => 0.5,
+                                    Some(Align::Right) => 1.0,
+                                    _ => 0.0,
+                                };
+                                let id = |row: usize| table.with((row, n));
+                                let content = |draw: &mut Self, ui: &mut Ui| {
+                                    ui.push_id(n, |ui| {
+                                        ui.vertical(|ui| {
+                                            ui.set_max_width(widest);
+                                            draw.text(ui, cell, size - 0.5, i == 0);
+                                        })
+                                        .response
+                                        .rect
+                                        .width()
                                     })
-                                });
+                                    .inner
+                                };
+                                if share == 0.0 {
+                                    content(self, ui);
+                                    continue;
+                                }
+                                // The widths come from the last time it was drawn.
+                                let width = |draw: &Self, row| draw.memory.cells.get(&id(row)).copied().unwrap_or(0.0);
+                                let column = (0..rows.len()).map(|row| width(self, row)).fold(0.0, f32::max);
+                                let old = width(self, i);
+                                let new = ui
+                                    .horizontal_top(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 0.0;
+                                        ui.add_space((column - old) * share);
+                                        content(self, ui)
+                                    })
+                                    .inner;
+                                if new != old {
+                                    self.memory.cells.insert(id(i), new);
+                                    ui.ctx().request_discard("a table cell got another width");
+                                }
                             }
                             ui.end_row();
                         }
@@ -206,12 +278,12 @@ impl Draw<'_> {
                 });
             }
             Block::Math(tex) => {
-                ui.vertical_centered(|ui| ui.add(egui::Label::new(RichText::new(crate::math::plain(tex)).size(size + 2.0).color(c.text)).selectable(true)));
+                ui.vertical_centered(|ui| ui.add(egui::Label::new(RichText::new(crate::math::plain(tex)).size(size + 2.0).color(c.text)).selectable(self.over.is_none())));
             }
             Block::Html(html) => {
                 let text = without_tags(html);
                 if !text.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(text).size(size)).selectable(true));
+                    ui.add(egui::Label::new(RichText::new(text).size(size)).selectable(self.over.is_none()));
                 }
             }
             Block::Rule => {
@@ -234,12 +306,7 @@ impl Draw<'_> {
             match (item.task, number) {
                 (Some((done, offset)), _) => {
                     let square = egui::Rect::from_center_size(middle, egui::Vec2::splat(size * 0.95));
-                    let stroke = Stroke::new(1.5, if done { c.accent } else { c.dim });
-                    painter.rect(square, 3.0, if done { c.accent } else { Color32::TRANSPARENT }, stroke, egui::StrokeKind::Inside);
-                    if done {
-                        let p = |x: f32, y: f32| square.min + square.size() * vec2(x, y);
-                        painter.line(vec![p(0.24, 0.52), p(0.43, 0.72), p(0.77, 0.3)], Stroke::new(1.8, c.panel));
-                    }
+                    checkbox(painter, square, done, &c);
                     if clickable && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.click = Some(Click::Task(offset));
                     }
@@ -341,8 +408,9 @@ impl Draw<'_> {
             return;
         }
         run.job.wrap.max_width = ui.available_width();
-        let (at, galley, response) = egui::Label::new(run.job).selectable(true).layout_in_ui(ui);
-        let under = response.hover_pos().and_then(|p| {
+        let (at, galley, response) = egui::Label::new(run.job).selectable(self.over.is_none()).layout_in_ui(ui);
+        let (hover, clicked) = self.over.map_or((response.hover_pos(), response.clicked()), |p| (p.at, p.clicked));
+        let under = hover.filter(|p| ui.clip_rect().contains(*p)).and_then(|p| {
             let p = p - at;
             galley.rows.iter().any(|r| r.rect().contains(p.to_pos2())).then_some(())?;
             // The cursor goes to the nearest gap, which can be on either side of a letter.
@@ -351,9 +419,13 @@ impl Draw<'_> {
         });
         if let Some((_, click)) = under {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-            if response.clicked() {
+            if clicked {
                 self.click = Some(click.clone());
             }
+        }
+        if self.over.is_some() {
+            ui.painter().galley(at, galley, self.look.colors.text);
+            return;
         }
         LabelSelectionState::label_text_selection(ui, &response, at, galley, self.look.colors.text, Stroke::NONE);
     }
@@ -390,26 +462,32 @@ impl Draw<'_> {
         }
     }
 
+    fn link(&mut self, ui: &mut Ui, text: &str, click: Click) {
+        let text = RichText::new(text).color(self.look.colors.accent).size(self.look.size);
+        if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.click = Some(click);
+        }
+    }
+
     fn embed(&mut self, ui: &mut Ui, target: &Target, label: &str) {
-        let c = self.look.colors;
-        let link = |ui: &mut Ui, draw: &mut Self, text: &str, click: Click| {
-            if ui.add(egui::Label::new(RichText::new(text).color(c.accent)).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                draw.click = Some(click);
-            }
-        };
         let target = match target {
             // Loading it would tell the site that this note was read.
-            Target::Web(url) => return link(ui, self, if label.is_empty() { url } else { label }, Click::Web(url.clone())),
+            Target::Web(url) => return self.link(ui, if label.is_empty() { url } else { label }, Click::Web(url.clone())),
             Target::Vault(target) => target,
         };
         let (name, part) = target.split_once('#').map_or((target.as_str(), None), |(n, p)| (n, Some(p)));
         let found = if name.is_empty() { self.from } else { self.from.and_then(|from| self.index.resolve(name, from)) };
-        let Some(found) = found else { return link(ui, self, &format!("{target} (not found)"), Click::Vault(target.clone())) };
+        let Some(found) = found else { return self.link(ui, &format!("{target} (not found)"), Click::Vault(target.clone())) };
+        self.entry(ui, found, part, label, target);
+    }
+
+    fn entry(&mut self, ui: &mut Ui, found: usize, part: Option<&str>, label: &str, target: &str) {
+        let c = self.look.colors;
         let entry = &self.index.entries[found];
         let version = entry.version() as i64;
         if entry.note.is_none() {
             if !is_picture(&entry.path) {
-                return link(ui, self, &format!("📎 {}", entry.path), Click::Vault(target.clone()));
+                return self.link(ui, &format!("📎 {}", entry.path), Click::Vault(target.to_owned()));
             }
             match self.memory.images.get(ui.ctx(), &self.root.join(&entry.path), version) {
                 Picture::Loading => {
@@ -428,14 +506,15 @@ impl Draw<'_> {
                         (Some(w), None) => full * (w / full.x),
                         _ => full,
                     };
-                    let size = size * (ui.available_width() / size.x.max(1.0)).min(1.0);
+                    let space = ui.available_size();
+                    let size = if self.whole { full * (space.x / full.x).min(space.y / full.y) } else { size * (space.x / size.x.max(1.0)).min(1.0) };
                     ui.add(egui::Image::new((texture.id(), size)).corner_radius(4));
                 }
             }
             return;
         }
         if self.depth >= DEPTH {
-            return link(ui, self, target, Click::Vault(target.clone()));
+            return self.link(ui, target, Click::Vault(target.to_owned()));
         }
         let key = format!("{}#{}", entry.path, part.unwrap_or_default());
         if self.memory.embeds.get(&key).is_none_or(|(v, _)| *v != version) {
@@ -448,10 +527,13 @@ impl Draw<'_> {
             self.memory.embeds.insert(key.clone(), (version, blocks));
         }
         let blocks = self.memory.embeds[&key].1.clone();
-        let r = Frame::new().inner_margin(Margin { left: 16, top: 4, bottom: 4, right: 0 }).show(ui, |ui| {
+        let whole = self.whole;
+        let r = Frame::new().inner_margin(if whole { Margin::ZERO } else { Margin { left: 16, top: 4, bottom: 4, right: 0 } }).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            link(ui, self, &if let Some(p) = part { format!("{} › {}", entry.name(), p.trim_start_matches('^')) } else { entry.name().to_owned() }, Click::Vault(target.clone()));
-            let mut inner = Draw { from: Some(found), depth: self.depth + 1, addons: self.addons, memory: self.memory, click: None, ..*self };
+            if !whole {
+                self.link(ui, &if let Some(p) = part { format!("{} › {}", entry.name(), p.trim_start_matches('^')) } else { entry.name().to_owned() }, Click::Vault(target.to_owned()));
+            }
+            let mut inner = Draw { from: Some(found), depth: self.depth + 1, whole: false, addons: self.addons, memory: self.memory, click: None, ..*self };
             match blocks {
                 Some(blocks) => inner.blocks(ui, &blocks),
                 None => {
@@ -461,8 +543,20 @@ impl Draw<'_> {
             let click = inner.click;
             self.click = self.click.take().or(click);
         });
+        if whole {
+            return;
+        }
         let rect = r.response.rect;
         ui.painter().vline(rect.left() + 1.0, rect.y_range(), Stroke::new(2.0, c.line));
+    }
+}
+
+pub fn checkbox(painter: &egui::Painter, square: egui::Rect, done: bool, c: &crate::theme::Colors) {
+    let stroke = Stroke::new(1.5, if done { c.accent } else { c.dim });
+    painter.rect(square, 3.0, if done { c.accent } else { Color32::TRANSPARENT }, stroke, egui::StrokeKind::Inside);
+    if done {
+        let p = |x: f32, y: f32| square.min + square.size() * vec2(x, y);
+        painter.line(vec![p(0.24, 0.52), p(0.43, 0.72), p(0.77, 0.3)], Stroke::new(1.8, c.panel));
     }
 }
 

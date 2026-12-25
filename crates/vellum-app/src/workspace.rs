@@ -10,7 +10,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use vellum_core::{
-    Index, Link, Note, SaveError, SearchResult, Span, Stamp, create, create_folder, fill_template, is_note, link_to, load, parse, rename, save, search,
+    Index, Link, Note, SaveError, SearchResult, Span, Stamp, body_start, create, create_folder, fill_template, is_note, link_to, load, parse, rename, save, search,
     spans, trash,
 };
 
@@ -415,6 +415,8 @@ impl Workspace {
         }
         match load(&self.root.join(path)) {
             Ok((text, stamp)) => {
+                let start = body_start(&text);
+                let select = at.is_none().then_some(start..start);
                 let mut tab = Tab {
                     path: path.to_owned(),
                     text,
@@ -423,10 +425,10 @@ impl Workspace {
                     version: 0,
                     dirty: false,
                     problem: None,
-                    jump: at.or(Some(0)),
+                    jump: at,
                     cursor: 0,
                     selection: 0..0,
-                    select: None,
+                    select,
                     reading: self.open_reading,
                     stamp,
                     edited_at: Instant::now(),

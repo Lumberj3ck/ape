@@ -1,6 +1,6 @@
 use crate::addons::Addons;
 use crate::commands::{self, COMMANDS, Command};
-use crate::editor::{self, Editor};
+use crate::editor::{self, Editor, Outcome};
 use crate::graph::Graph;
 use crate::images::is_picture;
 use crate::plugins::Host;
@@ -306,15 +306,19 @@ impl App {
                         if shown.len() > 1 {
                             ui.vertical_centered(|ui| ui.label(if active { RichText::new(tab.title()).strong() } else { RichText::new(tab.title()).weak() }));
                         }
-                        if tab.reading {
-                            if let Some(click) = reader::show(ui, tab, &mut readers[side], addons, &w.root, &w.index, &look) {
-                                // Links are relative to the note they are in.
-                                actions.push(Action::Activate(i));
-                                actions.push(Action::Click(click));
-                            }
-                        } else if editor::show(ui, tab, &mut editors[side], &w.index, &look, active, focus) {
+                        let mut env = reader::Env { addons, root: &w.root, index: &w.index, look: &look };
+                        let outcome = if tab.reading {
+                            reader::show(ui, tab, &mut readers[side], &mut env).map(Action::Click)
+                        } else {
+                            editor::show(ui, tab, &mut editors[side], &mut env, active, focus).map(|o| match o {
+                                Outcome::Follow => Action::Run(Command::Follow),
+                                Outcome::Click(click) => Action::Click(click),
+                            })
+                        };
+                        if let Some(action) = outcome {
+                            // Links are relative to the note they are in.
                             actions.push(Action::Activate(i));
-                            actions.push(Action::Run(Command::Follow));
+                            actions.push(action);
                         }
                     }
                 });
@@ -1471,14 +1475,17 @@ mod tests {
         fs::write(
             d.path().join("Show.md"),
             "---\ntags: [demo, reading]\nup: \"[[Welcome]]\"\n---\n# Reading view\n\nWith **bold**, *italic*, ==highlight==, `code`, a [[Welcome|link]], #tag and $e^{i\\pi} = -1$.\n\n\
-             > [!tip] A callout\n> with a body\n\n> [!warning]- Folded\n> hidden\n\n1. one\n2. two\n   - [ ] open\n   - [x] done\n\n| Name | Value |\n|--|--|\n| **a** | 1 |\n| b | [[Welcome]] |\n\n\
+             > [!tip] A callout\n> with a body\n\n> [!warning]- Folded\n> hidden\n\n1. one\n2. two\n   - [ ] open\n   - [x] done\n\n| Name | Value |\n|--|--:|\n| **a** | 1 |\n| b | [[Welcome]] |\n\n\
              ```rust\n// a comment\nfn main() { println!(\"hi {}\", 42); }\n```\n\n![[sky.png|200]]\n\n![[Projects/Engine]]\n",
         )
         .unwrap();
         app(&mut h).workspace.as_mut().unwrap().scan();
         until(&mut h, |w| w.index.find("Show.md").is_some() && w.index.find("sky.png").is_some());
         app(&mut h).workspace.as_mut().unwrap().open("Show.md", None);
-        h.run_steps(4);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            h.run_steps(1);
+        }
         h.render().unwrap().save(out.join("live.png")).unwrap();
         press(&mut h, Modifiers::COMMAND, Key::E);
         for _ in 0..20 {

@@ -2,6 +2,9 @@
 
 use crate::parse::{OPTIONS, frontmatter, tag_ranges};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
+use std::ops::Range;
+
+pub use pulldown_cmark::Alignment as Align;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Block {
@@ -53,24 +56,52 @@ pub enum Target {
 }
 
 pub fn document(src: &str) -> Vec<Block> {
+    sections(src).into_iter().flat_map(|(_, blocks)| blocks).collect()
+}
+
+/// The blocks of a note with the part of the text they come from, without line ends after it.
+/// A few parts make more than one block, such as a paragraph with a formula of its own.
+pub fn sections(src: &str) -> Vec<(Range<usize>, Vec<Block>)> {
     let mut b = Builder { stack: vec![Frame::default()], ..Default::default() };
+    let mut out = Vec::new();
+    let mut add = |range: Range<usize>, blocks: Vec<Block>| {
+        if !blocks.is_empty() {
+            let end = range.start + src[range.clone()].trim_end_matches(['\n', '\r']).len();
+            out.push((range.start..end, blocks));
+        }
+    };
     let base = match frontmatter(src) {
         Some((yaml, end)) => {
-            b.push(Block::Properties(properties(yaml)));
+            let all = properties(yaml);
+            if !all.is_empty() {
+                add(0..end, vec![Block::Properties(all)]);
+            }
             end
         }
         None => 0,
     };
+    let mut depth = 0;
     let body = &src[base..];
     for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+        match event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
+        let whole = base + range.start..base + range.end;
         b.event(body, base, event, range);
+        if depth == 0 {
+            add(whole, std::mem::take(&mut b.stack[0].blocks));
+        }
     }
     b.flush();
-    let mut blocks = b.stack.swap_remove(0).blocks;
-    if matches!(&blocks[..], [Block::Properties(p), ..] if p.is_empty()) {
-        blocks.remove(0);
-    }
-    blocks
+    add(src.len()..src.len(), std::mem::take(&mut b.stack[0].blocks));
+    out
+}
+
+/// Where the text begins, after any front matter.
+pub fn body_start(src: &str) -> usize {
+    frontmatter(src).map_or(0, |(_, end)| end)
 }
 
 /// Top-level values only; nested ones are shown as they are written.
@@ -199,7 +230,7 @@ impl Builder {
         }
     }
 
-    fn event(&mut self, body: &str, base: usize, event: Event, range: std::ops::Range<usize>) {
+    fn event(&mut self, body: &str, base: usize, event: Event, range: Range<usize>) {
         match event {
             Event::Start(tag) => {
                 if matches!(tag, Tag::Paragraph | Tag::Heading { .. } | Tag::Item | Tag::TableCell) {
@@ -482,5 +513,15 @@ mod tests {
         ];
         let wrong: Vec<_> = cases.iter().map(|(src, want)| (src, show(&document(src)), *want)).filter(|(_, got, want)| got != want).collect();
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn sections_know_their_source() {
+        let src = "---\na: 1\n---\n# H\n\ntext $$x$$ more\n\n| a |\n|--|\n| b |\n\n> [!tip] T\n> é\n\n- one\n- two\n\n![[p.png]]\n\n---\n<b>\nx";
+        let all = sections(src);
+        let parts: Vec<&str> = all.iter().map(|(r, _)| &src[r.clone()]).collect();
+        assert_eq!(parts, ["---\na: 1\n---", "# H", "text $$x$$ more", "| a |\n|--|\n| b |", "> [!tip] T\n> é", "- one\n- two", "![[p.png]]", "---", "<b>\nx"]);
+        assert_eq!(all[2].1.len(), 3);
+        assert_eq!(all.into_iter().flat_map(|s| s.1).collect::<Vec<_>>(), document(src));
     }
 }

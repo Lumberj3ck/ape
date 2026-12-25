@@ -127,6 +127,11 @@ impl Addons {
         apply(&answer, w, may_write)
     }
 
+    /// Whether an add-on draws code blocks in this language.
+    pub fn draws(&self, language: &str) -> bool {
+        self.all.iter().any(|a| a.on && a.manifest.blocks.iter().any(|b| b == language))
+    }
+
     /// Draws a code block, or returns `None` when no add-on does.
     pub fn block(&mut self, language: &str, text: &str, root: &Path, index: &Arc<Index>) -> Option<Drawn> {
         let addon = self.all.iter_mut().find(|a| a.on && a.manifest.blocks.iter().any(|b| b == language))?;
