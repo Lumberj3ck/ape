@@ -218,7 +218,7 @@ impl Draw<'_> {
             Block::Properties(all) => {
                 Frame::new().inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 10 }).show(ui, |ui| {
                     let widest = (ui.available_width() - 160.0).max(80.0);
-                    egui::Grid::new("properties").num_columns(2).spacing([28.0, 7.0]).show(ui, |ui| {
+                    egui::Grid::new("properties").min_row_height(0.0).num_columns(2).spacing([28.0, 7.0]).show(ui, |ui| {
                         for (name, value) in all {
                             ui.label(RichText::new(name).color(c.muted).size(size - 1.5).line_height(Some(((size - 1.5) * 1.55).round())));
                             let value = document(value);
@@ -287,11 +287,11 @@ impl Draw<'_> {
             }
             Block::Table { align, rows } => {
                 let table = ui.id();
-                egui::ScrollArea::horizontal().show(ui, |ui| {
+                let shown = egui::ScrollArea::horizontal().show(ui, |ui| {
                     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
                     let widest = (ui.available_width() / columns.max(1) as f32 - 26.0).max(90.0);
                     let (mut lefts, mut tops) = (Vec::new(), Vec::new());
-                    let grid = Frame::new().inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| egui::Grid::new("table").spacing([24.0, 13.0]).max_col_width(widest).show(ui, |ui| {
+                    let grid = Frame::new().inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| egui::Grid::new("table").min_row_height(0.0).spacing([24.0, 13.0]).max_col_width(widest).show(ui, |ui| {
                         for (i, row) in rows.iter().enumerate() {
                             tops.push(ui.cursor().top());
                             for (n, cell) in row.iter().enumerate() {
@@ -349,6 +349,9 @@ impl Draw<'_> {
                         ui.painter().hline(area.x_range(), y - 6.5, line);
                     }
                 });
+                if shown.content_size.x > shown.inner_rect.width() + 1.0 {
+                    crate::touch::wide(ui, shown.inner_rect);
+                }
             }
             Block::Math(tex) => {
                 ui.vertical_centered(|ui| ui.add(egui::Label::new(RichText::new(crate::math::plain(tex)).size(size + 2.0).color(c.text)).selectable(self.over.is_none())));

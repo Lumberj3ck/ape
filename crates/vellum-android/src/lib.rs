@@ -13,8 +13,6 @@ use vellum_app::touch::Touch;
 use vellum_app::ui::{App, Ask, Edit, Message, Phone};
 use winit::platform::android::activity::AndroidApp;
 
-use eframe::egui_winit::winit;
-
 /// What Java says goes in here, also before the app runs and while it starts anew.
 static SAY: Mutex<Option<(Sender<Message>, egui::Context, f32)>> = Mutex::new(None);
 static EARLY: Mutex<Vec<Said>> = Mutex::new(Vec::new());
@@ -29,7 +27,7 @@ struct Said {
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_vellum_Main_say<'a>(mut env: EnvUnowned<'a>, _: JClass<'a>, what: JString<'a>, text: JString<'a>, a: jint, b: jint, c: jint, d: jint, e: jint) {
     let said = env.with_env(|env| -> jni::errors::Result<Said> { Ok(Said { what: what.try_to_string(env)?, text: text.try_to_string(env)?, n: [a, b, c, d, e] }) });
-    if let Some(said) = said.into_outcome().ok() {
+    if let jni::Outcome::Ok(said) = said.into_outcome() {
         let state = SAY.lock().unwrap();
         match &*state {
             Some(s) => pass(s, said),
@@ -55,6 +53,8 @@ fn pass((say, ctx, scale): &(Sender<Message>, egui::Context, f32), said: Said) {
         }
         "back" => Message::Back,
         "paste" => Message::Paste(said.text),
+        "copy" => Message::Copy,
+        "cut" => Message::Cut,
         "link" => Message::Link(said.text),
         "share" => Message::Share(said.text),
         "file" => Message::ShareFile(PathBuf::from(said.text)),
@@ -94,7 +94,7 @@ fn hear(vm: &JavaVM, activity: &Global<JObject<'static>>, ask: Ask) {
 
 #[unsafe(no_mangle)]
 fn android_main(android: AndroidApp) {
-    let Some(files) = android.internal_data_path() else { return };
+    let Some(files): Option<PathBuf> = android.internal_data_path() else { return };
     // Where the rest of the app looks for the places of settings and the like.
     for (name, folder) in [("HOME", ""), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_CACHE_HOME", "cache")] {
         // SAFETY: nothing else runs in this process yet that reads the environment.

@@ -143,7 +143,8 @@ fn encode(path: &str) -> String {
     percent_encoding::utf8_percent_encode(path, UNSAFE).to_string()
 }
 
-/// Moves a file or folder to the desktop's trash.
+/// Moves a file or folder to the desktop's trash, or on a phone, which has none, to the folder
+/// `.trash` in the vault.
 pub fn trash(root: &Path, path: &str) -> io::Result<()> {
     if path.split('/').any(|p| matches!(p, "" | "." | "..")) {
         return Err(io::ErrorKind::InvalidInput.into());
@@ -151,7 +152,27 @@ pub fn trash(root: &Path, path: &str) -> io::Result<()> {
     let full = root.join(path);
     full.symlink_metadata()?;
     inside(root, full.parent().unwrap())?;
-    ::trash::delete(full).map_err(io::Error::other)
+    #[cfg(not(target_os = "android"))]
+    return ::trash::delete(full).map_err(io::Error::other);
+    #[cfg(target_os = "android")]
+    return trash_inside(root, path);
+}
+
+/// Keeps what is there already, by adding a number to the name.
+#[cfg(any(target_os = "android", test))]
+fn trash_inside(root: &Path, path: &str) -> io::Result<()> {
+    let trash = root.join(".trash");
+    let to = trash.join(path);
+    fs::create_dir_all(to.parent().unwrap())?;
+    inside(root, to.parent().unwrap())?;
+    let (stem, end) = (to.file_stem().unwrap_or_default().to_string_lossy(), to.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy())));
+    let mut free = to.clone();
+    let mut n = 2;
+    while free.symlink_metadata().is_ok() {
+        free = to.with_file_name(format!("{stem} {n}{end}"));
+        n += 1;
+    }
+    fs::rename(root.join(path), free)
 }
 
 pub fn create_folder(root: &Path, name: &str) -> io::Result<()> {
@@ -206,6 +227,20 @@ mod tests {
 
     fn read(d: &tempfile::TempDir, p: &str) -> String {
         fs::read_to_string(d.path().join(p)).unwrap()
+    }
+
+    #[test]
+    fn the_trash_of_a_phone_keeps_everything() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("In")).unwrap();
+        for text in ["one", "two"] {
+            fs::write(d.path().join("In/A.md"), text).unwrap();
+            trash_inside(d.path(), "In/A.md").unwrap();
+        }
+        trash_inside(d.path(), "In").unwrap();
+        let read = |p: &str| fs::read_to_string(d.path().join(".trash").join(p)).unwrap();
+        assert_eq!((read("In/A.md"), read("In/A 2.md")), ("one".into(), "two".into()));
+        assert!(!d.path().join("In").exists() && d.path().join(".trash/In 2").is_dir());
     }
 
     #[test]

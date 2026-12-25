@@ -3987,6 +3987,7 @@ dependencies = [
  "eframe",
  "jni",
  "vellum",
+ "winit",
 ]
 
 [[package]]

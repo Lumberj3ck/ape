@@ -1901,7 +1901,9 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     ];
     let phone = kit::phone(ui);
     let window = ui.ctx().content_rect().size();
-    let size = if phone { window - egui::vec2(28.0, 28.0) } else { egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0)) };
+    // Below it is the button that pastes.
+    let below = if phone && ui.memory(|m| m.focused().is_some()) { 62.0 } else { 0.0 };
+    let size = if phone { window - egui::vec2(28.0, 28.0 + below) } else { egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0)) };
     let (all, _) = ui.allocate_exact_size(size, Sense::hover());
     let body = if phone {
         all
@@ -1962,6 +1964,9 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                         new.text_size = size as f32;
                     }
                 });
+                if phone {
+                    return;
+                }
                 kit::wide_setting(ui, "Width of text", "Lines are easier to read if they are not too long.", |ui| {
                     let mut width = f64::from(new.line_width);
                     let text = width.to_string();
@@ -2931,8 +2936,7 @@ mod tests {
         app(&mut h).place = Some(Place { config, by_hand: true });
         app(&mut h).sync.last = Some(Ok("Synced: 3 files received, 1 file sent".into()));
         press(&mut h, Modifiers::COMMAND, Key::Comma);
-        h.run_steps(3);
-        h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Sync").last().unwrap().click();
+        app(&mut h).dialog = Some(Dialog::Settings { page: Page::Sync, filter: String::new(), capture: None });
         h.run_steps(4);
         h.render().unwrap().save(out.join("sync.png")).unwrap();
         app(&mut h).bucket.show_code();

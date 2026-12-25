@@ -22,6 +22,8 @@ pub enum Message {
     Key(Key, Modifiers),
     Back,
     Paste(String),
+    Copy,
+    Cut,
     /// An address starting with `vellum://`.
     Link(String),
     /// Text and files that another app shares.
@@ -301,6 +303,8 @@ impl Phone {
                     raw.events.push(key_event(key, modifiers));
                 }
                 Message::Paste(text) => raw.events.push(Event::Paste(text)),
+                Message::Copy => raw.events.push(Event::Copy),
+                Message::Cut => raw.events.push(Event::Cut),
                 Message::Dark(dark) => self.system_dark = Some(dark),
                 other => self.news.push(other),
             }
@@ -358,6 +362,10 @@ impl App {
     pub fn on_phone(&mut self, ctx: &egui::Context, phone: Phone) {
         self.phone = Some(phone);
         theme::for_fingers(ctx);
+        if self.settings_file.as_ref().is_some_and(|f| !f.exists()) {
+            self.settings.theme = Theme::System;
+            theme::apply(ctx, Theme::System);
+        }
         // It would start behind the keyboard, which opens for a note that is only to be read.
         self.focus_editor = false;
     }
@@ -734,6 +742,7 @@ impl App {
                 ui.set_clip_rect(rect);
                 let before = actions.len();
                 if side == Drawer::Left {
+                    ui.add_space(6.0);
                     self.side_panel(&mut ui, actions);
                 } else if let Some(w) = &self.workspace {
                     ui.add_space(8.0);
