@@ -79,15 +79,22 @@ pub struct Field {
 /// How much of a long note the keyboard gets to know, on either side of the cursor.
 const AROUND: usize = 1500;
 
+enum Typed {
+    Edit(Edit),
+    Key(Key, Modifiers),
+}
+
 #[derive(Default)]
 struct Typing {
-    edits: VecDeque<Edit>,
+    waiting: VecDeque<Typed>,
     /// The part of an edit that needs the text to be there.
     select: Option<(i32, i32)>,
     applied: u32,
     /// The text in the field with the focus, and the characters before and after what is sent.
     text: String,
     field: Option<Id>,
+    /// The last field that had it, which is what the keyboard writes for.
+    last: Option<Id>,
     cut: (usize, usize),
     sent: Option<Field>,
 }
@@ -117,13 +124,8 @@ impl Typing {
     /// Turns the next edit into input. They come one by one, since each one is about the text
     /// that the one before made.
     fn before(&mut self, ctx: &egui::Context, tab: Option<&mut crate::workspace::Tab>) {
-        let Some(id) = ctx.memory(|m| m.focused()) else {
-            // There is nothing left to type into.
-            self.applied += self.edits.len() as u32;
-            self.edits.clear();
-            self.select = None;
-            return;
-        };
+        // Pressing a button can take the focus away for a moment.
+        let Some(id) = ctx.memory(|m| m.focused()).filter(|_| self.is_busy()) else { return };
         let Some(old) = selection(ctx, id) else { return };
         let choose = |from: usize, to: usize| {
             select(ctx, id, from, to);
@@ -135,7 +137,17 @@ impl Typing {
         };
         if let Some((from, to)) = self.select.take() {
             choose(moved(old.start, from), moved(old.start, to));
-        } else if let Some(edit) = self.edits.pop_front() {
+        } else if let Some(typed) = self.waiting.pop_front() {
+            let edit = match typed {
+                Typed::Edit(edit) => edit,
+                Typed::Key(key, modifiers) => {
+                    ctx.input_mut(|i| {
+                        i.modifiers = modifiers;
+                        i.events.push(key_event(key, modifiers));
+                    });
+                    return ctx.request_repaint();
+                }
+            };
             self.applied += 1;
             let (from, to) = (moved(old.start, edit.before), moved(old.end, edit.after));
             let nothing = edit.text.is_empty() && from >= to;
@@ -155,9 +167,21 @@ impl Typing {
                 ctx.input_mut(|i| i.events.push(event));
             }
         }
-        if !self.edits.is_empty() || self.select.is_some() {
+        if self.is_busy() {
             ctx.request_repaint();
         }
+    }
+
+    /// Whether something typed is not in the text yet.
+    fn is_busy(&self) -> bool {
+        !self.waiting.is_empty() || self.select.is_some()
+    }
+
+    /// There is nothing left to type into.
+    fn give_up(&mut self) {
+        self.applied += self.waiting.iter().filter(|t| matches!(t, Typed::Edit(_))).count() as u32;
+        self.waiting.clear();
+        self.select = None;
     }
 
     /// What the keyboard should know now, if that changed.
@@ -168,6 +192,9 @@ impl Typing {
             self.text.clear();
         }
         let id = id?;
+        if self.last.replace(id) != Some(id) {
+            self.give_up();
+        }
         let note = tab.filter(|t| editor_id(&t.path) == id);
         if note.is_none() {
             ctx.output(|o| {
@@ -180,7 +207,7 @@ impl Typing {
                 }
             });
         }
-        if !self.edits.is_empty() || self.select.is_some() {
+        if self.is_busy() {
             return None;
         }
         let text = note.map_or(&self.text, |t| &t.text);
@@ -243,8 +270,10 @@ pub struct Phone {
     pub(super) drawer: Option<Drawer>,
     /// Whether the keyboard was asked for, and whether it is there.
     keyboard: (bool, bool),
-    /// When the last text field lost the focus.
-    idle: Option<f64>,
+    /// When the last text field lost the focus, and the frames since.
+    idle: Option<(f64, u32)>,
+    /// Touches that came after something that is not typed yet.
+    held: Vec<Touch>,
     dark: Option<bool>,
     system_dark: Option<bool>,
     edges: MarginF32,
@@ -266,6 +295,7 @@ impl Phone {
             drawer: None,
             keyboard: (false, false),
             idle: None,
+            held: Vec::new(),
             dark: None,
             system_dark: None,
             edges: MarginF32::ZERO,
@@ -280,7 +310,7 @@ impl Phone {
 
     /// Adds what the system said to the input of a frame.
     pub fn input(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
-        let mut touches = Vec::new();
+        let mut touches = std::mem::take(&mut self.held);
         for message in self.inbox.try_iter() {
             match message {
                 Message::Touch(t) => touches.push(t),
@@ -297,7 +327,8 @@ impl Phone {
                     }
                     self.keyboard.1 = keyboard;
                 }
-                Message::Edit(edit) => self.typing.edits.push_back(edit),
+                Message::Edit(edit) => self.typing.waiting.push_back(Typed::Edit(edit)),
+                Message::Key(key, modifiers) if self.typing.is_busy() => self.typing.waiting.push_back(Typed::Key(key, modifiers)),
                 Message::Key(key, modifiers) => {
                     raw.modifiers = modifiers;
                     raw.events.push(key_event(key, modifiers));
@@ -311,6 +342,10 @@ impl Phone {
         }
         raw.safe_area_insets = Some(egui::SafeAreaInsets(self.edges));
         raw.system_theme = self.system_dark.map(|d| if d { egui::Theme::Dark } else { egui::Theme::Light });
+        if self.typing.is_busy() {
+            // They could move the cursor away from where it was typed.
+            std::mem::swap(&mut self.held, &mut touches);
+        }
         self.touches.apply(ctx, raw, &touches);
     }
 
@@ -330,8 +365,14 @@ impl Phone {
         }
         // Pressing a button takes the focus away for a moment.
         let now = ctx.input(|i| i.time);
-        self.idle = if typing { None } else { self.idle.or(Some(now)) };
-        let gone = self.idle.is_some_and(|since| now - since > 0.25);
+        self.idle = if typing { None } else { Some(self.idle.map_or((now, 0), |(since, frames)| (since, frames + 1))) };
+        let gone = self.idle.is_some_and(|(since, frames)| now - since > 0.25 && frames > 2);
+        if gone {
+            self.typing.give_up();
+        }
+        if self.typing.is_busy() {
+            ctx.request_repaint();
+        }
         if typing && !self.keyboard.0 {
             self.keyboard.0 = true;
             self.ask(Ask::Keyboard(true));
@@ -339,7 +380,7 @@ impl Phone {
             self.keyboard.0 = false;
             self.ask(Ask::Keyboard(false));
         } else if self.keyboard.0 && !typing {
-            ctx.request_repaint_after(Duration::from_millis(260));
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
         let dark = ctx.theme() == egui::Theme::Dark;
         if self.dark.replace(dark) != Some(dark) {
@@ -642,7 +683,8 @@ impl App {
         let c = kit::colors(ui);
         let selected = self.workspace.as_ref().and_then(|w| w.tab()).is_some_and(|t| !t.selection.is_empty());
         let phone = self.phone.as_mut().unwrap();
-        let mut pressed = false;
+        // It keeps the focus in the note.
+        let pressed = std::cell::Cell::new(false);
         let mut hide = false;
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -655,7 +697,7 @@ impl App {
                     let mut key = |ui: &mut Ui, icon, name: &str, event: Event| {
                         if kit::button(ui, icon, name, false).clicked() {
                             phone.keys.push(event);
-                            pressed = true;
+                            pressed.set(true);
                         }
                     };
                     if selected {
@@ -668,6 +710,7 @@ impl App {
                     let mut run = |ui: &mut Ui, icon, name: &str, command| {
                         if kit::button(ui, icon, name, false).clicked() {
                             actions.push(Action::Run(command));
+                            pressed.set(true);
                         }
                     };
                     run(ui, icon::BRACKETS, "Link", Command::InsertLink);
@@ -684,14 +727,14 @@ impl App {
                     run(ui, icon::TABLE, "Table", Command::NewTable);
                     if std::mem::take(&mut paste) {
                         phone.ask(Ask::Paste);
-                        pressed = true;
+                        pressed.set(true);
                     }
                 });
             });
         });
         let edge = ui.max_rect().expand2(vec2(4.0, 0.0));
         ui.painter().hline(edge.x_range(), edge.top(), egui::Stroke::new(1.0, c.line));
-        self.focus_editor |= pressed;
+        self.focus_editor |= pressed.get();
         if hide {
             self.focus_editor = false;
             ui.memory_mut(|m| m.focused().inspect(|id| m.surrender_focus(*id)));

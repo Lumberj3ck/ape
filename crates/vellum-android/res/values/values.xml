@@ -7,7 +7,11 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:enforceNavigationBarContrast">false</item>
+        <!-- Until the app says how it looks itself. -->
+        <item name="android:windowLightStatusBar">@bool/light</item>
+        <item name="android:windowLightNavigationBar">@bool/light</item>
     </style>
+    <bool name="light">true</bool>
     <string name="capture">Add to today’s note</string>
     <string name="new_note">New note</string>
     <string name="find">Go to note</string>

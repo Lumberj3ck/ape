@@ -1662,7 +1662,7 @@ fn nothing_open(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
         ui.add_space(6.0);
         for (name, command) in [("Create new note", Command::NewNote), ("Go to note", Command::Switcher), ("See all commands", Command::Palette)] {
             let keys = COMMANDS.iter().find(|i| i.command == command).map_or("", |i| i.keys(settings));
-            let text = if keys.is_empty() { name.to_owned() } else { format!("{name} ({keys})") };
+            let text = if keys.is_empty() || kit::phone(ui) { name.to_owned() } else { format!("{name} ({keys})") };
             if ui.add(egui::Label::new(RichText::new(text).color(c.accent)).sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 actions.push(Action::Run(command));
             }
@@ -3461,6 +3461,8 @@ mod tests {
         say: std::sync::mpsc::Sender<Message>,
         asked: std::rc::Rc<std::cell::RefCell<Vec<Ask>>>,
         _home: tempfile::TempDir,
+        /// Seconds from one frame to the next.
+        pace: f64,
     }
 
     impl Handset {
@@ -3481,7 +3483,7 @@ mod tests {
                 },
                 None,
             );
-            let mut p = Handset { h, say, asked, _home: home };
+            let mut p = Handset { h, say, asked, _home: home, pace: 1.0 / 60.0 };
             p.say.send(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false }).unwrap();
             p.frames(4);
             p
@@ -3491,7 +3493,7 @@ mod tests {
             for _ in 0..n {
                 let mut raw = std::mem::take(self.h.input_mut());
                 let ctx = self.h.ctx.clone();
-                raw.time = Some(ctx.input(|i| i.time) + 1.0 / 60.0);
+                raw.time = Some(ctx.input(|i| i.time) + self.pace);
                 if let Some(app) = self.h.state_mut().as_mut() {
                     eframe::App::raw_input_hook(app, &ctx, &mut raw);
                 }
@@ -3607,6 +3609,31 @@ mod tests {
         // It is saved when the app is left.
         p.say(Message::Pause);
         assert!(fs::read_to_string(v.path().join("Long.md")).unwrap().contains("Hello "));
+    }
+
+    /// As on an old phone that is busy with something else.
+    #[test]
+    fn the_keyboard_stays_when_frames_are_slow() {
+        let v = vault();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        p.tap("New note");
+        p.frames(20);
+        p.pace = 0.4;
+        p.edit(0, 0, "Hello");
+        for letter in ["\n", "a", "b"] {
+            p.say.send(Message::Edit(Edit { before: 0, after: 0, text: letter.into(), select: (0, 0) })).unwrap();
+        }
+        p.tap("Checkbox");
+        assert_eq!(p.text(), "Hello\n- [ ] ab");
+        for name in ["Indent", "Bold", "Undo", "Link"] {
+            p.tap(name);
+        }
+        assert_eq!(p.keyboard(), Some(true));
+        assert!(!p.asked.borrow().contains(&Ask::Keyboard(false)));
+        let now = p.text();
+        p.edit(0, 0, "z");
+        assert_eq!(p.text().len(), now.len() + 1);
     }
 
     #[test]
