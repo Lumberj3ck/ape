@@ -137,8 +137,6 @@ pub fn install(ctx: &egui::Context) {
                 (w.expansion, w.corner_radius) = (0.0, 6.into());
                 w.bg_stroke = Stroke::new(1.0, edge);
             }
-            v.slider_trailing_fill = true;
-            v.handle_shape = egui::style::HandleShape::Circle;
             s.spacing.interact_size.y = 26.0;
             s.spacing.item_spacing.y = 4.0;
             s.spacing.button_padding = vec2(10.0, 5.0);

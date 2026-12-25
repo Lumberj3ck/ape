@@ -1542,8 +1542,20 @@ fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, addons: &Addons, pa
                         ui.selectable_value(&mut new.theme, theme, name);
                     }
                 });
-                kit::setting(ui, "Text size", "Of notes, both while reading and editing.", |ui| ui.add(egui::Slider::new(&mut new.text_size, 9.0..=40.0).step_by(0.5)));
-                kit::setting(ui, "Width of text", "Lines are easier to read if they are not too long.", |ui| ui.add(egui::Slider::new(&mut new.line_width, 300.0..=2000.0).step_by(10.0)));
+                kit::setting(ui, "Text size", "Of notes, both while reading and editing.", |ui| {
+                    let mut size = f64::from(new.text_size);
+                    let text = size.to_string();
+                    if kit::slider(ui, &mut size, 9.0..=40.0, 0.5, "Text size", &text).changed() {
+                        new.text_size = size as f32;
+                    }
+                });
+                kit::setting(ui, "Width of text", "Lines are easier to read if they are not too long.", |ui| {
+                    let mut width = f64::from(new.line_width);
+                    let text = width.to_string();
+                    if kit::slider(ui, &mut width, 300.0..=2000.0, 10.0, "Width of text", &text).changed() {
+                        new.line_width = width as f32;
+                    }
+                });
             }
             Page::Editor => {
                 kit::setting(ui, "Live preview", "Hide Markdown punctuation except where the cursor is.", |ui| kit::toggle(ui, &mut new.live_preview, "Live preview"));
@@ -1557,7 +1569,11 @@ fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, addons: &Addons, pa
                     }
                 });
                 kit::setting(ui, "Minutes between syncs", "", |ui| {
-                    ui.add(egui::Slider::new(&mut plugins.sync_minutes, 0..=60).custom_formatter(|n, _| if n == 0.0 { "Off".into() } else { n.to_string() }))
+                    let mut minutes = f64::from(plugins.sync_minutes);
+                    let text = if minutes == 0.0 { "Only when asked".into() } else { minutes.to_string() };
+                    if kit::slider(ui, &mut minutes, 0.0..=60.0, 1.0, "Minutes between syncs", &text).changed() {
+                        plugins.sync_minutes = minutes as _;
+                    }
                 });
             }
             Page::Plugins => {

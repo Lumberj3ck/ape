@@ -22,13 +22,16 @@ pub struct Graph {
     /// How much things still move; 0 when settled.
     heat: f32,
     pan: Vec2,
+    /// 0 until it was first shown.
     zoom: f32,
+    /// Whether the user has moved the view, which otherwise keeps everything in sight.
+    moved: bool,
     dragged: Option<usize>,
 }
 
 impl Graph {
     pub fn new(index: Arc<Index>, around: Option<String>) -> Graph {
-        let mut g = Graph { index, around, nodes: Vec::new(), edges: Vec::new(), heat: 1.0, pan: Vec2::ZERO, zoom: 0.0, dragged: None };
+        let mut g = Graph { index, around, nodes: Vec::new(), edges: Vec::new(), heat: 1.0, pan: Vec2::ZERO, zoom: 0.0, moved: false, dragged: None };
         g.build(&HashMap::new());
         g
     }
@@ -95,7 +98,7 @@ impl Graph {
         let tree = Tree::new(&points);
         let heat = self.heat;
         for (i, n) in self.nodes.iter_mut().enumerate() {
-            n.speed += (tree.push(&points, i) * 900.0 - n.at * 0.012) * heat;
+            n.speed += (tree.push(&points, i) * 900.0 - n.at * 0.04) * heat;
         }
         for &(a, b) in &self.edges {
             let (a, b) = (a as usize, b as usize);
@@ -123,13 +126,16 @@ impl Graph {
     pub fn show(&mut self, ui: &mut Ui, index: &Arc<Index>, current: Option<&str>, look: &Look) -> Option<String> {
         self.update(index);
         let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
-        if self.zoom == 0.0 {
-            let radius = 14.0 * (self.nodes.len() as f32).sqrt() + 80.0;
-            self.zoom = (rect.size().min_elem() / 2.0 / radius).clamp(0.05, 1.5);
-        }
         if self.heat > 0.0 {
             self.step();
             ui.ctx().request_repaint();
+        }
+        if !self.moved && self.dragged.is_none() && !self.nodes.is_empty() {
+            let mut all = Rect::NOTHING;
+            self.nodes.iter().for_each(|n| all.extend_with(n.at.to_pos2()));
+            let space = (rect.size() - Vec2::splat(90.0)).max(Vec2::splat(50.0));
+            self.zoom = (space / all.size().max(Vec2::splat(1.0))).min_elem().clamp(0.02, 1.6);
+            self.pan = -all.center().to_vec2() * self.zoom;
         }
         if let Some(p) = response.hover_pos() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
@@ -137,6 +143,7 @@ impl Graph {
             // Keep what is under the pointer in place.
             let from_centre = p - rect.center() - self.pan;
             self.pan += from_centre * (1.0 - new / self.zoom);
+            self.moved |= new != self.zoom;
             self.zoom = new;
         }
         let (pan, zoom) = (self.pan, self.zoom);
@@ -156,7 +163,10 @@ impl Graph {
                     self.nodes[i].at += response.drag_delta() / zoom;
                     self.heat = self.heat.max(0.25);
                 }
-                None => self.pan += response.drag_delta(),
+                None => {
+                    self.pan += response.drag_delta();
+                    self.moved = true;
+                }
             }
         }
         if response.drag_stopped() {
@@ -311,6 +321,7 @@ mod tests {
         let index = Arc::new(Index::scan(d.path(), None).unwrap());
         let mut g = Graph::new(index.clone(), None);
         assert_eq!((g.nodes.len(), g.edges.len()), (60, 58));
+        assert!(!g.moved);
         while g.heat > 0.0 {
             g.step();
         }

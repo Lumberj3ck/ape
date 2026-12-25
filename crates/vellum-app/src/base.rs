@@ -520,8 +520,14 @@ impl Draw<'_, '_> {
                     ui.push_id(g, |ui| ui.vertical(|ui| {
                         ui.set_width(wide);
                         let title = name(group.value.as_ref(), self.place.index);
-                        ui.label(RichText::new(format!("{title}   {}", group.rows.len())).font(bold(self.place.look.size)).color(self.place.look.colors.bright));
-                        egui::ScrollArea::vertical().max_height((height - 30.0).max(high)).auto_shrink([false, true]).show_rows(ui, high + gap, group.rows.len(), |ui, rows| {
+                        let (size, c) = (self.place.look.size, self.place.look.colors);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&title).font(bold(size)).color(c.bright));
+                            ui.label(RichText::new(group.rows.len().to_string()).size(size - 1.5).color(c.dim));
+                        });
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().max_height((height - 44.0).max(high)).auto_shrink([false, true]).show_rows(ui, high + gap, group.rows.len(), |ui, rows| {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for r in rows {
                                 let (rect, _) = ui.allocate_exact_size(vec2(CARD, high + gap), Sense::hover());

@@ -129,6 +129,37 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A number and what sets it, for a layout from right to left.
+pub fn slider(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, name: &str, text: &str) -> Response {
+    let c = colors(ui);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(150.0, 22.0), Sense::click_and_drag());
+    let (low, high) = (*range.start(), *range.end());
+    let track = rect.shrink2(vec2(8.0, 0.0));
+    let old = *value;
+    if let Some(p) = response.interact_pointer_pos() {
+        let part = f64::from(((p.x - track.left()) / track.width()).clamp(0.0, 1.0));
+        *value = (low + ((high - low) * part / step).round() * step).clamp(low, high);
+    }
+    if response.has_focus() {
+        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter { horizontal_arrows: true, ..Default::default() }));
+        let (less, more) = ui.input(|i| (i.num_presses(egui::Key::ArrowLeft), i.num_presses(egui::Key::ArrowRight)));
+        *value = (*value + (more as f64 - less as f64) * step).clamp(low, high);
+    }
+    if *value != old {
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::slider(true, *value, name));
+    let x = track.left() + track.width() * ((*value - low) / (high - low)) as f32;
+    let bar = |from, to, color| ui.painter().rect_filled(Rect::from_x_y_ranges(from..=to, track.center().y - 2.0..=track.center().y + 2.0), 2.0, color);
+    bar(track.left(), track.right(), c.active);
+    bar(track.left(), x, c.accent);
+    let ring = Stroke::new(1.0, if response.hovered() || response.has_focus() { c.accent } else { c.dim.gamma_multiply(0.7) });
+    ui.painter().circle(pos2(x, track.center().y), 7.5, Color32::WHITE, ring);
+    ui.add_space(6.0);
+    ui.label(egui::RichText::new(text).size(13.0).color(c.muted));
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
 /// A setting: what it is on the left, and what changes it on the right.
 pub fn setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     let c = colors(ui);

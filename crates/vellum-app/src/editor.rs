@@ -313,7 +313,11 @@ fn mark_found(ui: &Ui, tab: &Tab, found: &[Range<usize>], current: Option<&Range
                 let x = |chars: usize| rect.left() + row.x_offset(chars.into());
                 let area = egui::Rect::from_x_y_ranges(x(from)..=x(from + inside.trim_end_matches('\n').chars().count()), rect.y_range());
                 let strength = if current == Some(*m) { 0.55 } else { 0.25 };
-                ui.painter().rect_filled(area.expand2(egui::vec2(1.0, 0.0)), 2.0, look.colors.accent.gamma_multiply(strength));
+                // Nothing to see in what live preview hides. Letters are above the middle of their line.
+                if area.width() > 1.0 {
+                    let area = area.shrink2(egui::vec2(-1.0, area.height() * 0.13)).translate(egui::vec2(0.0, -area.height() * 0.05));
+                    ui.painter().rect_filled(area, 3.0, look.colors.accent.gamma_multiply(strength));
+                }
             }
             if m.end > end {
                 break;
