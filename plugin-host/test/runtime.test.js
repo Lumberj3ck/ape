@@ -11,7 +11,7 @@ before(async () => {
   const memory = (await build({ entryPoints: [new URL("../src/memory.js", import.meta.url).pathname], bundle: true, write: false, format: "iife", globalName: "memory" })).outputFiles[0].text;
   files = {
     "": ["text/html", "<!doctype html><title>t</title><link rel=stylesheet href=host.css><body></body><script src=host.js></script><script src=memory.js></script>"],
-    "host.js": ["text/javascript", await dist("host.js")], "host.css": ["text/css", await dist("host.css")], "mathjax.js": ["text/javascript", await dist("mathjax.js")], "memory.js": ["text/javascript", memory],
+    "host.js": ["text/javascript", await dist("host.js")], "host.css": ["text/css", await dist("host.css")], "mathjax.js": ["text/javascript", await dist("mathjax.js")], "mermaid.js": ["text/javascript", await dist("mermaid.js")], "memory.js": ["text/javascript", memory],
   };
 });
 after(closeBrowser);
@@ -108,6 +108,18 @@ test("rendered Markdown is sanitised", async () => {
     await o.MarkdownRenderer.render(app, "<img src=x onerror=\\"window.hacked=1\\"> <script>window.hacked=1</script>\\n\\n[x](javascript:alert(1)) [[A|note]]\\n\\n- [x] done\\n\\n> [!tip] Hey\\n> body", el, "A.md", new o.Component());
     return { hacked: window.hacked, bad: el.querySelectorAll("script,[onerror],[href^=javascript]").length, link: el.querySelector(".internal-link").dataset.href, task: el.querySelector(".task-list-item").dataset.task, callout: el.querySelector(".callout-title").textContent, body: el.querySelector(".callout-content").textContent.trim() };`);
   assert.deepEqual(r, { bad: 0, link: "A", task: "x", callout: "Hey", body: "body" });
+});
+
+test("rendered Markdown draws formulas, diagrams, footnotes and line breaks", async () => {
+  const r = await inApp({ "A.md": "" }, `
+    const show = async (md) => { const el = document.body.createDiv(); await o.MarkdownRenderer.render(app, md, el, "A.md", new o.Component()); return el; };
+    const all = await show("One $x^2$ and \\\\$5 or $6 to $7.\\n\\n$$\\n\\\\frac{1}{2}\\n$$\\n\\nInside $$y$$ text\\n\\n> $$z$$\\n\\n\`$code$\`");
+    const text = await show("a\\nb %%gone%% \`%%kept%%\`\\n\\n\`\`\`\\n%% also kept %%\\n\`\`\`\\n\\nNote[^1]\\n\\n[^1]: The foot");
+    const chart = await show("\`\`\`mermaid\\ngraph TD; A-->B;\\n\`\`\`\\n\\n\`\`\`mermaid\\nnot a diagram\\n\`\`\`");
+    return { inline: all.querySelectorAll(".math-inline.is-loaded mjx-container").length, block: all.querySelectorAll(".math-block.is-loaded mjx-container").length, money: all.textContent.includes("$5 or $6 to $7."), code: all.querySelector("code").textContent,
+      breaks: text.querySelectorAll("p:first-child br").length, gone: !text.textContent.includes("gone"), kept: text.textContent.includes("%%kept%%") && text.textContent.includes("%% also kept %%"), foot: text.querySelector(".footnotes")?.textContent.includes("The foot"),
+      svg: chart.querySelectorAll(".mermaid svg").length, error: chart.querySelectorAll(".code-block-error").length };`);
+  assert.deepEqual(r, { inline: 1, block: 3, money: true, code: "$code$", breaks: 1, gone: true, kept: true, foot: true, svg: 1, error: 1 });
 });
 
 test("math loads on request", async () => {

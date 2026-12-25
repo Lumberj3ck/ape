@@ -295,7 +295,7 @@ fn mark_found(ui: &Ui, tab: &Tab, found: &[Range<usize>], current: Option<&Range
 }
 
 fn formula(ui: &Ui, text: &str, look: &Look) -> Arc<egui::Galley> {
-    let format = TextFormat { italics: true, ..TextFormat::simple(FontId::proportional(look.size), look.colors.text) };
+    let format = TextFormat { italics: true, line_height: Some((look.size * 1.55).round()), ..TextFormat::simple(FontId::proportional(look.size), look.colors.text) };
     ui.fonts_mut(|f| f.layout_job(LayoutJob::single_section(text.to_owned(), format)))
 }
 
@@ -340,7 +340,7 @@ fn draw(
                 let galley = formula(ui, &f.shown, look);
                 let right = rect.left() + row.x_offset(tab.text[start..f.at].chars().count().into());
                 // Without its room, at the start of a line, there is only the margin.
-                let at = egui::pos2(right - galley.size().x, rect.center().y - galley.size().y / 2.0);
+                let at = egui::pos2(right - galley.size().x, rect.bottom() - galley.size().y);
                 ui.painter().galley(at, galley, look.colors.text);
             }
         }

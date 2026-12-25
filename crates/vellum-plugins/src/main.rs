@@ -12,7 +12,8 @@ use serde_json::{Value, json};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, mpsc};
+use std::time::Duration;
 use std::{env, io, thread};
 use webkit::{Request, Response};
 
@@ -46,6 +47,8 @@ struct State {
     id: String,
     /// Keys and passwords that plugins keep.
     secrets: PathBuf,
+    /// Where the user wants the next PDF file. The page cannot choose this.
+    pdf: Mutex<Option<PathBuf>>,
     /// The whole disk, if plugins may use it.
     everything: Option<Files>,
 }
@@ -100,7 +103,7 @@ fn start(vault: &Path, check: bool, offline: bool, debug: bool, full_access: boo
     };
     let id = secrets::vault_id(files.root());
     let secrets = Path::new(&dir("XDG_DATA_HOME", ".local/share")).with_file_name("secrets").join(format!("{id}.json"));
-    STATE.set(State { files, token, check, offline, with_app, id, secrets, everything }).ok();
+    STATE.set(State { files, token, check, offline, with_app, id, secrets, pdf: Mutex::default(), everything }).ok();
     thread::spawn(read_commands);
     webkit::run(&webkit::Options {
         title: &format!("{name} – Vellum plugins"),
@@ -112,6 +115,9 @@ fn start(vault: &Path, check: bool, offline: bool, debug: bool, full_access: boo
     })
 }
 
+/// What has to be written differently in the address of a file.
+const PATH: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'/').remove(b'-').remove(b'_').remove(b'.').remove(b'~');
+
 fn read_commands() {
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(command) = serde_json::from_str::<Value>(&line) else { continue };
@@ -119,6 +125,9 @@ fn read_commands() {
             webkit::when_ready(format!("vellumOpen({})", Value::from(path)), true);
         } else if let Some(id) = command["run"].as_str() {
             webkit::when_ready(format!("vellumRun({})", Value::from(id)), true);
+        } else if let (Some(path), Some(to), Some(state)) = (command["pdf"].as_str(), command["to"].as_str(), STATE.get()) {
+            *state.pdf.lock().unwrap() = Some(to.into());
+            webkit::when_ready(format!("vellumPdf({})", Value::from(path)), false);
         } else if command["present"] == true {
             webkit::when_ready("undefined".into(), true);
         }
@@ -132,10 +141,22 @@ fn read_commands() {
 const ONLINE_ONLY: &str = " http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*";
 
 macro_rules! asset {
-    ($name:literal) => {
-        &include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugin-host/dist/", $name))[..]
+    ($name:expr) => {
+        (include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugin-host/dist/", $name)) as &[u8])
     };
 }
+
+macro_rules! fonts {
+    ($($name:literal)*) => { &[$(($name, asset!(concat!("fonts/MathJax_", $name, ".woff")))),*] };
+}
+
+/// The letters and signs formulas are drawn with.
+const MATH_FONTS: &[(&str, &[u8])] = fonts!(
+    "AMS-Regular" "Calligraphic-Bold" "Calligraphic-Regular" "Fraktur-Bold" "Fraktur-Regular" "Main-Bold"
+    "Main-Italic" "Main-Regular" "Math-BoldItalic" "Math-Italic" "Math-Regular" "SansSerif-Bold"
+    "SansSerif-Italic" "SansSerif-Regular" "Script-Regular" "Size1-Regular" "Size2-Regular" "Size3-Regular"
+    "Size4-Regular" "Typewriter-Regular" "Vector-Bold" "Vector-Regular" "Zero"
+);
 
 fn handle(r: Request) -> Response {
     let state = STATE.get().unwrap();
@@ -157,6 +178,12 @@ fn handle(r: Request) -> Response {
         "pdf.js" => return ok("text/javascript", asset!("pdf.js").into()),
         "pdf.worker.mjs" => return ok("text/javascript", asset!("pdf.worker.mjs").into()),
         _ => {}
+    }
+    if let Some(name) = path.strip_prefix("output/chtml/fonts/woff-v2/MathJax_").and_then(|n| n.strip_suffix(".woff")) {
+        return match MATH_FONTS.iter().find(|(n, _)| *n == name) {
+            Some((_, font)) => ok("font/woff", font.to_vec()),
+            None => refuse(404, "not found"),
+        };
     }
     if let Some(path) = path.strip_prefix("vault/").and_then(|p| p.strip_prefix(&state.token)?.strip_prefix('/')) {
         let path = decode(path);
@@ -257,6 +284,23 @@ fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<
         }
         "open" => open_external(&arg("url")).map(done),
         "open-file" => launch(files.for_opening(&path, state.everything.is_some())?.as_os_str()).map(done),
+        "print" => {
+            let to = state.pdf.lock().unwrap().take().ok_or(io::ErrorKind::PermissionDenied)?;
+            // Never replaces a file: this fails if there is one.
+            std::fs::File::create_new(&to)?;
+            let uri = format!("file://{}", percent_encoding::percent_encode(to.as_os_str().as_encoded_bytes(), PATH));
+            let (sender, receiver) = mpsc::channel();
+            webkit::print(uri, Box::new(move |ok| _ = sender.send(ok)));
+            let ok = receiver.recv_timeout(Duration::from_secs(120)).unwrap_or(false) && std::fs::metadata(&to).is_ok_and(|m| m.len() > 0);
+            if state.with_app {
+                let _ = writeln!(io::stdout(), "{}", json!({ "printed": to, "ok": ok }));
+            }
+            if !ok {
+                let _ = std::fs::remove_file(&to);
+                return Err(io::Error::other("the note could not be printed"));
+            }
+            Ok(done(()))
+        }
         "ready" | "stay" | "quit" => {
             match operation {
                 "ready" => webkit::ready(),

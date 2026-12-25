@@ -3,6 +3,8 @@ import { nativeBackend } from "./native.js";
 import { debounce } from "./base.js";
 import { FuzzySuggestModal, Notice, setIcon } from "./ui.js";
 import { Switcher } from "./app.js";
+import { Component } from "./base.js";
+import { MarkdownRenderer } from "./markdown.js";
 
 /** How long a plugin may keep the ones after it waiting. It goes on starting after that. */
 const PATIENCE = 5000;
@@ -44,6 +46,30 @@ window.vellumShell = async (token) => {
     await app.vault.reconcile(path);
     const file = app.vault.getFileByPath(path);
     if (file) await workspace.getLeaf().openFile(file);
+  });
+  /** Prints a note on its own to the file that the user chose. */
+  window.vellumPdf = inOrder(async (path) => {
+    await app.vault.reconcile(path);
+    const file = app.vault.getFileByPath(path);
+    if (!file) throw new Error(`${path} is not in the vault`);
+    // Plugins draw parts of notes, too.
+    await loading;
+    const owner = new Component(), page = document.body.createDiv({ cls: "print markdown-preview-view markdown-rendered" }), dark = document.body.hasClass("theme-dark");
+    owner.load();
+    try {
+      document.body.addClass("is-printing");
+      document.body.removeClass("theme-dark");
+      document.body.addClass("theme-light");
+      await MarkdownRenderer.render(app, await app.vault.cachedRead(file), page, path, owner);
+      await Promise.race([Promise.all([...page.querySelectorAll("img")].map((i) => i.decode().catch(() => {}))), sleep(10000)]);
+      await sleep(400);
+      await backend.print();
+    } finally {
+      owner.unload();
+      page.remove();
+      document.body.removeClass("is-printing");
+      if (dark) { document.body.removeClass("theme-light"); document.body.addClass("theme-dark"); }
+    }
   });
   let loaded;
   const loading = new Promise((resolve) => { loaded = resolve; });

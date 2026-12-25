@@ -32,6 +32,7 @@ api! {
     "libglib-2.0.so.0" {
         g_idle_add(unsafe extern "C" fn(Ptr) -> c_int, Ptr) -> c_uint;
         g_error_free(Ptr);
+        g_dgettext(*const c_char, *const c_char) -> *const c_char;
         g_bytes_new(*const c_void, usize) -> Ptr;
         g_bytes_unref(Ptr);
     }
@@ -59,6 +60,17 @@ api! {
         gtk_widget_show_all(Ptr);
         gtk_main();
         gtk_main_quit();
+        gtk_page_setup_new() -> Ptr;
+        gtk_page_setup_set_paper_size(Ptr, Ptr);
+        gtk_page_setup_set_top_margin(Ptr, f64, c_int);
+        gtk_page_setup_set_bottom_margin(Ptr, f64, c_int);
+        gtk_page_setup_set_left_margin(Ptr, f64, c_int);
+        gtk_page_setup_set_right_margin(Ptr, f64, c_int);
+        gtk_paper_size_new(*const c_char) -> Ptr;
+        gtk_paper_size_free(Ptr);
+        gtk_print_settings_new() -> Ptr;
+        gtk_print_settings_set(Ptr, *const c_char, *const c_char);
+        gtk_print_settings_set_printer(Ptr, *const c_char);
     }
     "libwebkit2gtk-4.1.so.0" {
         webkit_website_data_manager_new(*const c_char, *const c_char, *const c_char, *const c_char, *const c_char) -> Ptr;
@@ -70,6 +82,10 @@ api! {
         webkit_web_view_get_settings(Ptr) -> Ptr;
         webkit_web_view_load_uri(Ptr, *const c_char);
         webkit_web_view_evaluate_javascript(Ptr, *const c_char, isize, *const c_char, *const c_char, Ptr, *const c_void, Ptr);
+        webkit_print_operation_new(Ptr) -> Ptr;
+        webkit_print_operation_set_print_settings(Ptr, Ptr);
+        webkit_print_operation_set_page_setup(Ptr, Ptr);
+        webkit_print_operation_print(Ptr);
         webkit_settings_set_javascript_can_access_clipboard(Ptr, c_int);
         webkit_settings_set_enable_developer_extras(Ptr, c_int);
         webkit_settings_set_enable_write_console_messages_to_stdout(Ptr, c_int);
@@ -255,6 +271,71 @@ pub fn evaluate(script: String, present: bool) {
             }
         }
     });
+}
+
+/// What to do once a file is printed, or could not be.
+type Printed = Box<dyn FnOnce(bool) + Send>;
+
+/// Prints the page to a PDF file. `uri` starts with `file://`.
+pub fn print(uri: String, done: Printed) {
+    unsafe extern "C" fn finished(operation: Ptr, data: Ptr) {
+        // SAFETY: WebKit says this once for each operation, always and last. `data` is the box
+        // leaked below, and the operation has the reference it was made with.
+        unsafe {
+            let (done, failed) = *Box::from_raw(data as *mut (Printed, bool));
+            (api().g_object_unref)(operation);
+            done(!failed);
+        }
+    }
+    unsafe extern "C" fn failed(_operation: Ptr, _error: Ptr, data: Ptr) {
+        // SAFETY: comes before `finished`, which releases the box.
+        unsafe { (*(data as *mut (Printed, bool))).1 = true };
+    }
+    on_main(move || {
+        let Some(w) = WINDOW.get() else { return done(false) };
+        let g = api();
+        let data = Box::into_raw(Box::new((done, false))) as Ptr;
+        // SAFETY: on the GTK thread; the settings are released once the operation holds them.
+        unsafe {
+            let settings = (g.gtk_print_settings_new)();
+            (g.gtk_print_settings_set)(settings, c"output-file-format".as_ptr(), c"pdf".as_ptr());
+            (g.gtk_print_settings_set)(settings, c"output-uri".as_ptr(), cstring(&uri).as_ptr());
+            // GTK finds this printer by its name in the user's language.
+            (g.gtk_print_settings_set_printer)(settings, (g.g_dgettext)(c"gtk30".as_ptr(), c"Print to File".as_ptr()));
+            let operation = (g.webkit_print_operation_new)(w.view);
+            (g.webkit_print_operation_set_print_settings)(operation, settings);
+            (g.g_object_unref)(settings);
+            let page = (g.gtk_page_setup_new)();
+            // Null is the usual size of the user's language.
+            let paper = (g.gtk_paper_size_new)(paper().map_or(null(), CStr::as_ptr));
+            (g.gtk_page_setup_set_paper_size)(page, paper);
+            (g.gtk_paper_size_free)(paper);
+            const MILLIMETRES: c_int = 3;
+            for set in [g.gtk_page_setup_set_top_margin, g.gtk_page_setup_set_bottom_margin, g.gtk_page_setup_set_left_margin, g.gtk_page_setup_set_right_margin] {
+                set(page, 18.0, MILLIMETRES);
+            }
+            (g.webkit_print_operation_set_page_setup)(operation, page);
+            (g.g_object_unref)(page);
+            (g.g_signal_connect_data)(operation, c"failed".as_ptr(), failed as *const c_void, data, null(), 0);
+            (g.g_signal_connect_data)(operation, c"finished".as_ptr(), finished as *const c_void, data, null(), 0);
+            (g.webkit_print_operation_print)(operation);
+        }
+    });
+}
+
+/// The paper set for this computer, which GTK does not look at.
+fn paper() -> Option<&'static CStr> {
+    let name = std::env::var("PAPERSIZE").or_else(|_| std::fs::read_to_string("/etc/papersize")).ok()?;
+    let name = name.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with('#'))?.to_lowercase();
+    Some(match name.as_str() {
+        "a3" => c"iso_a3",
+        "a4" => c"iso_a4",
+        "a5" => c"iso_a5",
+        "b5" => c"iso_b5",
+        "letter" => c"na_letter",
+        "legal" => c"na_legal",
+        _ => return None,
+    })
 }
 
 pub fn quit() {

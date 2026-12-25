@@ -1,10 +1,11 @@
 import { parser, GFM } from "@lezer/markdown";
 import MarkdownIt from "markdown-it";
+import footnotes from "markdown-it-footnote";
 import DOMPurify from "dompurify";
 import Turndown from "turndown";
 import { Component, getFrontMatterInfo, parseFrontMatterTags, parseLinktext, parseYaml, stripHeading } from "./base.js";
 import { setIcon } from "./ui.js";
-import { loadPrism } from "./values.js";
+import { finishRenderMath, loadMathJax, loadMermaid, loadPrism, renderMath } from "./values.js";
 
 // Metadata ----------------------------------------------------------------------
 const blocks = parser.configure(GFM);
@@ -108,7 +109,38 @@ export function resolveSubpath(cache, subpath) {
 }
 
 // Rendering ---------------------------------------------------------------------
-const md = new MarkdownIt({ html: true, linkify: true, breaks: false });
+const md = new MarkdownIt({ html: true, linkify: true }).use(footnotes);
+md.block.ruler.before("fence", "math_block", (state, line, last, silent) => {
+  if (state.sCount[line] - state.blkIndent >= 4) return false;
+  const text = (n) => state.src.slice(state.bMarks[n] + state.tShift[n], state.eMarks[n]);
+  if (!text(line).startsWith("$$")) return false;
+  // On one line, nothing may follow the end, or this is a paragraph with a formula in it.
+  let first = text(line).slice(2), end = line;
+  const lines = [];
+  if (first.includes("$$")) { if (!first.trimEnd().endsWith("$$") || first.indexOf("$$") !== first.trimEnd().length - 2) return false; lines.push(first.trimEnd().slice(0, -2)); }
+  else {
+    lines.push(first);
+    for (end++; ; end++) {
+      if (end >= last || (state.sCount[end] < state.blkIndent && !state.isEmpty(end))) return false;
+      const t = text(end).trimEnd();
+      if (t.endsWith("$$")) { lines.push(t.slice(0, -2)); break; }
+      lines.push(t);
+    }
+  }
+  if (silent) return true;
+  const token = state.push("math_block", "", 0);
+  token.content = lines.join("\n").trim();
+  token.map = [line, end + 1];
+  state.line = end + 1;
+  return true;
+}, { alt: ["paragraph", "blockquote", "list"] });
+md.inline.ruler.before("escape", "math", (state, silent) => {
+  const m = /^(?:\$\$((?:\\[^]|[^\\$])+?)\$\$|\$((?!\s)(?:\\[^]|[^\\$\n])*?(?:\\[^]|[^\s\\$]))\$(?!\d))/.exec(state.src.slice(state.pos, state.pos + 5000));
+  if (!m) return false;
+  if (!silent) state.push(m[1] === undefined ? "math_inline" : "math_block", "", 0).content = (m[1] ?? m[2]).trim();
+  state.pos += m[0].length;
+  return true;
+});
 md.inline.ruler.before("link", "wikilink", (state, silent) => {
   const m = /^(!?)\[\[([^\[\]|\n]+)(?:\|([^\[\]\n]*))?\]\]/.exec(state.src.slice(state.pos, state.pos + 2000));
   if (!m) return false;
@@ -126,6 +158,8 @@ md.inline.ruler.before("emphasis", "highlight", (state, silent) => {
   return true;
 });
 const esc = md.utils.escapeHtml;
+md.renderer.rules.math_inline = (tokens, i) => `<span class="math math-inline">${esc(tokens[i].content)}</span>`;
+md.renderer.rules.math_block = (tokens, i) => `<span class="math math-block">${esc(tokens[i].content)}</span>`;
 md.renderer.rules.wikilink = (tokens, i) => {
   const { embed, link, text } = tokens[i].meta;
   return embed ? `<span class="internal-embed" src="${esc(link)}" alt="${esc(text ?? link)}"></span>`
@@ -162,7 +196,8 @@ export class MarkdownRenderer extends MarkdownRenderChild {
   hoverPopover = null;
   static renderMarkdown(text, el, path, component) { return MarkdownRenderer.render(window.app, text, el, path, component); }
   static async render(app, text, el, sourcePath, component) {
-    const info = getFrontMatterInfo(text), body = text.slice(info.contentStart).replace(/%%[\s\S]*?%%/g, "");
+    const info = getFrontMatterInfo(text), body = withoutComments(text.slice(info.contentStart));
+    md.set({ breaks: !app.vault.getConfig("strictLineBreaks") });
     const root = createDiv();
     root.appendChild(sanitizeHTMLToDom(md.render(body)));
     decorate(app, root, sourcePath);
@@ -182,7 +217,9 @@ export class MarkdownRenderer extends MarkdownRenderChild {
     el.appendChild(blocks);
     // Started first, since processors may wait for the colours.
     highlightCode(el);
+    const drawn = Promise.all([drawMath(el), drawDiagrams(el)]);
     await MarkdownRenderer.postProcess(app, ctx);
+    await drawn;
     await renderEmbeds(app, el, sourcePath, component);
   }
   static async postProcess(app, ctx) {
@@ -207,10 +244,45 @@ async function renderEmbeds(app, root, sourcePath, component) {
     try { await child.loadFile(); } catch (e) { reportError(e); }
   }
 }
+/** `%%` hides text, but not inside code. */
+const withoutComments = (text) => text.replace(/(^|\n)([ \t>]*(`{3,}|~{3,})[^\n]*\n[^]*?(?:\n[ \t>]*\3[`~]*[ \t]*(?=\n|$)|$))|(`+)[^`\n]+\4(?!`)|%%[^]*?(?:%%|$)/g, (m, _start, fence, _mark, code) => (fence || code ? m : ""));
+async function drawMath(root) {
+  const all = root.findAll?.(".math:not(.is-loaded):not(mjx-container)") ?? [];
+  if (!all.length) return;
+  try {
+    await loadMathJax();
+    for (const el of all) { el.replaceChildren(renderMath(el.textContent, el.hasClass("math-block"))); el.addClass("is-loaded"); }
+    await finishRenderMath();
+  } catch (e) { reportError(e); }
+}
+let diagrams = 0;
+async function drawDiagrams(root) {
+  if ("mermaid" in MarkdownPreviewRenderer.codeBlockPostProcessors) return;
+  const all = root.findAll?.("pre > code.language-mermaid") ?? [];
+  if (!all.length) return;
+  const boxes = all.map((code) => { const box = createDiv("mermaid"); code.parentElement.replaceWith(box); return [box, code.textContent]; });
+  let mermaid;
+  try { mermaid = await loadMermaid(); } catch (e) { return reportError(e); }
+  for (const [box, source] of boxes) {
+    const id = `mermaid-${++diagrams}`;
+    try {
+      mermaid.initialize({ startOnLoad: false, securityLevel: "strict", suppressErrorRendering: true, theme: document.body.hasClass("theme-dark") ? "dark" : "default" });
+      const { svg, bindFunctions } = await mermaid.render(id, source);
+      // Mermaid has cleaned this itself, in its strict mode.
+      box.innerHTML = svg;
+      bindFunctions?.(box);
+    } catch (e) {
+      // What it leaves behind after an error in the diagram.
+      document.getElementById("d" + id)?.remove();
+      box.empty();
+      box.createEl("pre", { cls: "code-block-error", text: String(e.message ?? e) });
+    }
+  }
+}
 /** Colours code once Prism is there. `is-loaded` tells plugins that a block is done. */
 function highlightCode(root) {
   // Blocks that a plugin draws are not code to colour.
-  const drawn = (c) => [...c.classList].some((x) => x.startsWith("language-") && x.slice(9) in MarkdownPreviewRenderer.codeBlockPostProcessors);
+  const drawn = (c) => [...c.classList].some((x) => x.startsWith("language-") && (x === "language-mermaid" || x.slice(9) in MarkdownPreviewRenderer.codeBlockPostProcessors));
   const blocks = (root.findAll?.("pre > code[class*=language-]:not(.is-loaded)") ?? []).filter((c) => !drawn(c));
   if (blocks.length) loadPrism().then((prism) => { for (const code of blocks) { prism.highlightElement(code); code.addClass("is-loaded"); } }, reportError);
 }

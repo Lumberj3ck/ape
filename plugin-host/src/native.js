@@ -59,6 +59,7 @@ export async function nativeBackend(token) {
       return { ...head, body: bytes.buffer };
     },
     saveSecrets: (all) => call("secrets", {}, JSON.stringify(all)).then(() => {}),
+    print: () => call("print").then(() => {}),
     openFile: (path) => call("open-file", { path }).then(() => {}),
     openExternal: (url) => call("open", { url }).then(() => {}),
     tell: (what, data = null) => call(what, {}, JSON.stringify(data)).then(() => {}),

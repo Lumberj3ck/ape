@@ -100,6 +100,14 @@ input[type=text], input[type=search], input[type=password], input[type=number], 
 .task-list-item { list-style: none; margin-left: -1.4em; } .task-list-item.is-checked { color: var(--text-muted); text-decoration: line-through; }
 .tag { color: var(--tag-color); text-decoration: none; }
 .callout { --callout-color: var(--color-blue-rgb); margin: 1em 0; padding: 10px 14px; border-radius: var(--radius-s); background: rgba(var(--callout-color), .1); }
+.callout-content > :first-child { margin-top: 6px; }
+.callout-content > :last-child { margin-bottom: 0; }
+.token:is(.comment, .prolog) { color: var(--text-faint); }
+.token:is(.keyword, .atrule, .important) { color: var(--color-purple); }
+.token:is(.string, .char, .attr-value, .regex) { color: var(--color-green); }
+.token:is(.number, .boolean, .constant) { color: var(--color-orange); }
+.token:is(.function, .macro, .class-name, .selector) { color: var(--color-blue); }
+.token:is(.tag, .property, .symbol) { color: var(--color-red); }
 .callout-title { display: flex; gap: 8px; align-items: center; font-weight: var(--font-semibold); color: rgb(var(--callout-color)); }
 
 .modal-container { position: fixed; inset: 0; z-index: var(--layer-modal); display: flex; align-items: center; justify-content: center; }
@@ -176,3 +184,13 @@ input[type=text], input[type=search], input[type=password], input[type=number], 
 input[type=checkbox], input[type=radio], input[type=range], progress { accent-color: var(--interactive-accent); }
 .task-list-item-checkbox { margin: 0 6px 0 0; vertical-align: middle; }
 .cm-embed-block { margin: 4px 0; }
+
+/* Out of sight on the screen, and alone on paper. */
+body > .print { position: absolute; left: -10000px; width: 700px; }
+@media print {
+  body.is-printing > :not(.print) { display: none !important; }
+  html, body.is-printing { height: auto !important; overflow: visible !important; background: white !important; }
+  body.is-printing > .print { position: static; width: auto; padding: 0; height: auto; overflow: visible; color: black; }
+  .print pre, .print table, .print img, .print .callout { break-inside: avoid; }
+  .print :is(h1, h2, h3, h4, h5, h6) { break-after: avoid; }
+}

@@ -95,6 +95,7 @@ enum Dialog {
     Rename { from: String, to: String, started: bool },
     Folder { name: String, started: bool },
     Trash(String),
+    Pdf { note: String, to: String },
     Settings { filter: String, capture: Option<&'static str> },
     Vault,
 }
@@ -120,6 +121,7 @@ enum Action {
     Folder(String),
     Template(String),
     Restore(PathBuf),
+    Pdf(String, PathBuf),
     PluginCommand(String),
     AddonCommand(String),
     Vault(PathBuf),
@@ -289,6 +291,12 @@ impl App {
             return;
         };
         w.poll();
+        if let Some(file) = self.host.as_ref().and_then(Host::printed) {
+            match file {
+                (file, true) => w.notice = Some(format!("Saved {file}")),
+                (file, false) => (w.notice, w.error) = (None, Some(format!("Could not make {file}"))),
+            }
+        }
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
             w.scan();
@@ -496,6 +504,16 @@ impl App {
             Action::Folder(name) => w.create_folder(&name),
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
             Action::Restore(file) => w.restore(&file),
+            Action::Pdf(note, to) => {
+                if !to.is_absolute() || !to.parent().is_some_and(Path::is_dir) {
+                    w.error = Some(format!("{} is not in a folder that exists", to.display()));
+                } else if to.exists() {
+                    w.error = Some(format!("{} exists already. Choose another name, or move that file away.", to.display()));
+                } else {
+                    w.notice = Some("Making the PDF file…".into());
+                    self.plugins(|h| h.pdf(&note, &to));
+                }
+            }
             Action::AddonCommand(id) => {
                 if let Err(e) = self.addons.run_command(&id, w) {
                     w.error = Some(format!("The add-on could not do that. {e}"));
@@ -606,6 +624,12 @@ impl App {
             Command::NewFolder => Action::Dialog(Dialog::Folder { name: String::new(), started: false }),
             Command::Rename => Action::Dialog(Dialog::Rename { from: path.clone(), to: path, started: false }),
             Command::Trash => Action::Dialog(Dialog::Trash(path)),
+            Command::Pdf if w.tabs[active].is_plain() => return w.notice = Some("Only notes can be exported".into()),
+            Command::Pdf => {
+                let folder = std::env::var_os("HOME").map_or_else(|| w.root.clone(), PathBuf::from);
+                let to = folder.join(format!("{}.pdf", w.tabs[active].title())).to_string_lossy().into_owned();
+                Action::Dialog(Dialog::Pdf { note: path, to })
+            }
             Command::NewNote => Action::NewIn(String::new()),
             Command::NewCanvas => {
                 self.graph = None;
@@ -1048,6 +1072,13 @@ impl Dialog {
                         ui.weak(format!("{links} links lead to it."));
                     }
                     answer(ui, "Move to trash", Action::Trash(path.clone()));
+                }
+                Dialog::Pdf { note, to } => {
+                    ui.set_width(440.0);
+                    ui.strong("Export as PDF");
+                    ui.add(egui::TextEdit::singleline(to).desired_width(f32::INFINITY)).request_focus();
+                    ui.weak("The plugin window opens for this, so that plugins can draw their parts of the note.");
+                    answer(ui, "Export", Action::Pdf(note.clone(), PathBuf::from(to.trim())));
                 }
                 Dialog::Vault => {
                     ui.set_width(440.0);
@@ -1568,6 +1599,41 @@ mod tests {
         assert!(app(&mut h).graph.is_some());
         press(&mut h, Modifiers::COMMAND, Key::G);
         assert!(app(&mut h).graph.is_none());
+    }
+
+    fn export(h: &mut Test, to: &Path) {
+        command(h, "export current note as pdf");
+        let Some(Dialog::Pdf { to: field, .. }) = &mut app(h).dialog else { panic!("no dialog") };
+        *field = to.to_str().unwrap().to_owned();
+        h.run_steps(2);
+        press(h, Modifiers::NONE, Key::Enter);
+        assert!(app(h).dialog.is_none());
+    }
+
+    #[test]
+    fn exporting_never_replaces_a_file() {
+        let d = vault();
+        let mut h = start(d.path());
+        for (to, why) in [("Welcome.md", "exists already"), ("no such folder/a.pdf", "not in a folder")] {
+            app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
+            export(&mut h, &d.path().join(to));
+            assert!(workspace(&h).error.as_ref().unwrap().contains(why));
+            app(&mut h).workspace.as_mut().unwrap().error = None;
+        }
+        assert!(app(&mut h).host.is_none());
+    }
+
+    #[test]
+    #[ignore = "needs a display, and vellum-plugins in PATH"]
+    fn exporting_makes_a_pdf() {
+        let (d, out) = (vault(), tempfile::tempdir().unwrap());
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
+        let to = out.path().join("Wélcome.pdf");
+        export(&mut h, &to);
+        until(&mut h, |w| w.error.is_some() || w.notice.as_ref().is_some_and(|n| n.contains("lcome.pdf")));
+        println!("{:?} {:?}", workspace(&h).notice, workspace(&h).error);
+        assert!(fs::read(&to).unwrap().starts_with(b"%PDF"));
     }
 
     #[test]

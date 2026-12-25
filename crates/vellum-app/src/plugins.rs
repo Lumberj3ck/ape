@@ -12,6 +12,8 @@ struct Shared {
     /// Ids and names of the commands that plugins offer.
     commands: Vec<(String, String)>,
     ended: bool,
+    /// Files that were printed since the app last asked.
+    printed: Vec<(String, bool)>,
 }
 
 /// The window closes by itself, after saving, when this is dropped.
@@ -40,6 +42,10 @@ impl Host {
                     theirs.lock().unwrap().commands = list.iter().filter_map(|c| Some((text(&c["id"])?, text(&c["name"])?))).collect();
                     wake();
                 }
+                if let Some(file) = message["printed"].as_str() {
+                    theirs.lock().unwrap().printed.push((file.to_owned(), message["ok"] == true));
+                    wake();
+                }
             }
             let _ = child.wait();
             theirs.lock().unwrap().ended = true;
@@ -62,6 +68,16 @@ impl Host {
 
     pub fn run(&mut self, command: &str) -> io::Result<()> {
         self.send(json!({ "run": command }))
+    }
+
+    /// Prints a note to a PDF file.
+    pub fn pdf(&mut self, note: &str, to: &Path) -> io::Result<()> {
+        self.send(json!({ "pdf": note, "to": to }))
+    }
+
+    /// A file that was asked for, and whether it is there now.
+    pub fn printed(&self) -> Option<(String, bool)> {
+        self.shared.lock().unwrap().printed.pop()
     }
 
     pub fn present(&mut self) -> io::Result<()> {
