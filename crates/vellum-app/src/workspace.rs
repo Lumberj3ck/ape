@@ -53,9 +53,14 @@ impl Tab {
 
     /// Call after changing `text`.
     pub fn edited(&mut self) {
+        self.edited_with(None);
+    }
+
+    /// As `edited`, with what `analyse` said about the new text if that is known already.
+    pub fn edited_with(&mut self, known: Option<(Note, Vec<Span>)>) {
         self.dirty = true;
         self.edited_at = Instant::now();
-        self.refresh();
+        self.refresh(known);
     }
 
     /// Replaces part of the text and moves the cursor or selection.
@@ -110,10 +115,9 @@ impl Tab {
         self.replace(range, new, at..at);
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, known: Option<(Note, Vec<Span>)>) {
         if !self.is_canvas() {
-            self.note = parse(&self.text);
-            self.spans = spans(&self.text);
+            (self.note, self.spans) = known.unwrap_or_else(|| (parse(&self.text), spans(&self.text)));
         }
         self.version += 1;
     }
@@ -445,7 +449,7 @@ impl Workspace {
                     stamp,
                     edited_at: Instant::now(),
                 };
-                tab.refresh();
+                tab.refresh(None);
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
             }
@@ -862,7 +866,7 @@ impl Workspace {
             Ok((text, stamp)) => {
                 (tab.text, tab.stamp) = (text, stamp);
                 (tab.dirty, tab.problem) = (false, None);
-                tab.refresh();
+                tab.refresh(None);
             }
             Err(e) => tab.problem = Some(format!("Could not reload: {e}")),
         }

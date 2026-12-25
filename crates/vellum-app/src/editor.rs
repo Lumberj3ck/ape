@@ -10,13 +10,14 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
-use vellum_core::{Block, Index, Inline, Span, Style, fuzzy, link_to, sections, spans};
+use std::sync::Arc;
+use vellum_core::{Block, Index, Inline, Section, Span, Style, analyse, fuzzy, link_to, sections};
 
 #[derive(Default)]
 pub struct Editor {
     styled: Option<Styled>,
     /// The parts of a version of a note that live preview can draw.
-    parts: Option<((egui::Id, u64), Rc<Vec<Part>>)>,
+    parts: Option<(Version, Rc<Vec<Part>>)>,
     /// How high they are, by `Part::key`.
     heights: HashMap<u64, f32>,
     memory: Memory,
@@ -30,7 +31,21 @@ struct Styled {
     drawn: Vec<(Part, f32)>,
     marks: Vec<Mark>,
     job: LayoutJob,
+    galley: Option<Laid>,
 }
+
+/// A layout that can be shown again, as long as nothing it depends on changed.
+struct Laid {
+    galley: Arc<egui::Galley>,
+    wrap: f32,
+    scale: f32,
+    /// How full the font texture was.
+    fill: f32,
+    /// The last frame that used it.
+    pass: u64,
+}
+
+type Version = (egui::Id, u64);
 
 /// The note, its version, the lines with the cursor, and how it looks.
 type Key4 = (egui::Id, u64, Range<usize>, (Color32, u32, bool));
@@ -82,7 +97,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     let shown = if focused || !look.live { tab.line(tab.selection.start.min(tab.text.len())).start..tab.line(tab.selection.end.min(tab.text.len())).end } else { usize::MAX..usize::MAX };
     let version = (id, tab.version);
     if look.live && parts.as_ref().is_none_or(|(v, _)| *v != version) {
-        *parts = Some((version, Rc::new(find_parts(&tab.text, env.addons))));
+        *parts = Some((version, Rc::new(find_parts(&tab.text, sections(&tab.text), env.addons))));
     }
     let known = parts.as_ref().filter(|_| look.live).map(|p| p.1.clone()).unwrap_or_default();
 
@@ -100,7 +115,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         let same = |s: &Styled| s.key == key && s.drawn.len() == drawn.len() && s.drawn.iter().zip(&drawn).all(|(a, b)| a.1 == b.1 && a.0.range == b.0.range);
         if !styled.as_ref().is_some_and(same) {
             let (job, marks) = style(&tab.text, &tab.spans, &shown, &drawn, look);
-            *styled = Some(Styled { key, drawn, marks, job });
+            *styled = Some(Styled { key, drawn, marks, job, galley: None });
         }
         let styled = styled.as_mut().unwrap();
         ui.add_space(16.0);
@@ -108,20 +123,36 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             let before = tab.selection.clone();
             let heights_known = &*heights;
             let addons = &*env.addons;
+            // What an edit made in this frame leads to, which the next one needs as well.
+            let mut fresh = None;
             let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
                 let text = text.as_str();
                 // The text differs while an edit made this frame is being applied.
                 if styled.job.text != text {
-                    if look.live {
-                        let line = (look.size * 1.55).round();
-                        let away = find_parts(text, addons).into_iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
-                        styled.drawn = away.map(|p| (heights_known.get(&p.key).copied().unwrap_or(line), p)).map(|(h, p)| (p, h)).collect();
-                    }
-                    (styled.job, styled.marks) = style(text, &spans(text), &shown, &styled.drawn, look);
+                    let (note, spans, sections) = analyse(text);
+                    let new = Rc::new(if look.live { find_parts(text, sections, addons) } else { Vec::new() });
+                    let line = (look.size * 1.55).round();
+                    let away = new.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
+                    styled.drawn = away.map(|p| (p.clone(), heights_known.get(&p.key).copied().unwrap_or(line))).collect();
+                    (styled.job, styled.marks) = style(text, &spans, &shown, &styled.drawn, look);
+                    styled.galley = None;
+                    fresh = Some((note, spans, new));
                 }
-                let mut job = styled.job.clone();
-                job.wrap.max_width = wrap;
-                ui.fonts_mut(|f| f.layout_job(job))
+                // Glyphs move when the font texture is made anew, which empties it.
+                let pass = ui.ctx().cumulative_pass_nr();
+                let (scale, fill) = (ui.ctx().pixels_per_point(), ui.fonts(|f| f.font_atlas_fill_ratio()));
+                let valid = |g: &&Laid| pass <= g.pass + 1 && g.wrap == wrap && g.scale == scale && g.fill <= fill;
+                let galley = match styled.galley.as_ref().filter(valid) {
+                    Some(g) => g.galley.clone(),
+                    None => {
+                        let mut job = styled.job.clone();
+                        job.wrap.max_width = wrap;
+                        ui.fonts_mut(|f| f.layout_job(job))
+                    }
+                };
+                let fill = ui.fonts(|f| f.font_atlas_fill_ratio());
+                styled.galley = Some(Laid { galley: galley.clone(), wrap, scale, fill, pass });
+                galley
             };
             let mut output = egui::TextEdit::multiline(&mut tab.text)
                 .id(id)
@@ -133,7 +164,13 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 .layouter(&mut layouter)
                 .show(ui);
             if output.response.changed() {
-                tab.edited();
+                match fresh {
+                    Some((note, spans, new)) => {
+                        tab.edited_with(Some((note, spans)));
+                        *parts = Some(((id, tab.version), new));
+                    }
+                    None => tab.edited(),
+                }
             }
             if let Some(range) = output.cursor_range {
                 let place = |c: CCursor| byte_offset(&tab.text, c.index.0);
@@ -243,14 +280,14 @@ fn draw(
     click
 }
 
-fn find_parts(text: &str, addons: &Addons) -> Vec<Part> {
+fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> {
     let wanted = |b: &Block| match b {
         Block::Table { .. } | Block::Callout { .. } | Block::Math(_) | Block::Properties(_) | Block::Rule => true,
         Block::Code { language, .. } => addons.draws(language),
         Block::Paragraph(text) => !text.is_empty() && text.iter().all(|t| matches!(t, Inline::Embed { .. } | Inline::Break)),
         _ => false,
     };
-    let all = sections(text).into_iter().filter(|(range, blocks)| !range.is_empty() && blocks.iter().any(wanted));
+    let all = sections.into_iter().filter(|(range, blocks)| !range.is_empty() && blocks.iter().any(wanted));
     all.map(|(range, blocks)| {
         let mut hasher = DefaultHasher::new();
         text[range.clone()].hash(&mut hasher);
@@ -404,6 +441,12 @@ fn byte_offset(text: &str, chars: usize) -> usize {
 /// Styles Markdown. `drawn` has the parts to leave room for, in order, with their heights.
 fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)], look: &Look) -> (LayoutJob, Vec<Mark>) {
     let mut job = LayoutJob::default();
+    // Empty sections would only take time.
+    let add = |job: &mut LayoutJob, text: &str, format: TextFormat| {
+        if !text.is_empty() {
+            job.append(text, 0.0, format);
+        }
+    };
     let mut marks = Vec::new();
     // The characters stay, because the cursor's place is counted in them, but take up next to
     // no room.
@@ -421,10 +464,8 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                     let end = p.range.end.min(span.range.end);
                     // The first character makes the room, and the others none.
                     let first = if at == p.range.start { at + text[at..].chars().next().map_or(0, char::len_utf8) } else { at };
-                    if first > at {
-                        job.append(&text[at..first], 0.0, TextFormat { line_height: Some(*height), ..tiny.clone() });
-                    }
-                    job.append(&text[first..end], 0.0, TextFormat { line_height: Some(0.0), ..tiny.clone() });
+                    add(&mut job, &text[at..first], TextFormat { line_height: Some(*height), ..tiny.clone() });
+                    add(&mut job, &text[first..end], TextFormat { line_height: Some(0.0), ..tiny.clone() });
                     at = end;
                     continue;
                 }
@@ -432,7 +473,7 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                 None => span.range.end,
             };
             if !look.live || !span.style.markup {
-                job.append(&text[at..end], 0.0, normal.clone());
+                add(&mut job, &text[at..end], normal.clone());
                 at = end;
                 continue;
             }
@@ -448,14 +489,14 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                 let from = mark.as_ref().map_or(0, |(r, _)| {
                     let r = r.start.min(hidden)..r.end.min(hidden);
                     // A bullet or box is drawn here instead.
-                    job.append(&piece[..r.start], 0.0, normal.clone());
-                    job.append(&piece[r.clone()], 0.0, TextFormat { color: Color32::TRANSPARENT, ..normal.clone() });
+                    add(&mut job, &piece[..r.start], normal.clone());
+                    add(&mut job, &piece[r.clone()], TextFormat { color: Color32::TRANSPARENT, ..normal.clone() });
                     r.end
                 });
                 marks.extend(mark.map(|(r, task)| Mark { at: at + r.start, task: task.map(|(done, offset)| (done, at + offset)) }));
-                job.append(&piece[from..hidden], 0.0, normal.clone());
-                job.append(&piece[hidden..content.len()], 0.0, TextFormat { line_height: normal.line_height, ..tiny.clone() });
-                job.append(&piece[content.len()..], 0.0, normal.clone());
+                add(&mut job, &piece[from..hidden], normal.clone());
+                add(&mut job, &piece[hidden..content.len()], TextFormat { line_height: normal.line_height, ..tiny.clone() });
+                add(&mut job, &piece[content.len()..], normal.clone());
                 at += piece.len();
             }
         }
@@ -533,6 +574,7 @@ fn format(s: &Style, look: &Look) -> TextFormat {
 mod tests {
     use super::*;
     use crate::theme::DARK;
+    use vellum_core::spans;
 
     #[test]
     fn live_preview_hides_only_punctuation_elsewhere() {
@@ -561,7 +603,7 @@ mod tests {
     fn parts_and_marks() {
         let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
         let text = "---\na: é\n---\n- [x] t\n  * b\n1. n\n\n| a |\n|--|\n| **b** |\n\n![[p.png]]\n\nsee ![[p.png]]\n\n```x\ny\n```\n***";
-        let parts = find_parts(text, &Addons::default());
+        let parts = find_parts(text, sections(text), &Addons::default());
         let found: Vec<&str> = parts.iter().map(|p| &text[p.range.clone()]).collect();
         assert_eq!(found, ["---\na: é\n---", "| a |\n|--|\n| **b** |", "![[p.png]]", "***"]);
         let drawn: Vec<_> = parts.into_iter().map(|p| (p, 50.0)).collect();
@@ -570,5 +612,44 @@ mod tests {
         assert_eq!(job.sections.iter().filter(|s| s.format.line_height == Some(50.0)).count(), 4);
         let at = |t: &str| text.find(t).unwrap();
         assert_eq!(marks, [Mark { at: at("- [x]"), task: Some((true, at("[x]"))) }, Mark { at: at("* b"), task: None }]);
+    }
+
+    /// `cargo test --release steps -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures time"]
+    fn steps() {
+        let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| 1 | 2 |\n\n> [!tip] Tip\n> body\n\n";
+        let mut text = part.repeat(100 * 1024 / part.len());
+        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        for _ in 0..4 {
+            text.insert(0, 'x');
+            let _ = ctx.run_ui(Default::default(), |ui| {
+                let mut last = std::time::Instant::now();
+                let mut lap = |name: &str| {
+                    println!("{name}: {:.2?}", last.elapsed());
+                    last = std::time::Instant::now();
+                };
+                vellum_core::parse(&text);
+                lap("parse");
+                let spans = spans(&text);
+                lap("spans");
+                let parts = find_parts(&text, sections(&text), &Addons::default());
+                lap("parts");
+                let drawn: Vec<_> = parts.into_iter().map(|p| (p, 50.0)).collect();
+                let (mut job, _) = style(&text, &spans, &(0..10), &drawn, &look);
+                println!("{} spans, {} sections", spans.len(), job.sections.len());
+                lap("style");
+                job.wrap.max_width = 700.0;
+                let copy = job.clone();
+                lap("clone");
+                let galley = ui.fonts_mut(|f| f.layout_job(copy));
+                lap("layout");
+                ui.fonts_mut(|f| f.layout_job(job));
+                lap("layout again");
+                println!("{} rows", galley.rows.len());
+            });
+        }
     }
 }

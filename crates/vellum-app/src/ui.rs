@@ -1588,6 +1588,43 @@ mod tests {
         assert!(tab.cursor >= tab.text.find("> [!tip]").unwrap(), "{}", tab.cursor);
     }
 
+    /// `cargo test --release large_note -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures time"]
+    fn large_note() {
+        let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| 1 | 2 |\n\n> [!tip] Tip\n> body\n\n";
+        for kilobytes in [10, 100, 1000] {
+            let d = vault();
+            fs::write(d.path().join("Big.md"), part.repeat(kilobytes * 1024 / part.len())).unwrap();
+            // Without the accessibility tree that the other tests rely on.
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx, Some(d.path().to_owned()), None);
+            let mut time = 0.0;
+            let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+                time += 1.0 / 60.0;
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+                let started = std::time::Instant::now();
+                let output = ctx.run_ui(egui::RawInput { events, time: Some(time), screen_rect, ..Default::default() }, |ui| app.show(ui));
+                ctx.tessellate(output.shapes, output.pixels_per_point);
+                started.elapsed()
+            };
+            while app.workspace.as_ref().unwrap().is_loading() {
+                frame(&mut app, vec![]);
+            }
+            app.workspace.as_mut().unwrap().open("Big.md", None);
+            let first = frame(&mut app, vec![]);
+            (0..5).for_each(|_| drop(frame(&mut app, vec![])));
+            let mut key = Vec::new();
+            for _ in 0..15 {
+                key.push(frame(&mut app, vec![egui::Event::Text("x".into())]));
+                frame(&mut app, vec![]);
+            }
+            key.sort();
+            let still = (0..20).map(|_| frame(&mut app, vec![])).sum::<Duration>() / 20;
+            println!("{kilobytes} KB: first frame {first:.1?}, key press {:.1?}, other frames {still:.1?}", key[7]);
+        }
+    }
+
     /// `VELLUM_SHOTS=dir cargo test screenshots -- --ignored` renders the window to PNG files.
     #[test]
     #[ignore = "writes images for a person to look at"]

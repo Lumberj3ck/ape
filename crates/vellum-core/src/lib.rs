@@ -8,7 +8,7 @@ mod search;
 mod spans;
 mod store;
 
-pub use document::{Align, Block, Inline, Item, Look, Target, body_start, document, sections};
+pub use document::{Align, Block, Inline, Item, Look, Section, Target, analyse, body_start, document, sections};
 pub use index::{Backlink, Entry, Index};
 pub use ops::{Renamed, create_folder, fill_template, is_note, link_to, rename, trash};
 pub use parse::{Heading, Link, Note, parse};

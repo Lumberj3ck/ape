@@ -1,6 +1,7 @@
 //! A note as blocks and pieces of text, for the reading view.
 
-use crate::parse::{OPTIONS, frontmatter, tag_ranges};
+use crate::parse::{Note, OPTIONS, frontmatter, parse, tag_ranges};
+use crate::spans::{Span, spans};
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
 use std::ops::Range;
 
@@ -59,9 +60,17 @@ pub fn document(src: &str) -> Vec<Block> {
     sections(src).into_iter().flat_map(|(_, blocks)| blocks).collect()
 }
 
+/// Everything an editor needs to know about a text, worked out at the same time.
+pub fn analyse(src: &str) -> (Note, Vec<Span>, Vec<Section>) {
+    let (note, (spans, sections)) = rayon::join(|| parse(src), || rayon::join(|| spans(src), || sections(src)));
+    (note, spans, sections)
+}
+
+pub type Section = (Range<usize>, Vec<Block>);
+
 /// The blocks of a note with the part of the text they come from, without line ends after it.
 /// A few parts make more than one block, such as a paragraph with a formula of its own.
-pub fn sections(src: &str) -> Vec<(Range<usize>, Vec<Block>)> {
+pub fn sections(src: &str) -> Vec<Section> {
     let mut b = Builder { stack: vec![Frame::default()], ..Default::default() };
     let mut out = Vec::new();
     let mut add = |range: Range<usize>, blocks: Vec<Block>| {
