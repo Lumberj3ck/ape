@@ -173,13 +173,35 @@ export class MarkdownRenderer extends MarkdownRenderChild {
         const block = [...root.children, ...el.children].find((c) => c === target || c.contains(target));
         return block ? { text, lineStart: 0, lineEnd: text.split("\n").length - 1 } : null;
       },
-      el: root, containerEl: el,
+      el, containerEl: el,
     };
-    el.append(...root.childNodes);
+    const blocks = createFragment();
+    blocks.append(...root.childNodes);
+    // One plugin passes an object that only has this method, to catch the finished blocks.
+    el.appendChild(blocks);
+    await MarkdownRenderer.postProcess(app, ctx);
+    await renderEmbeds(app, el, sourcePath, component);
+  }
+  static async postProcess(app, ctx) {
+    ctx.promises ??= [];
     for (const fn of [...postProcessors]) {
-      try { await fn(el, ctx); } catch (e) { reportError(e); }
+      try { await fn(ctx.el ?? ctx.containerEl, ctx); } catch (e) { reportError(e); }
     }
-    await Promise.all(promises);
+    await Promise.all(ctx.promises);
+  }
+}
+/** Notes inside notes. A note that contains itself is shown only so many times. */
+async function renderEmbeds(app, root, sourcePath, component) {
+  for (const embed of root.findAll(".internal-embed:not(.is-loaded)")) {
+    const [path, ...sub] = embed.getAttribute("src").split("#"), file = app.metadataCache.getFirstLinkpathDest(path, sourcePath), create = file && app.embedRegistry.getEmbedCreator(file);
+    let depth = 0;
+    for (let e = embed; (e = e.parentElement?.closest(".internal-embed")); ) depth++;
+    if (!create || depth >= 4) continue;
+    embed.empty();
+    embed.addClass("markdown-embed", "is-loaded");
+    const child = create({ app, containerEl: embed.createDiv("markdown-embed-content"), sourcePath, linktext: embed.getAttribute("src"), showInline: true, depth }, file, sub.length ? "#" + sub.join("#") : "");
+    component?.addChild ? component.addChild(child) : child.load();
+    try { await child.loadFile(); } catch (e) { reportError(e); }
   }
 }
 function decorate(app, root, sourcePath) {

@@ -157,7 +157,21 @@ class Plugins {
   }
   unload(id) { const p = this.plugins[id]; delete this.plugins[id]; this.enabledPlugins.delete(id); p?.unload(); }
   async disablePlugin(id) { this.unload(id); }
-  async enablePlugin() {}
+  /** Starts an installed plugin from the files in its folder. */
+  async enablePlugin(id) {
+    if (this.plugins[id]) return true;
+    const { adapter } = this.app.vault, dir = `${this.getPluginFolder()}/${id}`, read = async (f) => ((await adapter.exists(`${dir}/${f}`)) ? adapter.read(`${dir}/${f}`) : null);
+    const [manifest, code, css] = await Promise.all(["manifest.json", "main.js", "styles.css"].map(read));
+    if (!manifest || !code) throw new Error(`The plugin “${id}” is not installed`);
+    await this.load(JSON.parse(manifest), code, css);
+    return true;
+  }
+  async #saveEnabled(id, on) {
+    const { adapter } = this.app.vault, path = `${this.app.vault.configDir}/community-plugins.json`, list = (await adapter.exists(path)) ? JSON.parse(await adapter.read(path)) : [];
+    await adapter.write(path, JSON.stringify(on ? [...new Set([...list, id])] : list.filter((x) => x !== id), null, 2));
+  }
+  async enablePluginAndSave(id) { const ok = await this.enablePlugin(id); await this.#saveEnabled(id, true); return ok; }
+  async disablePluginAndSave(id) { this.unload(id); await this.#saveEnabled(id, false); }
   require(name) {
     const found = {
       obsidian: obsidianModule, "@codemirror/state": cmState, "@codemirror/view": cmView, "@codemirror/language": language, "@codemirror/commands": cmCommands,
@@ -169,6 +183,9 @@ class Plugins {
 }
 
 const CORE = ["audio-recorder", "backlink", "bases", "bookmarks", "canvas", "command-palette", "daily-notes", "editor-status", "file-explorer", "file-recovery", "footnotes", "global-search", "graph", "markdown-importer", "note-composer", "outgoing-link", "outline", "page-preview", "properties", "publish", "random-note", "slash-command", "slides", "switcher", "sync", "tag-pane", "templates", "webviewer", "word-count", "workspaces", "zk-prefixer"];
+/** Just enough of the graph for plugins that change how it reacts to the pointer. */
+class GraphEngine { onNodeHover() {} onNodeUnhover() {} onNodeClick() {} render() {} }
+class LocalGraphView extends workspace.ItemView { engine = new GraphEngine(); renderer = null; getViewType() { return "localgraph"; } getDisplayText() { return "Local graph"; } }
 /** The built-in features live in the native app, so here they all read as turned off. */
 class InternalPlugins extends Events {
   config = {}; plugins = {};
@@ -178,6 +195,8 @@ class InternalPlugins extends Events {
       const instance = Object.assign(new Events(), { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false, getBookmarks: () => [], getRecentFiles: () => [], apiList: async () => null, syncStatus: "", openGlobalSearch() {}, getGlobalSearchQuery: () => "", revealInFolder() {} });
       this.plugins[id] = { id, enabled: false, instance, views: {}, commands: {}, _loaded: false, manager: this, async load() {}, async enable() {}, disable() {}, loadData: async () => null, saveData: async () => {}, addChild: (c) => c, register() {}, on: () => null };
     }
+    this.plugins.graph.views.localgraph = (leaf) => new LocalGraphView(leaf);
+    this.plugins["page-preview"].instance.overrides = {};
   }
   getPluginById(id) { return this.plugins[id] ?? null; }
   getEnabledPluginById(id) { return this.plugins[id]?.enabled ? this.plugins[id].instance : null; }

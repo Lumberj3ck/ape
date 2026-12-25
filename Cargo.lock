@@ -2537,6 +2537,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",
@@ -3171,8 +3172,10 @@ name = "vellum-plugins"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.4",
+ "libc",
  "libloading 0.9.1",
  "percent-encoding",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",

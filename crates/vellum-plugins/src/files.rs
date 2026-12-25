@@ -1,6 +1,7 @@
 //! File operations for plugins. Every path is relative to the vault and stays inside it.
 
 use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use std::{fs, io};
@@ -50,6 +51,8 @@ impl Files {
 
     pub fn write(&self, path: &str, data: &[u8]) -> io::Result<()> {
         let full = self.locate_inside(path)?;
+        // Writing to a link changes the file it points to, which `locate` has checked.
+        let full = full.canonicalize().unwrap_or(full);
         let name = full.file_name().ok_or(io::ErrorKind::InvalidInput)?.to_string_lossy();
         let tmp = full.with_file_name(format!(".{name}.{:?}.vellum", std::thread::current().id()));
         let result = fs::write(&tmp, data).and_then(|()| {
@@ -79,13 +82,18 @@ impl Files {
         }
     }
 
-    pub fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+    /// `replace` overwrites a file, but never a folder.
+    pub fn rename(&self, from: &str, to: &str, replace: bool) -> io::Result<()> {
         let (from, to) = (self.locate_inside(from)?, self.locate_inside(to)?);
-        if to.exists() {
+        if to.symlink_metadata().is_ok_and(|m| m.is_dir() || !replace) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
         fs::create_dir_all(to.parent().unwrap())?;
         fs::rename(from, to)
+    }
+
+    pub fn set_mode(&self, path: &str, mode: u32) -> io::Result<()> {
+        fs::set_permissions(self.locate_inside(path)?, fs::Permissions::from_mode(mode & 0o777))
     }
 
     /// The absolute path, for handing to the desktop's trash.
@@ -170,6 +178,7 @@ fn describe(meta: &fs::Metadata) -> Value {
         "type": if meta.is_dir() { "folder" } else { "file" },
         "ctime": meta.created().map_or(mtime, |t| ms(Ok(t))),
         "mtime": mtime,
+        "mode": meta.permissions().mode(),
         "size": if meta.is_dir() { 0 } else { meta.len() },
     })
 }
@@ -198,7 +207,7 @@ mod tests {
             assert!(f.write(p, b"x").is_err(), "write {p}");
             assert!(f.mkdir(p).is_err(), "mkdir {p}");
             assert!(f.remove(p, true).is_err(), "remove {p}");
-            assert!(f.rename("a/n.md", p).is_err(), "rename to {p}");
+            assert!(f.rename("a/n.md", p, true).is_err(), "rename to {p}");
             assert!(f.for_trash(p).is_err(), "trash {p}");
         }
         // An absolute path is taken relative to the vault.
@@ -212,7 +221,7 @@ mod tests {
         let (v, _o, f) = setup();
         for p in ["", "/", ".", "./"] {
             assert!(f.remove(p, true).is_err(), "{p:?}");
-            assert!(f.rename(p, "b").is_err(), "{p:?}");
+            assert!(f.rename(p, "b", true).is_err(), "{p:?}");
             assert!(f.for_trash(p).is_err(), "{p:?}");
         }
         assert!(v.path().join("a/n.md").exists());
@@ -224,8 +233,11 @@ mod tests {
         f.write("a/n.md", b"new").unwrap();
         assert_eq!(f.read("/a/n.md").unwrap(), b"new");
         assert!(f.remove("a", false).is_err());
-        f.rename("a/n.md", "b/m.md").unwrap();
-        assert!(f.rename("b/m.md", "a").is_err());
+        f.write("a/o.md", b"old").unwrap();
+        assert!(f.rename("a/n.md", "a/o.md", false).is_err());
+        f.rename("a/n.md", "a/o.md", true).unwrap();
+        f.rename("a/o.md", "b/m.md", false).unwrap();
+        assert!(f.rename("b/m.md", "a", true).is_err());
         assert_eq!(f.stat("a/n.md").unwrap(), Value::Null);
         assert_eq!(f.stat("b/m.md").unwrap()["size"], 3);
         assert_eq!(f.list("b").unwrap(), json!({ "files": ["b/m.md"], "folders": [] }));

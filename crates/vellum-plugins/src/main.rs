@@ -2,6 +2,8 @@
 //! when plugins are used.
 
 mod files;
+mod programs;
+mod servers;
 mod webkit;
 
 use files::Files;
@@ -14,13 +16,17 @@ use std::{env, io, thread};
 use webkit::{Request, Response};
 
 const HELP: &str = "\
-Usage: vellum-plugins [--check] [--offline] [--debug] VAULT
+Usage: vellum-plugins [--check] [--offline] [--debug] [--full-access] VAULT
 
 Opens VAULT with the community plugins that are turned on in it.
 
   --check    Load the plugins, report which ones work, then exit
   --offline  Block web requests made by plugins
   --debug    Allow the web inspector and print the page's console
+  --full-access
+             Let plugins run programs, open local servers and use files outside the
+             vault. Some plugins, such as Git, need this. Only use it with plugins
+             that you trust: they can then do anything that you can.
 
 While running, reads JSON commands from standard input, one per line:
   {\"open\": \"Folder/Note.md\"}";
@@ -31,11 +37,13 @@ struct State {
     token: String,
     check: bool,
     offline: bool,
+    /// The whole disk, if plugins may use it.
+    everything: Option<Files>,
 }
 static STATE: OnceLock<State> = OnceLock::new();
 
 fn main() -> ExitCode {
-    let (mut check, mut offline, mut debug, mut vault) = (false, false, false, None);
+    let (mut check, mut offline, mut debug, mut full_access, mut vault) = (false, false, false, false, None);
     for arg in env::args_os().skip(1) {
         match arg.to_str() {
             Some("-h" | "--help") => {
@@ -45,6 +53,11 @@ fn main() -> ExitCode {
             Some("--check") => check = true,
             Some("--offline") => offline = true,
             Some("--debug") => debug = true,
+            Some("--full-access") => full_access = true,
+            Some(option) if option.starts_with('-') => {
+                eprintln!("vellum-plugins: unknown option {option}\n\n{HELP}");
+                return ExitCode::FAILURE;
+            }
             _ => vault = Some(PathBuf::from(arg)),
         }
     }
@@ -52,7 +65,7 @@ fn main() -> ExitCode {
         eprintln!("{HELP}");
         return ExitCode::FAILURE;
     };
-    match start(&vault, check, offline, debug) {
+    match start(&vault, check, offline, debug, full_access) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("vellum-plugins: {e}");
@@ -61,13 +74,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn start(vault: &Path, check: bool, offline: bool, debug: bool) -> Result<(), String> {
+fn start(vault: &Path, check: bool, offline: bool, debug: bool, full_access: bool) -> Result<(), String> {
     let files = Files::new(vault).map_err(|e| format!("could not open {}: {e}", vault.display()))?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let token = random.iter().map(|b| format!("{b:02x}")).collect();
     let name = files.root().file_name().map_or("Vault".into(), |n| n.to_string_lossy().into_owned());
-    STATE.set(State { files, token, check, offline }).ok();
+    let everything = if full_access { Some(Files::new(Path::new("/")).map_err(|e| e.to_string())?) } else { None };
+    STATE.set(State { files, token, check, offline, everything }).ok();
     thread::spawn(read_commands);
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
     let dir = |var: &str, fallback: &str| {
@@ -138,7 +152,25 @@ fn handle(r: Request) -> Response {
     match call(state, operation, query, &r.body) {
         Ok(Reply::Json(v)) => ok("application/json", v.to_string().into_bytes()),
         Ok(Reply::Bytes(b)) => ok("application/octet-stream", b),
-        Err(e) => refuse(if e.kind() == io::ErrorKind::NotFound { 404 } else { 400 }, &e.to_string()),
+        Err(e) => Response { status: 400, content_type: "application/json".into(), body: json!({ "code": node_code(&e), "message": e.to_string() }).to_string().into() },
+    }
+}
+
+/// The name Node.js gives an error, which plugins compare with.
+fn node_code(e: &io::Error) -> &'static str {
+    use io::ErrorKind::*;
+    match e.kind() {
+        NotFound => "ENOENT",
+        PermissionDenied => "EACCES",
+        AlreadyExists => "EEXIST",
+        DirectoryNotEmpty => "ENOTEMPTY",
+        NotADirectory => "ENOTDIR",
+        IsADirectory => "EISDIR",
+        AddrInUse => "EADDRINUSE",
+        AddrNotAvailable => "EADDRNOTAVAIL",
+        BrokenPipe => "EPIPE",
+        InvalidInput => "EINVAL",
+        _ => "EIO",
     }
 }
 
@@ -148,14 +180,27 @@ enum Reply {
 }
 
 fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<Reply> {
-    let files = &state.files;
+    let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "plugins have not been given full access");
     let arg = |name: &str| {
         query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')).map(decode).unwrap_or_default()
     };
     let path = arg("path");
+    let files = if arg("outside") == "true" { state.everything.as_ref().ok_or_else(denied)? } else { &state.files };
+    let id = || arg("id").parse().map_err(|_| io::Error::from(io::ErrorKind::InvalidInput));
+    if operation.starts_with("program-") || operation.starts_with("server-") {
+        state.everything.as_ref().ok_or_else(denied)?;
+    }
     let done = |()| Reply::Json(Value::Null);
     match operation {
-        "info" => Ok(Reply::Json(json!({ "basePath": files.root(), "check": state.check }))),
+        "info" => {
+            let mut info = json!({ "basePath": state.files.root(), "check": state.check, "fullAccess": state.everything.is_some() });
+            if state.everything.is_some() {
+                let env: serde_json::Map<_, _> =
+                    env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?.into()))).collect();
+                info["env"] = env.into();
+            }
+            Ok(Reply::Json(info))
+        }
         "entries" => files.entries().map(Reply::Json),
         "plugins" => files.plugins().map(Reply::Json),
         "stat" => files.stat(&path).map(Reply::Json),
@@ -164,13 +209,29 @@ fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<
         "write" => files.write(&path, body).map(done),
         "mkdir" => files.mkdir(&path).map(done),
         "remove" => files.remove(&path, arg("recursive") == "true").map(done),
-        "rename" => files.rename(&path, &arg("to")).map(done),
+        "rename" => files.rename(&path, &arg("to"), arg("replace") == "true").map(done),
+        "chmod" => files.set_mode(&path, arg("mode").parse().map_err(|_| io::ErrorKind::InvalidInput)?).map(done),
         "trash" => {
             let full = files.for_trash(&path)?;
             Ok(Reply::Json(webkit::trash(&full.to_string_lossy()).is_ok().into()))
         }
         "request" if state.offline => Err(io::Error::other("web requests are turned off")),
         "request" => http(body),
+        "program-start" => programs::start(&serde_json::from_slice(body)?).map(Reply::Json),
+        "program-read" => programs::read(id()?).map(Reply::Bytes),
+        "program-write" => programs::write(id()?, body, arg("end") == "true").map(done),
+        "program-kill" => programs::kill(id()?, arg("signal").parse().unwrap_or(15)).map(done),
+        "program-run" => {
+            let (spec, input) = head_and_rest(body);
+            programs::run(&serde_json::from_slice(spec)?, input).map(Reply::Bytes)
+        }
+        "server-listen" => servers::listen(&serde_json::from_slice(body)?).map(Reply::Json),
+        "server-next" => servers::next(id()?).map(Reply::Bytes),
+        "server-reply" => servers::reply(id()?, body, arg("end") == "true").map(done),
+        "server-close" => {
+            servers::close(id()?);
+            Ok(done(()))
+        }
         "open" => open_external(&arg("url")).map(done),
         "report" => {
             println!("{}", String::from_utf8_lossy(body));
@@ -181,13 +242,18 @@ fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<
     }
 }
 
+/// Splits a message into its first line and the bytes after it.
+fn head_and_rest(body: &[u8]) -> (&[u8], &[u8]) {
+    let split = body.iter().position(|&b| b == b'\n').unwrap_or(body.len());
+    (&body[..split], body.get(split + 1..).unwrap_or_default())
+}
+
 /// Web requests without the browser's cross-origin limits, as the plugin API promises.
 /// The body is a JSON line describing the request, then its raw content. The answer has
 /// the same form.
 fn http(body: &[u8]) -> io::Result<Reply> {
-    let split = body.iter().position(|&b| b == b'\n').unwrap_or(body.len());
-    let head: Value = serde_json::from_slice(&body[..split])?;
-    let content = body.get(split + 1..).unwrap_or_default();
+    let (head, content) = head_and_rest(body);
+    let head: Value = serde_json::from_slice(head)?;
     let url = head["url"].as_str().unwrap_or_default();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "only http and https addresses can be requested"));

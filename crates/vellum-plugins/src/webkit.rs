@@ -234,11 +234,14 @@ unsafe extern "C" fn on_request(request: Ptr, handler: Ptr) {
         let handler = std::mem::transmute::<Ptr, Handler>(handler);
         let headers = (g.webkit_uri_scheme_request_get_http_headers)(request);
         let token = if headers.is_null() { null() } else { (g.soup_message_headers_get_one)(headers, c"X-Vellum-Token".as_ptr()) };
+        // WebKit crashes on reading some kinds of body. Our page never sends those, and
+        // anything else has no token.
+        let body = if token.is_null() { Vec::new() } else { read_all((g.webkit_uri_scheme_request_get_http_body)(request)) };
         let r = Request {
             method: owned((g.webkit_uri_scheme_request_get_http_method)(request)),
             uri: owned((g.webkit_uri_scheme_request_get_uri)(request)),
             token: owned(token),
-            body: read_all((g.webkit_uri_scheme_request_get_http_body)(request)),
+            body,
         };
         (r, handler, Pending((g.g_object_ref)(request)))
     };

@@ -9,7 +9,7 @@ import { tags as t } from "@lezer/highlight";
 import { Component, Events, Scope, debounce } from "./base.js";
 import { tokenClassNodeProp } from "./language.js";
 import { setIcon, setTooltip, Menu } from "./ui.js";
-import { MarkdownRenderer } from "./markdown.js";
+import { MarkdownRenderer, resolveSubpath } from "./markdown.js";
 import { TFile } from "./vault.js";
 
 // Editor --------------------------------------------------------------------------
@@ -352,7 +352,8 @@ export class MarkdownEmbed extends Component {
   get editor() { return this.editMode?.editor ?? null; }
   async loadFile() {
     if (!this.file) return;
-    this.text = await this.app.vault.cachedRead(this.file);
+    const text = await this.app.vault.cachedRead(this.file), part = this.subpath && resolveSubpath(this.app.metadataCache.getFileCache(this.file), this.subpath);
+    this.text = part ? text.slice(part.start.offset, part.end?.offset) : text;
     await MarkdownRenderer.render(this.app, this.text, this.containerEl, this.file.path, this);
   }
   showEditor() { if (this.editable && !this.editMode) { this.editMode = this.addChild(new EmbeddedEditMode(this.app, this.containerEl, this)); this.editMode.set(this.text, true); } }
@@ -411,17 +412,20 @@ class EmptyView extends ItemView { getViewType() { return "empty"; } getDisplayT
 
 // Layout ------------------------------------------------------------------------------
 export class WorkspaceItem extends Events {
-  constructor(app, parent) { super(); this.app = app; this.parent = parent; this.id = crypto.randomUUID().replaceAll("-", "").slice(0, 16); }
+  constructor(workspace) { super(); this.app = workspace.app ?? workspace; this.workspace = this.app.workspace ?? workspace; this.parent = null; this.id = crypto.randomUUID().replaceAll("-", "").slice(0, 16); }
   getRoot() { let i = this; while (i.parent) i = i.parent; return i; }
   getContainer() { return this.app.workspace.rootSplit; }
 }
 export class WorkspaceParent extends WorkspaceItem {
   children = [];
-  constructor(app, parent, cls) { super(app, parent); this.containerEl = createDiv(cls); parent?.containerEl.appendChild(this.containerEl); }
+  constructor(workspace, cls = "") { super(workspace); this.containerEl = createDiv(cls); }
   insertChild(i, c) { this.children.splice(i, 0, c); c.parent = this; this.containerEl.insertBefore(c.containerEl, this.containerEl.children[i] ?? null); }
   removeChild(c) { this.children.remove(c); c.containerEl.detach(); }
 }
-export class WorkspaceSplit extends WorkspaceParent { direction = "vertical"; }
+export class WorkspaceSplit extends WorkspaceParent {
+  constructor(workspace, direction = "vertical", cls = "") { super(workspace, `workspace-split mod-${direction} ${cls}`.trim()); this.direction = direction; }
+  setDirection(d) { this.containerEl.removeClass(`mod-${this.direction}`); this.containerEl.addClass(`mod-${d}`); this.direction = d; }
+}
 export class WorkspaceContainer extends WorkspaceSplit { win = window; doc = document; }
 export class WorkspaceRoot extends WorkspaceContainer {}
 export class WorkspaceFloating extends WorkspaceParent {}
@@ -436,7 +440,7 @@ export class WorkspaceSidedock extends WorkspaceSplit {
 export class WorkspaceTabs extends WorkspaceParent {
   currentTab = 0;
   tabHeaderContainerEl = createDiv("workspace-tab-header-container");
-  constructor(...args) { super(...args); this.containerEl.prepend(this.tabHeaderContainerEl); }
+  constructor(workspace) { super(workspace, "workspace-tabs"); this.containerEl.prepend(this.tabHeaderContainerEl); }
   insertChild(i, c) { this.children.splice(i, 0, c); c.parent = this; this.containerEl.appendChild(c.containerEl); this.tabHeaderContainerEl.insertBefore(c.tabHeaderEl, this.tabHeaderContainerEl.children[i] ?? null); }
   selectTab(leaf) {
     this.currentTab = Math.max(0, this.children.indexOf(leaf));
@@ -460,7 +464,8 @@ export class WorkspaceRibbon {
 export class WorkspaceLeaf extends WorkspaceItem {
   hoverPopover = null; pinned = false; group = null;
   constructor(app, parent) {
-    super(app, null);
+    super(app);
+    app = this.app;
     this.containerEl = createDiv("workspace-leaf");
     this.tabHeaderEl = createDiv("workspace-tab-header tappable");
     this.tabHeaderInnerIconEl = this.tabHeaderEl.createDiv("workspace-tab-header-inner-icon");
@@ -533,13 +538,12 @@ export class Workspace extends Events {
     this.app = app; this.scope = app.scope;
     this.containerEl = createDiv("workspace");
     this.leftRibbon = new WorkspaceRibbon(this, "left");
-    const holder = { containerEl: this.containerEl, parent: null };
-    const dock = (C, cls) => { const s = new C(app, holder, cls); s.parent = null; s.tabs = new WorkspaceTabs(app, s, "workspace-tabs"); s.children.push(s.tabs); return s; };
-    this.leftSplit = dock(WorkspaceSidedock, "workspace-split mod-horizontal mod-left-split");
-    this.rootSplit = dock(WorkspaceRoot, "workspace-split mod-vertical mod-root");
-    this.rightSplit = dock(WorkspaceSidedock, "workspace-split mod-horizontal mod-right-split");
+    const dock = (C, direction, cls) => { const s = new C(this, direction, cls); this.containerEl.appendChild(s.containerEl); s.tabs = new WorkspaceTabs(this); s.insertChild(0, s.tabs); return s; };
+    this.leftSplit = dock(WorkspaceSidedock, "horizontal", "mod-left-split");
+    this.rootSplit = dock(WorkspaceRoot, "vertical", "mod-root");
+    this.rightSplit = dock(WorkspaceSidedock, "horizontal", "mod-right-split");
     this.rightRibbon = new WorkspaceRibbon(this, "right");
-    this.floatingSplit = new WorkspaceFloating(app, null, "workspace-floating");
+    this.floatingSplit = new WorkspaceFloating(this, "workspace-floating");
     const suggests = [];
     this.editorSuggest = {
       suggests,
@@ -560,7 +564,7 @@ export class Workspace extends Events {
   createLeafInParent(parent, index) { const l = new WorkspaceLeaf(this.app); (parent.tabs ?? parent).insertChild(index, l); return l; }
   createLeafInTabGroup(group) { return new WorkspaceLeaf(this.app, group ?? this.rootSplit.tabs); }
   createLeafBySplit(leaf, direction, before) {
-    const tabs = new WorkspaceTabs(this.app, null, "workspace-tabs"), split = leaf.parent?.parent ?? this.rootSplit;
+    const tabs = new WorkspaceTabs(this), split = leaf.parent?.parent ?? this.rootSplit;
     split.insertChild(split.children.indexOf(leaf.parent) + (before ? 0 : 1), tabs);
     return new WorkspaceLeaf(this.app, tabs);
   }

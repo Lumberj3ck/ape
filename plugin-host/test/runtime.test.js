@@ -120,3 +120,43 @@ test("fs reaches the vault and nothing else", async () => {
     return [await fs.readFile("/vault/a/A.md", "utf8"), await fs.readdir("/vault/a"), await code(fs.readFile("/etc/passwd")), await code(fs.readFile("/vault/../etc/passwd")), await code(fs.writeFile("/tmp/x", "")), await code(fs.access("/vault/none"))];`);
   assert.deepEqual(r, ["hi", ["A.md"], "EACCES", "EACCES", "EACCES", "ENOENT"]);
 });
+
+test("fs works in every style", async () => {
+  const r = await inApp({ "a/A.md": "hello" }, `
+    const fs = require("fs"), zlib = require("zlib"), text = (s) => new Promise((yes, no) => { let t = ""; s.on("data", (d) => (t += d)); s.on("end", () => yes(t)); s.on("error", no); });
+    const out = [fs.readFileSync("/vault/a/A.md", "utf8"), fs.existsSync("/vault/x"), fs.statSync("/vault/a").isDirectory()];
+    fs.writeFileSync("/vault/b.txt", "one\\n"); fs.appendFileSync("/vault/b.txt", "two");
+    fs.renameSync("/vault/b.txt", "/vault/a/A.md");
+    out.push(await text(fs.createReadStream("/vault/a/A.md", { encoding: "utf8" })));
+    await new Promise((yes, no) => { const w = fs.createWriteStream("/vault/c.txt"); w.on("error", no); w.write("x"); w.end("y", yes); });
+    out.push(await new Promise((yes) => fs.readFile("/vault/c.txt", "utf8", (e, t) => yes(t))));
+    const fd = fs.openSync("/vault/c.txt", "r+"), b = Buffer.alloc(1);
+    fs.readSync(fd, b, 0, 1, 1); fs.writeSync(fd, "Z", 0); fs.closeSync(fd);
+    out.push(b.toString(), fs.readFileSync("/vault/c.txt", "utf8"), fs.readdirSync("/vault", { recursive: true }));
+    for (const f of [() => fs.readFileSync("/etc/passwd"), () => fs.mkdirSync("/vault/a"), () => fs.unlinkSync("/vault/none")]) try { f(); } catch (e) { out.push(e.code); }
+    out.push(zlib.gunzipSync(zlib.gzipSync("packed")).toString(), zlib.brotliDecompressSync(Buffer.from("CwKAaGVsbG8D", "base64")).toString());
+    return out;`);
+  assert.deepEqual(r, ["hello", false, true, "one\ntwo", "xy", "y", "Zy", ["a", "a/A.md", "c.txt"], "EACCES", "EEXIST", "ENOENT", "packed", "hello"]);
+});
+
+test("without full access, programs and servers fail as Node reports it", async () => {
+  const r = await inApp({ "A.md": "" }, `
+    const cp = require("child_process"), code = (f) => new Promise(f).then((e) => e?.code);
+    return [await code((yes) => cp.exec("ls", yes)), await code((yes) => cp.spawn("ls").on("error", yes)), cp.spawnSync("ls").error.code, await code((yes) => require("http").createServer().on("error", yes).listen(0))];`);
+  assert.deepEqual(r, ["EACCES", "EACCES", "EACCES", "EACCES"]);
+});
+
+test("notes can be embedded, whole or in part", async () => {
+  const r = await inApp({ "A.md": "", "B.md": "# One\nfirst\n# Two\nsecond [[A]]\n", "Loop.md": "x ![[Loop]]" }, `
+    const show = async (md) => { const el = createDiv(); await o.MarkdownRenderer.render(app, md, el, "A.md", new o.Component()); return el.textContent.replace(/\\s+/g, " ").trim(); };
+    return [await show("![[B]]"), await show("![[B#One]]"), (await show("![[Loop]]")).match(/x/g).length];`);
+  assert.deepEqual(r, ["One first Two second A", "One first", 4]);
+});
+
+test("a plugin can be turned off and on again", async () => {
+  const r = await inApp({ "A.md": "", ".obsidian/plugins/p/manifest.json": '{"id":"p","name":"P"}', ".obsidian/plugins/p/main.js": 'const o = require("obsidian"); module.exports = class extends o.Plugin { onload() { window.count = (window.count ?? 0) + 1; } }' }, `
+    await app.plugins.enablePluginAndSave("p"); await app.plugins.disablePlugin("p");
+    const off = app.plugins.getPlugin("p"); await app.plugins.enablePlugin("p");
+    return [off, window.count, app.plugins.getPlugin("p").manifest.name, await app.vault.adapter.read(".obsidian/community-plugins.json")];`);
+  assert.deepEqual(r, [null, 2, "P", '[\n  "p"\n]']);
+});
