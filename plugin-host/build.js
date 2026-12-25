@@ -1,8 +1,9 @@
 // Builds the runtime and the larger libraries it loads on request into dist/.
 import { build } from "esbuild";
 import { copyFile, mkdir } from "node:fs/promises";
+import { common as shared } from "./bundle.js";
 
-const common = { bundle: true, format: "iife", target: "es2022", minify: true, legalComments: "linked", logLevel: "warning" };
+const common = { ...shared, minify: true, legalComments: "linked", logLevel: "warning" };
 await mkdir("dist", { recursive: true });
 await Promise.all([
   build({ ...common, entryPoints: ["src/main.js"], outfile: "dist/host.js" }),

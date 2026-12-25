@@ -8,7 +8,7 @@ import "codemirror5/mode/javascript/javascript.js";
 import "codemirror5/mode/css/css.js";
 import "codemirror5/mode/xml/xml.js";
 import "codemirror5/mode/htmlmixed/htmlmixed.js";
-import "codemirror5/mode/markdown/markdown.js";
+import "./hypermd.js";
 import "codemirror5/mode/python/python.js";
 import "codemirror5/mode/shell/shell.js";
 import "codemirror5/mode/clike/clike.js";

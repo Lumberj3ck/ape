@@ -16,7 +16,7 @@ import * as workspace from "./workspace.js";
 import { CanvasView } from "./canvas.js";
 import { FileExplorerView } from "./explorer.js";
 import * as values from "./values.js";
-import { tokenClassNodeProp } from "./language.js";
+import { lineClassNodeProp, tokenClassNodeProp } from "./language.js";
 import { nodeModule } from "./node.js";
 
 const { Component, Events, Keymap, Scope } = base;
@@ -113,8 +113,15 @@ export class Plugin extends Component {
   registerPropertyType() {}
   registerCliHandler() {}
   registerBasesView() { return false; }
-  registerMarkdownPostProcessor(fn, order) { markdown.MarkdownPreviewRenderer.registerPostProcessor(fn, order); this.register(() => markdown.MarkdownPreviewRenderer.unregisterPostProcessor(fn)); return fn; }
-  registerMarkdownCodeBlockProcessor(lang, fn, order) { return this.registerMarkdownPostProcessor(markdown.MarkdownPreviewRenderer.createCodeBlockPostProcessor(lang, fn), order ?? -100); }
+  registerMarkdownPostProcessor(fn, order, language) {
+    const { MarkdownPreviewRenderer: renderer } = markdown, { workspace: ws } = this.app;
+    renderer.registerPostProcessor(fn, order);
+    this.register(() => { renderer.unregisterPostProcessor(fn); if (language) { delete renderer.codeBlockPostProcessors[language]; ws.updateOptions(); } });
+    // Open notes may already have blocks in this language.
+    if (language) ws.updateOptions();
+    return fn;
+  }
+  registerMarkdownCodeBlockProcessor(lang, fn, order) { return this.registerMarkdownPostProcessor(markdown.MarkdownPreviewRenderer.createCodeBlockPostProcessor(lang, fn), order ?? -100, lang); }
   registerEditorExtension(ext) {
     const ws = this.app.workspace;
     ws.editorExtensions.push(ext);
@@ -132,7 +139,7 @@ export class Plugin extends Component {
 }
 obsidianModule.Plugin = callable(Plugin);
 
-const language = { ...cmLanguage, tokenClassNodeProp };
+const language = { ...cmLanguage, tokenClassNodeProp, lineClassNodeProp };
 
 class Plugins {
   plugins = {}; manifests = {}; enabledPlugins = new Set();

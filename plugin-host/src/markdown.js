@@ -209,7 +209,9 @@ async function renderEmbeds(app, root, sourcePath, component) {
 }
 /** Colours code once Prism is there. `is-loaded` tells plugins that a block is done. */
 function highlightCode(root) {
-  const blocks = root.findAll?.("pre > code[class*=language-]:not(.is-loaded)") ?? [];
+  // Blocks that a plugin draws are not code to colour.
+  const drawn = (c) => [...c.classList].some((x) => x.startsWith("language-") && x.slice(9) in MarkdownPreviewRenderer.codeBlockPostProcessors);
+  const blocks = (root.findAll?.("pre > code[class*=language-]:not(.is-loaded)") ?? []).filter((c) => !drawn(c));
   if (blocks.length) loadPrism().then((prism) => { for (const code of blocks) { prism.highlightElement(code); code.addClass("is-loaded"); } }, reportError);
 }
 function decorate(app, root, sourcePath) {

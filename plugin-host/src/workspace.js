@@ -2,12 +2,11 @@ import { EditorState, StateField, StateEffect, Compartment, EditorSelection } fr
 import { EditorView, keymap, drawSelection } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, undo, redo, indentMore, indentLess } from "@codemirror/commands";
 import * as commands from "@codemirror/commands";
-import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { syntaxHighlighting, HighlightStyle } from "@codemirror/language";
+import { StreamLanguage } from "@codemirror/language";
 import { openSearchPanel, search } from "@codemirror/search";
-import { tags as t } from "@lezer/highlight";
 import { Component, Events, Scope, debounce } from "./base.js";
-import { tokenClassNodeProp } from "./language.js";
+import { hypermd } from "./hypermd.js";
+import { continueList, highlighting, livePreview, refreshBlocks } from "./live.js";
 import { setIcon, setTooltip, Menu } from "./ui.js";
 import { MarkdownRenderer, resolveSubpath } from "./markdown.js";
 import { TFile } from "./vault.js";
@@ -20,21 +19,7 @@ export const editorViewField = editorInfoField;
 export const editorLivePreviewField = field(true);
 export const livePreviewState = field({ mousedown: false });
 
-const highlight = HighlightStyle.define([
-  ...[1, 2, 3, 4, 5, 6].map((n) => ({ tag: t["heading" + n], class: `cm-header cm-header-${n}` })),
-  { tag: t.strong, class: "cm-strong" }, { tag: t.emphasis, class: "cm-em" }, { tag: t.strikethrough, class: "cm-strikethrough" },
-  { tag: t.link, class: "cm-link" }, { tag: t.url, class: "cm-url" }, { tag: t.monospace, class: "cm-inline-code" },
-  { tag: t.quote, class: "cm-quote" }, { tag: t.processingInstruction, class: "cm-formatting" },
-]);
-
-/** Space-separated class names for syntax nodes, which plugins read to tell what is under the cursor. */
-const tokenClasses = tokenClassNodeProp.add({
-  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((n) => [`ATXHeading${n}`, `header header-${n}`])),
-  HeaderMark: "formatting formatting-header header", StrongEmphasis: "strong", Emphasis: "em", EmphasisMark: "formatting", Strikethrough: "strikethrough",
-  InlineCode: "inline-code", CodeMark: "formatting formatting-code", FencedCode: "hmd-codeblock", Blockquote: "quote", QuoteMark: "formatting formatting-quote quote",
-  ListMark: "formatting formatting-list", TaskMarker: "formatting formatting-task meta", Link: "link", LinkMark: "formatting formatting-link link", URL: "string url", Table: "hmd-table", HTMLTag: "tag",
-});
-
+const language = StreamLanguage.define(hypermd());
 const MARKS = { bold: "**", italic: "*", strikethrough: "~~", highlight: "==", code: "`", comment: "%%", math: "$" };
 
 export class Editor {
@@ -295,9 +280,10 @@ class EmbeddableMarkdownEditor extends Component {
   buildLocalExtensions() {
     const { workspace } = this.app;
     return [
-      editorInfoField.init(() => this.owner), editorEditorField.init(() => this.cm), editorLivePreviewField, livePreviewState,
+      editorInfoField.init(() => this.owner), editorEditorField.init(() => this.cm), editorLivePreviewField.init(() => !this.sourceMode), livePreviewState,
       history(), drawSelection(), EditorState.allowMultipleSelections.of(true), EditorView.lineWrapping, search(),
-      markdown({ base: markdownLanguage, extensions: [{ props: [tokenClasses] }] }), syntaxHighlighting(highlight), keymap.of([...defaultKeymap, ...historyKeymap]),
+      language, highlighting, this.sourceMode ? [] : livePreview(() => ({ app: this.app, file: this.file })),
+      keymap.of([{ key: "Enter", run: continueList }, ...defaultKeymap, ...historyKeymap]),
       EditorView.contentAttributes.of({ spellcheck: "true" }),
       EditorView.domEventHandlers({
         contextmenu: (e) => { const m = new Menu(); workspace.trigger("editor-menu", m, this.editor, this.owner); if (m.items.length) { e.preventDefault(); m.showAtMouseEvent(e); } },
@@ -312,7 +298,7 @@ class EmbeddableMarkdownEditor extends Component {
     if (changed) { this.owner?.requestSave?.(); this.app.workspace.trigger("editor-change", this.editor, this.owner); }
     if (!this.loading && (update.docChanged || update.selectionSet)) this.app.workspace.editorSuggest.trigger(this.editor, this.file);
   }
-  updateOptions() { if (this.#built) this.cm.dispatch({ effects: this.dynamic.reconfigure(this.getDynamicExtensions()) }); }
+  updateOptions() { if (this.#built) this.cm.dispatch({ effects: [this.dynamic.reconfigure(this.getDynamicExtensions()), refreshBlocks.of(null)] }); }
   get() { return this.editor.getValue(); }
   set(text, clear) {
     this.loading = true;
@@ -334,7 +320,8 @@ class EmbeddableMarkdownEditor extends Component {
   resetSyntaxHighlighting() { this.updateOptions(); }
   updateBottomPadding() {}
   onMenu() {}
-  toggleSource() { this.sourceMode = !this.sourceMode; }
+  toggleSource() { this.setSource(!this.sourceMode); }
+  setSource(v) { if (v === this.sourceMode) return; this.sourceMode = v; this.editorEl.toggleClass("is-live-preview", !v); if (this.#built) this.set(this.get(), true); }
   triggerClickableToken(token, newLeaf) { return this.app.workspace.openLinkText(token.text, this.file?.path ?? "", newLeaf); }
   editTableCell() { return null; }
   destroyTableCell() {}
@@ -389,6 +376,7 @@ export class MarkdownView extends TextFileView {
   getState() { return { ...super.getState(), mode: this.getMode(), source: this.editMode.sourceMode }; }
   async setState(state, result) {
     await super.setState(state, result);
+    if (typeof state?.source === "boolean") this.editMode.setSource(state.source);
     if (state?.mode && state.mode !== this.getMode()) await this.setMode(this.modes[state.mode]);
   }
   async setMode(mode) {

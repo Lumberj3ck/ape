@@ -39,7 +39,7 @@ test("editor styles Markdown and fits the window", async () => {
     const all = (s) => [...document.querySelectorAll(".cm-content " + s)].map((e) => e.textContent).join(""), size = (s) => parseFloat(getComputedStyle(document.querySelector(s)).fontSize);
     return { header: all(".cm-header-1"), bigger: size(".cm-header-1") > size(".cm-content"), strong: all(".cm-strong"), weight: getComputedStyle(document.querySelector(".cm-strong")).fontWeight >= 600, code: all(".cm-inline-code"),
       overflow: document.documentElement.scrollWidth - innerWidth, right: root.right - innerWidth, centred: Math.abs((content.left + content.right) - (root.left + root.right)) < 24, status: box(".status-bar").bottom <= innerHeight };`);
-  assert.deepEqual(r, { header: "# Title", bigger: true, strong: "**bold**", weight: true, code: "code", overflow: 0, right: 0, centred: true, status: true });
+  assert.deepEqual(r, { header: "Title", bigger: true, strong: "bold", weight: true, code: "code", overflow: 0, right: 0, centred: true, status: true });
 });
 
 test("metadata has the documented shape", async () => {
@@ -206,4 +206,59 @@ test("gaps between WebKit and Chrome are filled the same way in both", async () 
       return [order, typeof o.stack[0].getFileName(), new Int32Array(new SharedArrayBuffer(8)).length, refused];
     })()`), [[2, 1], "string", 2, true]);
   } finally { page.close(); }
+});
+
+/** The editor's tokens as "text: class names" and its line classes. */
+const TOKENS = `(() => {
+  const { syntaxTree, tokenClassNodeProp, lineClassNodeProp } = require("@codemirror/language"), { cm } = app.workspace.activeEditor.editor, tokens = [], lines = [];
+  syntaxTree(cm.state).iterate({ enter: (n) => {
+    const t = n.type.prop(tokenClassNodeProp), l = n.type.prop(lineClassNodeProp);
+    if (t) tokens.push(cm.state.sliceDoc(n.from, n.to) + ": " + n.type.name); if (l) lines.push(cm.state.sliceDoc(n.from, n.to) + ": " + n.type.name);
+  } });
+  return { tokens, lines };
+})()`;
+test("tokens have the names plugins look for", async () => {
+  const r = await inApp({ "A.md": "---\nk: 1\n---\n# T\n**a [[N|s]]** #x/y $a_b$ ==h== `[[c]]`\n%%no [[x]]\n#z%% **b**\n```js\n[[q]] #t\n```\n- [ ] one\n" }, `await app.workspace.getLeaf().openFile(file("A.md")); return ${TOKENS};`);
+  assert.deepEqual(r.tokens, [
+    "---: def_hmd-frontmatter", "k: atom_hmd-frontmatter", ":: hmd-frontmatter_meta", " 1: hmd-frontmatter_number", "---: def_hmd-frontmatter",
+    "# : formatting_formatting-header_formatting-header-1_header_header-1", "T: header_header-1",
+    "**: formatting_formatting-strong_strong", "a : strong", "[[: formatting-link_formatting-link-start_strong", "N: hmd-internal-link_link-has-alias_strong", "|: hmd-internal-link_link-alias-pipe_strong", "s: hmd-internal-link_link-alias_strong", "]]: formatting-link_formatting-link-end_strong", "**: formatting_formatting-strong_strong",
+    "#: formatting_formatting-hashtag_hashtag-begin_hashtag_meta_tag-xy", "x/y: hashtag-end_hashtag_meta_tag-xy",
+    "$: formatting_formatting-math_formatting-math-begin_keyword_math", "a_b: math", "$: formatting_formatting-math_formatting-math-end_keyword_math_math-",
+    "==: formatting_formatting-highlight_highlight", "h: highlight", "==: formatting_formatting-highlight_highlight",
+    "`: formatting_formatting-code_inline-code", "[[c]]: inline-code", "`: formatting_formatting-code_inline-code",
+    "%%: comment_formatting", "no [[x]]: comment", "#z: comment", "%%: comment_formatting", "**: formatting_formatting-strong_strong", "b: strong", "**: formatting_formatting-strong_strong",
+    "```js: formatting_formatting-code-block_hmd-codeblock", "[[q]] #t: hmd-codeblock", "```: formatting_formatting-code-block_hmd-codeblock",
+    "- : formatting_formatting-list_formatting-list-ul_list-1", "[ ]: formatting_formatting-task_meta", " one: list-1",
+  ]);
+  assert.deepEqual(r.lines, [
+    "# T: HyperMD-header_HyperMD-header-1", "```js: HyperMD-codeblock_HyperMD-codeblock-begin_HyperMD-codeblock-begin-bg_HyperMD-codeblock-bg", "[[q]] #t: HyperMD-codeblock_HyperMD-codeblock-bg",
+    "```: HyperMD-codeblock_HyperMD-codeblock-bg_HyperMD-codeblock-end_HyperMD-codeblock-end-bg", "- [ ] one: HyperMD-list-line_HyperMD-list-line-1",
+  ]);
+});
+
+test("live preview hides markup, draws blocks, and shows the source at the cursor", async () => {
+  const r = await inApp({ "A.md": "first\n**b** [[N|alias]] [web](https://x.y)\n- [ ] task\n- item\n\n| a |\n| - |\n| 1 |\n\n```box\nhello\n```\nend" }, `
+    class P extends o.Plugin { onload() { this.registerMarkdownCodeBlockProcessor("box", (t, el) => { el.createDiv({ cls: "box", text: t.trim().toUpperCase() }); }); } }
+    await app.workspace.getLeaf().openFile(file("A.md"));
+    const view = app.workspace.activeLeaf.view, { cm } = view.editor, look = () => [...cm.contentDOM.children].map((e) => e.innerText.replace(/\\s+/g, " ").trim());
+    const p = new P(app, { id: "p", name: "p" }), out = [look()];
+    p.load(); await sleep(50); out.push(look()[7] ?? look().at(-2));
+    cm.contentDOM.querySelector(".task-list-item-checkbox").click();
+    out.push(cm.state.doc.line(3).text);
+    cm.focus(); view.editor.setCursor(1, 0); await sleep(30); out.push(look()[1]);
+    view.editor.setCursor(10, 0); await sleep(30); out.push(look().includes("hello"));
+    await view.setState({ ...view.getState(), source: true }); out.push(look()[1]);
+    p.unload();
+    return out;`);
+  assert.deepEqual(r, [["first", "b alias web", "task", "• item", "", "a 1", "", "```box", "hello", "```", "end"], "HELLO </>", "- [x] task", "**b** [[N|alias]] [web](https://x.y)", true, "**b** [[N|alias]] [web](https://x.y)"]);
+});
+
+test("Enter continues lists and ends empty ones", async () => {
+  const r = await inApp({ "A.md": "- [x] a\n9. b" }, `
+    await app.workspace.getLeaf().openFile(file("A.md"));
+    const { editor } = app.workspace.activeEditor, enter = () => editor.cm.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", keyCode: 13, bubbles: true, cancelable: true }));
+    editor.setCursor(1, 4); enter(); editor.setCursor(0, 7); enter(); const one = editor.getValue(); enter();
+    return [one, editor.getValue()];`);
+  assert.deepEqual(r, ["- [x] a\n- [ ] \n9. b\n10. ", "- [x] a\n\n9. b\n10. "]);
 });

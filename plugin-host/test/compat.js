@@ -3,10 +3,11 @@
 import { readFile, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { build } from "esbuild";
+import { common } from "../bundle.js";
 import { closeBrowser, openPage } from "./browser.js";
 
 const [dir, out, ...only] = process.argv.slice(2);
-const bundle = async (entry) => (await build({ entryPoints: [new URL(entry, import.meta.url).pathname], bundle: true, write: false, format: "iife", target: "es2022" })).outputFiles[0].text;
+const bundle = async (entry) => (await build({ entryPoints: [new URL(entry, import.meta.url).pathname], ...common, write: false })).outputFiles[0].text;
 const libraries = Object.fromEntries(await Promise.all(["mermaid.js", "prism.js", "pdf.js", "mathjax.js"].map(async (f) => [f, await readFile(new URL(`../dist/${f}`, import.meta.url), "utf8")])));
 const [host, exercise] = await Promise.all([bundle("../src/main.js"), bundle("exercise.js")]);
 const ids = (await readdir(dir)).filter((f) => f.endsWith(".js.txt")).map((f) => f.slice(0, -7)).filter((id) => !only.length || only.includes(id));

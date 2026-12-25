@@ -82,6 +82,12 @@ input[type=text], input[type=search], input[type=password], input[type=number], 
 .cm-header { font-weight: var(--font-semibold); } .cm-header-1 { font-size: 1.7em; } .cm-header-2 { font-size: 1.45em; } .cm-header-3 { font-size: 1.25em; } .cm-header-4 { font-size: 1.1em; }
 .cm-strong { font-weight: var(--font-bold); } .cm-em { font-style: italic; } .cm-strikethrough { text-decoration: line-through; } .cm-link, .cm-url { color: var(--link-color); }
 .cm-inline-code { font-family: var(--font-monospace); font-size: .9em; background: var(--code-background); } .cm-formatting { color: var(--text-faint); } .cm-quote { color: var(--text-muted); }
+.cm-hmd-internal-link { color: var(--link-color); cursor: pointer; } .cm-hashtag { color: var(--tag-color); } .cm-highlight { background: var(--text-highlight-bg); } .cm-comment, .cm-hmd-frontmatter, .cm-blockid { color: var(--text-faint); } .cm-math, .cm-hmd-codeblock { font-family: var(--font-monospace); font-size: .9em; }
+.is-live-preview .cm-line.HyperMD-quote { border-left: 3px solid var(--background-modifier-border-hover); padding-left: 14px; }
+.cm-line.HyperMD-codeblock { background: var(--code-background); padding: 0 12px; } .cm-line.HyperMD-codeblock-begin { border-radius: var(--radius-m) var(--radius-m) 0 0; } .cm-line.HyperMD-codeblock-end { border-radius: 0 0 var(--radius-m) var(--radius-m); }
+.cm-editor hr { display: inline-block; width: 100%; vertical-align: middle; border: 0; border-top: 1px solid var(--background-modifier-border-hover); }
+.cm-embed-block { position: relative; } .cm-embed-block.cm-embed { display: inline-block; max-width: 100%; vertical-align: top; } .cm-preview-code-block > :first-child { margin-top: 0; } .cm-preview-code-block > :last-child { margin-bottom: 0; }
+.edit-block-button { position: absolute; top: 4px; right: 4px; padding: 2px 6px; border-radius: var(--radius-s); color: var(--text-muted); background: var(--background-secondary); font: var(--font-ui-smaller) var(--font-monospace); cursor: pointer; opacity: 0; } .cm-embed-block:hover .edit-block-button { opacity: 1; }
 .cm-tooltip, .cm-panels { background: var(--background-secondary); border: 1px solid var(--background-modifier-border); color: var(--text-normal); }
 .markdown-reading-view { height: 100%; overflow: auto; }
 .markdown-preview-view { max-width: calc(var(--file-line-width) + 48px); margin: 0 auto; padding: 16px 24px 64px; }
@@ -166,3 +172,7 @@ input[type=text], input[type=search], input[type=password], input[type=number], 
 .is-collapsed > .tree-item-self > .collapse-icon { transform: none; }
 .nav-file-tag { font-size: 10px; text-transform: uppercase; color: var(--text-faint); }
 .nav-folder-children.mod-root { margin-left: 0; }
+
+input[type=checkbox], input[type=radio], input[type=range], progress { accent-color: var(--interactive-accent); }
+.task-list-item-checkbox { margin: 0 6px 0 0; vertical-align: middle; }
+.cm-embed-block { margin: 4px 0; }
