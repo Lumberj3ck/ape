@@ -22,6 +22,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Changes when the file does.
+    pub fn version(&self) -> u64 {
+        self.mtime_ns
+    }
+
     /// File name, without `.md` for notes.
     pub fn name(&self) -> &str {
         let file = self.path.rsplit('/').next().unwrap_or(&self.path);

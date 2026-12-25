@@ -1,21 +1,57 @@
-use crate::editor::{self, ACCENT};
+use crate::commands::{self, COMMANDS, Command};
+use crate::editor::{self, Editor};
+use crate::graph::Graph;
+use crate::images::is_picture;
+use crate::plugins::Host;
+use crate::reader::{self, Click, Reader};
+use crate::settings::{Settings, Theme, write};
+use crate::theme::{self, Look};
 use crate::workspace::{RowKind, Workspace};
-use eframe::egui::{self, Align, Color32, Key, Modifiers, RichText, Ui};
+use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
+use jiff::ZonedDateTime;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
-use vellum_core::fuzzy;
+use vellum_core::{Index, fuzzy};
 
 pub struct App {
     pub workspace: Option<Workspace>,
     /// Set to print the time to the first frame and exit.
     pub measure_from: Option<Instant>,
+    pub settings: Settings,
+    settings_file: Option<PathBuf>,
+    bindings: Vec<(Modifiers, Key, Command)>,
     overlay: Option<Overlay>,
-    cache: editor::Cache,
+    dialog: Option<Dialog>,
+    editor: Editor,
+    reader: Reader,
+    graph: Option<Graph>,
+    side: Side,
+    left: bool,
+    right: bool,
+    lists: Lists,
+    host: Option<Host>,
     focus_editor: bool,
     was_focused: bool,
     vault_input: String,
     vault_error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Side {
+    Files,
+    Tags,
+    Bookmarks,
+}
+
+/// Contents of the side panel, gathered again only after a change.
+#[derive(Default)]
+struct Lists {
+    index: Option<Arc<Index>>,
+    tags: Vec<(String, usize)>,
+    bookmarks: Vec<(String, String)>,
+    /// The note and version counted, with its words and characters.
+    count: (String, u64, usize, usize),
 }
 
 struct Overlay {
@@ -24,45 +60,75 @@ struct Overlay {
     selected: usize,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 enum OverlayKind {
+    Palette,
     Switcher,
     Search,
+    Template,
+    Tag(String),
+}
+
+enum Dialog {
+    Rename { from: String, to: String, started: bool },
+    Folder { name: String, started: bool },
+    Trash(String),
+    Settings { filter: String, capture: Option<&'static str> },
+    Vault,
 }
 
 /// What the user did, applied once drawing is finished.
 enum Action {
+    Run(Command),
     Open(String, Option<usize>),
     Create(String),
-    Untitled,
-    Follow,
+    NewIn(String),
     Toggle(String),
     Activate(usize),
     Close(usize),
-    Save(usize),
     Reload(usize),
     Overwrite(usize),
     Discard(usize),
+    Click(Click),
+    Outside(String),
     Overlay(OverlayKind),
-    CloseOverlay,
+    Dialog(Dialog),
+    Rename(String, String),
+    Trash(String),
+    Folder(String),
+    Template(String),
+    PluginCommand(String),
+    Vault(PathBuf),
+    Settings(Settings),
+    Dismiss,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, vault: Option<PathBuf>) -> App {
-        ctx.set_theme(egui::Theme::Dark);
-        ctx.style_mut_of(egui::Theme::Dark, |s| {
-            s.visuals.panel_fill = Color32::from_rgb(30, 32, 34);
-            s.visuals.window_fill = Color32::from_rgb(38, 41, 43);
-            s.visuals.selection.bg_fill = Color32::from_rgb(48, 84, 76);
-            s.visuals.hyperlink_color = ACCENT;
-            s.spacing.item_spacing.y = 4.0;
-            s.interaction.selectable_labels = false;
-        });
+    pub fn new(ctx: &egui::Context, vault: Option<PathBuf>, settings_file: Option<PathBuf>) -> App {
+        theme::install(ctx);
+        let (settings, settings_file, problem) = match settings_file.as_deref().map(Settings::load) {
+            Some(Ok(s)) => (s, settings_file, None),
+            // Without a file to write to, a damaged one is kept for the user to repair.
+            Some(Err(e)) => (Settings::default(), None, Some(format!("Could not read the settings, so changes to them will not be kept: {e}"))),
+            None => (Settings::default(), None, None),
+        };
+        theme::apply(ctx, settings.theme);
         let mut app = App {
             workspace: None,
             measure_from: None,
+            bindings: commands::bindings(&settings),
+            settings,
+            settings_file,
             overlay: None,
-            cache: Default::default(),
+            dialog: None,
+            editor: Editor::default(),
+            reader: Reader::default(),
+            graph: None,
+            side: Side::Files,
+            left: true,
+            right: true,
+            lists: Lists::default(),
+            host: None,
             focus_editor: false,
             was_focused: true,
             vault_input: String::new(),
@@ -72,25 +138,60 @@ impl App {
             app.vault_input = vault.to_string_lossy().into_owned();
             app.open_vault(ctx, &vault);
         }
+        if let (Some(w), Some(problem)) = (&mut app.workspace, problem) {
+            w.error = Some(problem);
+        }
         app
     }
 
     fn open_vault(&mut self, ctx: &egui::Context, path: &Path) {
         let ctx = ctx.clone();
         match Workspace::open_vault(path, Arc::new(move || ctx.request_repaint())) {
-            Ok(w) => {
+            Ok(mut w) => {
                 if !cfg!(test) && let Err(e) = remember(&w.root) {
                     eprintln!("vellum: could not remember this vault: {e}");
                 }
+                w.open_reading = self.settings.open_in_reading_view;
+                let start = self.settings.plugins.get(&w.root).is_some_and(|p| p.start_with_vault);
                 self.workspace = Some(w);
                 self.vault_error = None;
+                (self.graph, self.host, self.lists) = (None, None, Lists::default());
+                (self.reader, self.editor) = Default::default();
+                if start && self.measure_from.is_none() {
+                    self.plugins(|_| Ok(()));
+                }
             }
-            Err(e) => self.vault_error = Some(format!("Could not open {}: {e}", path.display())),
+            Err(e) => {
+                self.vault_error = Some(format!("Could not open {}: {e}", path.display()));
+                if let Some(w) = &mut self.workspace {
+                    w.error = self.vault_error.clone();
+                }
+            }
+        }
+    }
+
+    /// Starts the plugin window if needed, then uses it.
+    fn plugins(&mut self, then: impl FnOnce(&mut Host) -> std::io::Result<()>) {
+        let Some(w) = &mut self.workspace else { return };
+        // The plugin window reads notes from disk.
+        if !w.save_all() {
+            return;
+        }
+        if self.host.as_ref().is_none_or(Host::ended) {
+            let full = self.settings.plugins.get(&w.root).is_some_and(|p| p.full_access);
+            match Host::start(&w.root, full, w.waker()) {
+                Ok(host) => self.host = Some(host),
+                Err(e) => return w.error = Some(format!("Could not start the plugin window (vellum-plugins): {e}")),
+            }
+        }
+        if let Err(e) = then(self.host.as_mut().unwrap()) {
+            w.error = Some(format!("The plugin window does not answer: {e}"));
         }
     }
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
+        let look = Look::new(&ctx, &self.settings);
         let Some(w) = &mut self.workspace else {
             self.welcome(ui);
             return;
@@ -99,32 +200,77 @@ impl App {
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
             w.scan();
+            self.lists.index = None;
         }
         self.was_focused = focused;
+        self.lists.update(w);
 
-        let mut actions = shortcuts(&ctx, w, self.overlay.is_some());
-        egui::Panel::left("files").default_size(250.0).size_range(160.0..=480.0).show(ui, |ui| files(ui, w, &mut actions));
-        egui::Panel::right("context").default_size(240.0).size_range(160.0..=480.0).show(ui, |ui| context(ui, w, &mut actions));
+        let mut actions = Vec::new();
+        if self.dialog.is_none() {
+            shortcuts(&ctx, &self.bindings, self.overlay.is_some(), &mut actions);
+        }
+        for file in ctx.input(|i| i.raw.dropped_files.clone()) {
+            if let Some(path) = file.path {
+                w.attach(&path);
+            }
+        }
+        // First, so that it goes along the whole window.
+        egui::Panel::bottom("status").show(ui, |ui| status(ui, w, &self.lists, self.host.as_ref(), &mut actions));
+        if self.left {
+            egui::Panel::left("files").default_size(250.0).size_range(160.0..=480.0).show(ui, |ui| {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    for (side, name) in [(Side::Files, "Files"), (Side::Tags, "Tags"), (Side::Bookmarks, "Bookmarks")] {
+                        ui.selectable_value(&mut self.side, side, name);
+                    }
+                });
+                ui.separator();
+                match self.side {
+                    Side::Files => files(ui, w, &mut actions),
+                    Side::Tags => tags(ui, &self.lists, &mut actions),
+                    Side::Bookmarks => bookmarks(ui, &self.lists, w, &mut actions),
+                }
+            });
+        }
+        if self.right {
+            egui::Panel::right("context").default_size(240.0).size_range(160.0..=480.0).show(ui, |ui| context(ui, w, &mut actions));
+        }
         egui::CentralPanel::default().show(ui, |ui| {
-            tabs(ui, w, &mut actions);
+            tabs(ui, w, self.graph.is_some(), &mut actions);
             messages(ui, w, &mut actions);
+            if let Some(graph) = &mut self.graph {
+                let current = w.tab().map(|t| t.path.as_str());
+                if let Some(path) = graph.show(ui, &w.index, current, &look) {
+                    actions.push(open(w, &path));
+                }
+                return;
+            }
             let active = w.active;
             if let Some(tab) = w.tabs.get_mut(active) {
-                let focus = std::mem::take(&mut self.focus_editor) && self.overlay.is_none();
-                if editor::show(ui, tab, &mut self.cache, focus) {
-                    actions.push(Action::Follow);
+                if tab.reading {
+                    if let Some(click) = reader::show(ui, tab, &mut self.reader, &w.root, &w.index, &look) {
+                        actions.push(Action::Click(click));
+                    }
+                    return;
+                }
+                let focus = std::mem::take(&mut self.focus_editor) && self.overlay.is_none() && self.dialog.is_none();
+                if editor::show(ui, tab, &mut self.editor, &w.index, &look, focus) {
+                    actions.push(Action::Run(Command::Follow));
                 }
             } else {
                 ui.centered_and_justified(|ui| {
-                    ui.weak("Ctrl+O  open a note\n\nCtrl+N  new note\n\nCtrl+Shift+F  search");
+                    ui.weak("Ctrl+O  open a note\n\nCtrl+N  new note\n\nCtrl+P  all commands");
                 });
             }
         });
         if let Some(overlay) = &mut self.overlay {
-            overlay.show(&ctx, w, &mut actions);
+            overlay.show(&ctx, w, &self.settings, self.host.as_ref(), &mut actions);
+        }
+        if let Some(dialog) = &mut self.dialog {
+            dialog.show(&ctx, w, &self.settings, &mut self.vault_input, &mut actions);
         }
         for action in actions {
-            self.apply(action);
+            self.apply(&ctx, action);
         }
         let w = self.workspace.as_mut().unwrap();
         if let Some(wait) = w.autosave() {
@@ -135,33 +281,193 @@ impl App {
         }
     }
 
-    fn apply(&mut self, action: Action) {
+    fn apply(&mut self, ctx: &egui::Context, action: Action) {
         let w = self.workspace.as_mut().unwrap();
         match action {
-            Action::Open(path, at) => w.open(&path, at),
-            Action::Create(name) => w.create(&name),
-            Action::Untitled => w.create_untitled(),
-            Action::Follow => w.follow_link(),
-            Action::Toggle(path) => return w.toggle_folder(&path),
-            Action::Activate(i) => w.active = i,
-            Action::Close(i) => w.close(i),
-            Action::Save(i) => {
-                w.save(i);
+            Action::Run(command) => {
+                (self.overlay, self.dialog) = (None, None);
+                self.focus_editor = true;
+                return self.run(ctx, command);
             }
+            Action::Open(path, at) => {
+                self.graph = None;
+                w.open(&path, at);
+            }
+            Action::Create(name) => {
+                self.graph = None;
+                w.create(&name);
+            }
+            Action::NewIn(folder) => {
+                self.graph = None;
+                w.create_untitled(&folder);
+            }
+            Action::Toggle(path) => return w.toggle_folder(&path),
+            Action::Activate(i) => {
+                self.graph = None;
+                w.active = i;
+            }
+            Action::Close(i) => w.close(i),
             Action::Reload(i) => w.reload(i),
             Action::Overwrite(i) => {
                 w.overwrite(i);
             }
             Action::Discard(i) => w.discard(i),
+            Action::Click(click) => match click {
+                Click::Vault(target) => {
+                    let name = target.split('#').next().unwrap_or_default();
+                    if let Some(path) = w.follow_target(&target, !is_picture(name)) {
+                        return self.apply(ctx, Action::Outside(path));
+                    }
+                }
+                Click::Web(url) => {
+                    let known = ["https://", "http://", "mailto:"].iter().any(|s| url.to_ascii_lowercase().starts_with(s));
+                    let result = if known { launch(url.as_ref()) } else { Err(std::io::Error::other("only web and mail links can be opened")) };
+                    if let Err(e) = result {
+                        w.error = Some(format!("Could not open {url}: {e}"));
+                    }
+                }
+                Click::Tag(tag) => return self.apply(ctx, Action::Overlay(OverlayKind::Tag(tag))),
+                Click::Task(at) => {
+                    if let Some(tab) = w.tabs.get_mut(w.active) {
+                        tab.toggle_task(at);
+                    }
+                }
+            },
+            Action::Outside(path) => {
+                if path.ends_with(".canvas") || path.ends_with(".base") {
+                    self.plugins(|h| h.open(&path));
+                } else if let Err(e) = launch(w.root.join(&path).as_os_str()) {
+                    w.error = Some(format!("Could not open {path}: {e}"));
+                }
+            }
             Action::Overlay(kind) => {
                 self.overlay = Some(Overlay { kind, query: String::new(), selected: 0 });
                 w.found = None;
                 return;
             }
-            Action::CloseOverlay => {}
+            Action::Dialog(dialog) => return self.dialog = Some(dialog),
+            Action::Rename(from, to) => w.rename(&from, &to),
+            Action::Trash(path) => w.trash(&path),
+            Action::Folder(name) => w.create_folder(&name),
+            Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
+            Action::PluginCommand(id) => self.plugins(|h| h.run(&id)),
+            Action::Vault(path) => {
+                if w.save_all() {
+                    self.open_vault(ctx, &path);
+                }
+            }
+            Action::Settings(settings) => return self.change_settings(ctx, settings),
+            Action::Dismiss => {}
         }
-        self.overlay = None;
+        self.lists.index = None;
+        (self.overlay, self.dialog) = (None, None);
         self.focus_editor = true;
+    }
+
+    fn change_settings(&mut self, ctx: &egui::Context, settings: Settings) {
+        self.settings = settings;
+        self.bindings = commands::bindings(&self.settings);
+        theme::apply(ctx, self.settings.theme);
+        let Some(w) = &mut self.workspace else { return };
+        w.open_reading = self.settings.open_in_reading_view;
+        if let Some(Err(e)) = self.settings_file.as_ref().map(|f| self.settings.save(f)) {
+            w.error = Some(format!("Could not save the settings: {e}"));
+        }
+    }
+
+    fn run(&mut self, ctx: &egui::Context, command: Command) {
+        let w = self.workspace.as_mut().unwrap();
+        let path = w.tab().map(|t| t.path.clone());
+        let needs_note = COMMANDS.iter().any(|c| c.command == command && c.note);
+        if needs_note && path.is_none() {
+            return;
+        }
+        let path = path.unwrap_or_default();
+        let (active, count) = (w.active, w.tabs.len());
+        let overlay = |kind| Action::Overlay(kind);
+        let next = match command {
+            Command::Palette => overlay(OverlayKind::Palette),
+            Command::Switcher => overlay(OverlayKind::Switcher),
+            Command::Search => overlay(OverlayKind::Search),
+            Command::Template => overlay(OverlayKind::Template),
+            Command::Settings => Action::Dialog(Dialog::Settings { filter: String::new(), capture: None }),
+            Command::OpenVault => Action::Dialog(Dialog::Vault),
+            Command::NewFolder => Action::Dialog(Dialog::Folder { name: String::new(), started: false }),
+            Command::Rename => Action::Dialog(Dialog::Rename { from: path.clone(), to: path, started: false }),
+            Command::Trash => Action::Dialog(Dialog::Trash(path)),
+            Command::NewNote => Action::NewIn(String::new()),
+            Command::Close => Action::Close(active),
+            Command::NextTab => Action::Activate((active + 1) % count),
+            Command::PreviousTab => Action::Activate((active + count - 1) % count),
+            Command::OpenOutside => match launch(w.root.join(&path).as_os_str()) {
+                Ok(()) => return,
+                Err(e) => return w.error = Some(format!("Could not open {path}: {e}")),
+            },
+            Command::Save => {
+                w.save(active);
+                return;
+            }
+            Command::Back | Command::Forward => {
+                self.graph = None;
+                return w.travel(command == Command::Back);
+            }
+            Command::Follow => {
+                self.graph = None;
+                match w.follow_link() {
+                    Some(path) => Action::Outside(path),
+                    None => return,
+                }
+            }
+            Command::Reading => {
+                let tab = &mut w.tabs[active];
+                tab.reading = !tab.reading;
+                tab.jump = Some(tab.cursor);
+                return;
+            }
+            Command::DailyNote => {
+                self.graph = None;
+                return w.daily_note(&ZonedDateTime::now());
+            }
+            Command::Bookmark => {
+                w.toggle_bookmark(&ZonedDateTime::now());
+                self.lists.index = None;
+                return;
+            }
+            Command::Graph | Command::LocalGraph => {
+                let around = (command == Command::LocalGraph).then_some(path);
+                self.graph = if self.graph.is_some() && around.is_none() { None } else { Some(Graph::new(w.index.clone(), around)) };
+                return;
+            }
+            Command::Bold | Command::Italic | Command::Highlight | Command::InsertLink | Command::ToggleTask => {
+                let tab = &mut w.tabs[active];
+                if tab.reading || self.graph.is_some() {
+                    return;
+                }
+                match command {
+                    Command::Bold => tab.toggle_mark("**"),
+                    Command::Italic => tab.toggle_mark("*"),
+                    Command::Highlight => tab.toggle_mark("=="),
+                    Command::ToggleTask => tab.toggle_task(tab.cursor),
+                    _ => {
+                        let at = tab.selection.clone();
+                        let text = format!("[[{}]]", &tab.text[at.clone()]);
+                        let end = at.end + 2;
+                        tab.replace(at, &text, end..end);
+                    }
+                }
+                return;
+            }
+            Command::LeftPanel => return self.left = !self.left,
+            Command::RightPanel => return self.right = !self.right,
+            Command::LivePreview => Action::Settings(Settings { live_preview: !self.settings.live_preview, ..self.settings.clone() }),
+            Command::Theme => {
+                let theme = if ctx.theme() == egui::Theme::Dark { Theme::Light } else { Theme::Dark };
+                Action::Settings(Settings { theme, ..self.settings.clone() })
+            }
+            Command::Plugins => return self.plugins(Host::present),
+            Command::OpenInPlugins => return self.plugins(|h| h.open(&path)),
+        };
+        self.apply(ctx, next);
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
@@ -199,55 +505,65 @@ impl eframe::App for App {
     }
 }
 
-fn remember(root: &Path) -> std::io::Result<()> {
-    let Some(file) = crate::last_vault_file() else { return Ok(()) };
-    std::fs::create_dir_all(file.parent().unwrap())?;
-    std::fs::write(file, root.as_os_str().as_encoded_bytes())
+impl Lists {
+    fn update(&mut self, w: &Workspace) {
+        if self.index.as_ref().is_none_or(|i| !Arc::ptr_eq(i, &w.index)) {
+            self.index = Some(w.index.clone());
+            self.tags = w.tags();
+            self.bookmarks = w.bookmarks();
+        }
+        if let Some(tab) = w.tab().filter(|t| t.version != self.count.1 || t.path != self.count.0) {
+            self.count = (tab.path.clone(), tab.version, tab.text.split_whitespace().count(), tab.text.chars().count());
+        }
+    }
 }
 
-fn shortcuts(ctx: &egui::Context, w: &Workspace, overlay: bool) -> Vec<Action> {
-    let mut actions = Vec::new();
+fn remember(root: &Path) -> std::io::Result<()> {
+    let Some(folder) = crate::settings::folder() else { return Ok(()) };
+    write(&folder.join("last-vault"), root.as_os_str().as_encoded_bytes())
+}
+
+/// Opens a file or address with the program the desktop uses for it.
+fn launch(what: &std::ffi::OsStr) -> std::io::Result<()> {
+    let mut child = std::process::Command::new("xdg-open").arg(what).spawn()?;
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn open(w: &Workspace, path: &str) -> Action {
+    match w.index.find(path) {
+        Some(i) if w.index.entries[i].note.is_none() => Action::Outside(path.to_owned()),
+        _ => Action::Open(path.to_owned(), None),
+    }
+}
+
+fn shortcuts(ctx: &egui::Context, bindings: &[(Modifiers, Key, Command)], overlay: bool, actions: &mut Vec<Action>) {
     ctx.input_mut(|i| {
-        // Longer combinations first: egui lets a shorter one match with Shift held.
-        if i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::F) {
-            actions.push(Action::Overlay(OverlayKind::Search));
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::O) {
-            actions.push(Action::Overlay(OverlayKind::Switcher));
-        }
-        if i.consume_key(Modifiers::COMMAND, Key::N) {
-            actions.push(Action::Untitled);
-        }
-        if !overlay && w.tab().is_some() {
-            if i.consume_key(Modifiers::COMMAND, Key::S) {
-                actions.push(Action::Save(w.active));
-            }
-            if i.consume_key(Modifiers::COMMAND, Key::W) {
-                actions.push(Action::Close(w.active));
-            }
-            if i.consume_key(Modifiers::ALT, Key::Enter) {
-                actions.push(Action::Follow);
+        for &(modifiers, key, command) in bindings {
+            let opens = matches!(command, Command::Palette | Command::Switcher | Command::Search);
+            if (!overlay || opens) && i.consume_key(modifiers, key) {
+                actions.push(Action::Run(command));
             }
         }
         if overlay && i.consume_key(Modifiers::NONE, Key::Escape) {
-            actions.push(Action::CloseOverlay);
+            actions.push(Action::Dismiss);
         }
     });
-    actions
 }
 
 fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
+    let header = ui.horizontal(|ui| {
         let name = w.root.file_name().map_or("Vault".into(), |n| n.to_string_lossy());
         ui.strong(name);
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if ui.button("New").on_hover_text("Ctrl+N").clicked() {
-                actions.push(Action::Untitled);
+            if ui.button("New").on_hover_text("Create a note").clicked() {
+                actions.push(Action::NewIn(String::new()));
             }
         });
     });
-    ui.separator();
+    // Dropping on the vault's name moves something out of its folder.
+    drop_target(ui, &header.response, "", actions);
+    ui.add_space(2.0);
     if w.is_loading() {
         ui.weak("Indexing…");
         return;
@@ -256,26 +572,85 @@ fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
         ui.weak("No notes yet");
         return;
     }
-    let open = w.tab().map(|t| t.path.as_str());
+    let open_path = w.tab().map(|t| t.path.as_str());
     let height = ui.spacing().interact_size.y;
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, w.rows.len(), |ui, range| {
         for row in &w.rows[range] {
             let indent = "    ".repeat(row.depth);
-            let (label, selected) = match &row.kind {
-                RowKind::Folder { open, .. } => (format!("{indent}{} {}", if *open { "⏷" } else { "⏵" }, row.name), false),
-                RowKind::File(i) => (format!("{indent}{}", row.name), open == Some(&w.index.entries[*i].path)),
-            };
-            let button = egui::Button::selectable(selected, label).truncate();
-            if ui.add_sized([ui.available_width(), height], button.right_text("")).clicked() {
-                match &row.kind {
-                    RowKind::Folder { path, .. } => actions.push(Action::Toggle(path.clone())),
-                    RowKind::File(i) => {
-                        let entry = &w.index.entries[*i];
-                        if entry.note.is_some() {
-                            actions.push(Action::Open(entry.path.clone(), None));
-                        }
-                    }
+            let (label, path, selected) = match &row.kind {
+                RowKind::Folder { open, path } => (format!("{indent}{} {}", if *open { "⏷" } else { "⏵" }, row.name), path, false),
+                RowKind::File(i) => {
+                    let path = &w.index.entries[*i].path;
+                    (format!("{indent}{}", row.name), path, open_path == Some(path))
                 }
+            };
+            let button = egui::Button::selectable(selected, label).truncate().sense(Sense::click_and_drag());
+            let response = ui.add_sized([ui.available_width(), height], button.right_text(""));
+            response.dnd_set_drag_payload(path.clone());
+            let folder = matches!(row.kind, RowKind::Folder { .. });
+            if folder {
+                drop_target(ui, &response, path, actions);
+            }
+            if response.clicked() {
+                actions.push(if folder { Action::Toggle(path.clone()) } else { open(w, path) });
+            }
+            response.context_menu(|ui| {
+                let mut item = |name: &str, action: Action| {
+                    if ui.button(name).clicked() {
+                        actions.push(action);
+                        ui.close();
+                    }
+                };
+                if folder {
+                    item("New note here", Action::NewIn(path.clone()));
+                    item("New folder here", Action::Dialog(Dialog::Folder { name: format!("{path}/"), started: false }));
+                } else {
+                    item("Open in default program", Action::Outside(path.clone()));
+                }
+                item("Rename or move…", Action::Dialog(Dialog::Rename { from: path.clone(), to: path.clone(), started: false }));
+                item("Move to trash…", Action::Dialog(Dialog::Trash(path.clone())));
+            });
+        }
+    });
+}
+
+fn drop_target(ui: &Ui, response: &egui::Response, folder: &str, actions: &mut Vec<Action>) {
+    if response.dnd_hover_payload::<String>().is_some() {
+        ui.painter().rect_stroke(response.rect, 3.0, ui.visuals().selection.stroke, egui::StrokeKind::Inside);
+    }
+    if let Some(from) = response.dnd_release_payload::<String>() {
+        let name = from.rsplit('/').next().unwrap_or(&from);
+        let to = if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+        if *from != folder && *from != to {
+            actions.push(Action::Rename(from.to_string(), to));
+        }
+    }
+}
+
+fn tags(ui: &mut Ui, lists: &Lists, actions: &mut Vec<Action>) {
+    if lists.tags.is_empty() {
+        ui.weak("No tags yet");
+    }
+    let height = ui.spacing().interact_size.y;
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, height, lists.tags.len(), |ui, range| {
+        for (tag, count) in &lists.tags[range] {
+            let button = egui::Button::selectable(false, format!("#{tag}")).right_text(RichText::new(count.to_string()).weak()).truncate();
+            if ui.add_sized([ui.available_width(), height], button).clicked() {
+                actions.push(Action::Overlay(OverlayKind::Tag(tag.clone())));
+            }
+        }
+    });
+}
+
+fn bookmarks(ui: &mut Ui, lists: &Lists, w: &Workspace, actions: &mut Vec<Action>) {
+    if lists.bookmarks.is_empty() {
+        ui.weak("Bookmark a note with the “Bookmark” command");
+    }
+    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        for (title, path) in &lists.bookmarks {
+            let button = egui::Button::selectable(false, title).right_text("").truncate();
+            if ui.add_sized([ui.available_width(), 0.0], button).on_hover_text(path).clicked() {
+                actions.push(open(w, path));
             }
         }
     });
@@ -283,6 +658,7 @@ fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
 
 fn context(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
     let Some(tab) = w.tab() else { return };
+    let accent = ui.visuals().hyperlink_color;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.add_space(6.0);
         ui.strong("Outline");
@@ -296,7 +672,8 @@ fn context(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
             }
         }
         ui.add_space(14.0);
-        let backlinks = w.index.find(&tab.path).map_or(&[][..], |i| w.index.backlinks(i));
+        let here = w.index.find(&tab.path);
+        let backlinks = here.map_or(&[][..], |i| w.index.backlinks(i));
         ui.strong(format!("Backlinks ({})", backlinks.len()));
         let mut last = None;
         for b in backlinks {
@@ -305,23 +682,67 @@ fn context(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
                 continue;
             }
             let entry = &w.index.entries[b.source];
-            if ui.add(egui::Button::new(RichText::new(entry.name()).color(ACCENT)).frame(false).truncate()).clicked() {
+            if ui.add(egui::Button::new(RichText::new(entry.name()).color(accent)).frame(false).truncate()).clicked() {
                 let at = entry.note.as_ref().map(|n| n.links[b.link].offset as usize);
                 actions.push(Action::Open(entry.path.clone(), at));
+            }
+        }
+        ui.add_space(14.0);
+        ui.strong("Links");
+        let mut seen = std::collections::HashSet::new();
+        for link in tab.note.links.iter().filter(|l| !l.target.is_empty() && seen.insert(&l.target)) {
+            let target = here.and_then(|from| w.index.resolve(&link.target, from));
+            let (name, color) = match target {
+                Some(i) => (w.index.entries[i].name(), accent),
+                None => (link.target.as_str(), ui.visuals().weak_text_color()),
+            };
+            if ui.add(egui::Button::new(RichText::new(name).color(color)).frame(false).truncate()).clicked() {
+                actions.push(match target {
+                    Some(i) => open(w, &w.index.entries[i].path),
+                    None => Action::Click(Click::Vault(link.target.clone())),
+                });
             }
         }
     });
 }
 
-fn tabs(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
-    if w.tabs.is_empty() {
+fn status(ui: &mut Ui, w: &Workspace, lists: &Lists, host: Option<&Host>, actions: &mut Vec<Action>) {
+    ui.horizontal(|ui| {
+        ui.weak(format!("{} notes", w.index.entries.iter().filter(|e| e.note.is_some()).count()));
+        if let Some(host) = host.filter(|h| !h.ended()) {
+            let text = if host.full_access { "Plugins running with full access" } else { "Plugins running" };
+            if ui.add(egui::Button::new(RichText::new(text).weak()).frame(false)).clicked() {
+                actions.push(Action::Run(Command::Plugins));
+            }
+        }
+        if let Some(notice) = &w.notice {
+            ui.weak(notice);
+        }
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            if let Some(tab) = w.tab() {
+                ui.weak(format!("{} characters", lists.count.3));
+                ui.weak(format!("{} words", lists.count.2));
+                let mode = if tab.reading { "Reading" } else { "Editing" };
+                if ui.add(egui::Button::new(RichText::new(mode).weak()).frame(false)).on_hover_text("Switch (Ctrl+E)").clicked() {
+                    actions.push(Action::Run(Command::Reading));
+                }
+            }
+        });
+    });
+}
+
+fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, actions: &mut Vec<Action>) {
+    if w.tabs.is_empty() && !graph {
         return;
     }
     egui::ScrollArea::horizontal().id_salt("tabs").show(ui, |ui| {
         ui.horizontal(|ui| {
+            if graph && ui.selectable_label(true, "Graph  ×").clicked() {
+                actions.push(Action::Run(Command::Graph));
+            }
             for (i, tab) in w.tabs.iter().enumerate() {
                 let title = if tab.dirty { format!("{} •", tab.title()) } else { tab.title().to_owned() };
-                let button = ui.selectable_label(i == w.active, title).on_hover_text(&tab.path);
+                let button = ui.selectable_label(i == w.active && !graph, title).on_hover_text(&tab.path);
                 if button.clicked() {
                     actions.push(Action::Activate(i));
                 }
@@ -356,6 +777,174 @@ fn messages(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
     }
 }
 
+impl Dialog {
+    fn show(&mut self, ctx: &egui::Context, w: &Workspace, settings: &Settings, vault: &mut String, actions: &mut Vec<Action>) {
+        // Escape belongs to the field that waits for keys.
+        let capturing = matches!(self, Dialog::Settings { capture: Some(_), .. });
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        let modal = egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+            let mut answer = |ui: &mut Ui, name: &str, action: Action| {
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(name).clicked() || enter {
+                        actions.push(action);
+                    } else if ui.button("Cancel").clicked() {
+                        actions.push(Action::Dismiss);
+                    }
+                });
+            };
+            match self {
+                Dialog::Rename { from, to, started } => {
+                    ui.set_width(440.0);
+                    ui.strong("Rename or move");
+                    ui.weak("Links to it are updated.");
+                    // The name without its extension is what people usually change.
+                    let start = to.rfind('/').map_or(0, |i| i + 1);
+                    let end = to.rfind('.').filter(|i| *i > start && w.index.find(from).is_some()).unwrap_or(to.len());
+                    input(ui, to, started, start..end);
+                    let to = to.trim().to_owned();
+                    // Losing the extension would turn a note into something else.
+                    let to = if from.ends_with(".md") && !to.ends_with(".md") { format!("{to}.md") } else { to };
+                    answer(ui, "Rename", Action::Rename(from.clone(), to));
+                }
+                Dialog::Folder { name, started } => {
+                    ui.set_width(440.0);
+                    ui.strong("New folder");
+                    let end = name.len();
+                    input(ui, name, started, end..end);
+                    answer(ui, "Create", Action::Folder(name.clone()));
+                }
+                Dialog::Trash(path) => {
+                    ui.set_width(440.0);
+                    ui.strong(format!("Move “{path}” to the trash?"));
+                    let links = w.index.find(path).map_or(0, |i| w.index.backlinks(i).len());
+                    if links > 0 {
+                        ui.weak(format!("{links} links lead to it."));
+                    }
+                    answer(ui, "Move to trash", Action::Trash(path.clone()));
+                }
+                Dialog::Vault => {
+                    ui.set_width(440.0);
+                    ui.strong("Open another vault");
+                    ui.add(egui::TextEdit::singleline(vault).desired_width(f32::INFINITY)).request_focus();
+                    answer(ui, "Open", Action::Vault(PathBuf::from(vault.trim())));
+                }
+                Dialog::Settings { filter, capture } => settings_page(ui, w, settings, filter, capture, actions),
+            }
+        });
+        if !capturing && modal.should_close() {
+            actions.push(Action::Dismiss);
+        }
+    }
+}
+
+/// A text field that starts with part of its text selected.
+fn input(ui: &mut Ui, text: &mut String, started: &mut bool, select: std::ops::Range<usize>) {
+    let mut output = egui::TextEdit::singleline(text).desired_width(f32::INFINITY).show(ui);
+    output.response.request_focus();
+    if !std::mem::replace(started, true) {
+        let cursor = |at: usize| egui::text::CCursor::new(text[..at].chars().count());
+        output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(cursor(select.start), cursor(select.end))));
+        output.state.store(ui.ctx(), output.response.id);
+    }
+}
+
+fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, filter: &mut String, capture: &mut Option<&'static str>, actions: &mut Vec<Action>) {
+    let mut new = old.clone();
+    ui.set_width(560.0);
+    let height = (ui.ctx().content_rect().height() - 120.0).clamp(160.0, 640.0);
+    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+        ui.set_width(ui.available_width() - 12.0);
+        ui.strong("Appearance");
+        ui.horizontal(|ui| {
+            for (theme, name) in [(Theme::Dark, "Dark"), (Theme::Light, "Light"), (Theme::System, "Same as the desktop")] {
+                ui.selectable_value(&mut new.theme, theme, name);
+            }
+        });
+        ui.add(egui::Slider::new(&mut new.text_size, 9.0..=40.0).step_by(0.5).text("Text size"));
+        ui.add(egui::Slider::new(&mut new.line_width, 300.0..=2000.0).step_by(10.0).text("Width of text"));
+        ui.add_space(12.0);
+        ui.strong("Editing");
+        ui.checkbox(&mut new.live_preview, "Hide Markdown punctuation except where the cursor is");
+        ui.checkbox(&mut new.open_in_reading_view, "Open notes in the reading view");
+        ui.add_space(12.0);
+        ui.strong("Community plugins in this vault");
+        let mut plugins = new.plugins.get(&w.root).copied().unwrap_or_default();
+        ui.checkbox(&mut plugins.start_with_vault, "Start the plugin window together with the vault");
+        ui.checkbox(&mut plugins.full_access, "Give plugins full access");
+        ui.weak("Lets plugins run programs and read or change any of your files. Some, such as Git, need this. Only turn it on if you trust every plugin in the vault. Applies when the plugin window is next started.");
+        if plugins != new.plugins.get(&w.root).copied().unwrap_or_default() {
+            new.plugins.insert(w.root.clone(), plugins);
+        }
+        if ui.button("Browse, install and set up plugins").clicked() {
+            actions.push(Action::PluginCommand("vellum:plugin-settings".into()));
+        }
+        ui.add_space(12.0);
+        ui.strong("Keys");
+        ui.add(egui::TextEdit::singleline(filter).hint_text("Find a command").desired_width(f32::INFINITY));
+        if let Some(id) = *capture {
+            let pressed = ui.input(|i| {
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Key { key, pressed: true, modifiers, .. } => Some((*key, *modifiers)),
+                    _ => None,
+                })
+            });
+            if let Some((key, m)) = pressed {
+                let mut text = String::new();
+                for (held, name) in [(m.command, "Ctrl+"), (m.alt, "Alt+"), (m.shift, "Shift+")] {
+                    if held {
+                        text += name;
+                    }
+                }
+                text += key.name();
+                if key == Key::Escape {
+                    *capture = None;
+                } else if commands::parse_keys(&text).is_some() {
+                    new.hotkeys.insert(id.to_owned(), text);
+                    *capture = None;
+                }
+            }
+        }
+        let words = filter.to_lowercase();
+        egui::Grid::new("keys").num_columns(3).striped(true).show(ui, |ui| {
+            for c in COMMANDS.iter().filter(|c| matches(c.name, &words)) {
+                ui.label(c.name);
+                let keys = c.keys(old).to_owned();
+                let taken = !keys.is_empty() && COMMANDS.iter().any(|o| o.id != c.id && commands::parse_keys(o.keys(old)) == commands::parse_keys(&keys));
+                let text = if *capture == Some(c.id) { "Press keys…".into() } else if keys.is_empty() { "None".into() } else { keys.clone() };
+                let text = if taken { RichText::new(text).color(ui.visuals().warn_fg_color) } else { RichText::new(text) };
+                let button = ui.button(text);
+                if taken { button.clone().on_hover_text("Another command has the same keys"); }
+                if button.clicked() {
+                    *capture = Some(c.id);
+                }
+                ui.horizontal(|ui| {
+                    if !keys.is_empty() && ui.small_button("Remove").clicked() {
+                        new.hotkeys.insert(c.id.to_owned(), String::new());
+                    }
+                    if old.hotkeys.contains_key(c.id) && ui.small_button("Reset").clicked() {
+                        new.hotkeys.remove(c.id);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    });
+    ui.add_space(8.0);
+    if ui.button("Done").clicked() {
+        actions.push(Action::Dismiss);
+    }
+    if new != *old {
+        actions.push(Action::Settings(new));
+    }
+}
+
+/// Whether every word in the lowercase query appears.
+fn matches(name: &str, query: &str) -> bool {
+    let name = name.to_lowercase();
+    query.split_whitespace().all(|word| name.contains(word))
+}
+
 struct Item {
     title: String,
     detail: String,
@@ -363,7 +952,7 @@ struct Item {
 }
 
 impl Overlay {
-    fn show(&mut self, ctx: &egui::Context, w: &mut Workspace, actions: &mut Vec<Action>) {
+    fn show(&mut self, ctx: &egui::Context, w: &mut Workspace, settings: &Settings, host: Option<&Host>, actions: &mut Vec<Action>) {
         let (up, down, enter, create) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -379,9 +968,12 @@ impl Overlay {
             .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
             .fixed_size([width, 420.0])
             .show(ctx, |ui| {
-                let hint = match self.kind {
+                let hint = match &self.kind {
+                    OverlayKind::Palette => "Run a command…",
                     OverlayKind::Switcher => "Find or create a note…",
                     OverlayKind::Search => "Search in all notes…",
+                    OverlayKind::Template => "Choose a template…",
+                    OverlayKind::Tag(tag) => &format!("Notes with #{tag}…"),
                 };
                 let input = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(f32::INFINITY));
                 input.request_focus();
@@ -391,7 +983,7 @@ impl Overlay {
                         w.search(self.query.clone());
                     }
                 }
-                let mut items = self.items(w);
+                let mut items = self.items(w, settings, host);
                 if down {
                     self.selected += 1;
                 }
@@ -418,11 +1010,13 @@ impl Overlay {
                             row.scroll_to_me(None);
                         }
                     }
-                    if items.is_empty() && !name.is_empty() {
+                    if items.is_empty() && self.kind == OverlayKind::Template && name.is_empty() {
+                        ui.weak("Notes in the templates folder appear here. It is “Templates” unless the vault says otherwise.");
+                    } else if items.is_empty() && !name.is_empty() {
                         ui.weak(match self.kind {
                             OverlayKind::Switcher => "No match. Enter creates this note.",
-                            OverlayKind::Search if w.found.as_ref().is_some_and(|f| f.query == self.query) => "No results",
-                            OverlayKind::Search => "Searching…",
+                            OverlayKind::Search if w.found.as_ref().is_none_or(|f| f.query != self.query) => "Searching…",
+                            _ => "No results",
                         });
                     } else if can_create {
                         ui.weak("Shift+Enter creates a new note");
@@ -436,18 +1030,36 @@ impl Overlay {
             });
     }
 
-    fn items(&self, w: &Workspace) -> Vec<Item> {
-        match self.kind {
+    fn items(&self, w: &Workspace, settings: &Settings, host: Option<&Host>) -> Vec<Item> {
+        let words = self.query.to_lowercase();
+        let folder = |path: &str| path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_owned());
+        match &self.kind {
+            OverlayKind::Palette => {
+                let ours = COMMANDS.iter().filter(|c| c.command != Command::Palette && (!c.note || w.tab().is_some()) && matches(c.name, &words));
+                let ours = ours.map(|c| Item { title: c.name.to_owned(), detail: c.keys(settings).to_owned(), action: Action::Run(c.command) });
+                let theirs = host.filter(|h| !h.ended()).map(Host::commands).unwrap_or_default().into_iter().filter(|c| matches(&c.1, &words));
+                ours.chain(theirs.map(|(id, title)| Item { title, detail: "Plugin".into(), action: Action::PluginCommand(id) })).collect()
+            }
             OverlayKind::Switcher => fuzzy(&w.index, self.query.trim(), 50)
                 .into_iter()
                 .map(|i| &w.index.entries[i])
-                .filter(|e| e.note.is_some())
-                .map(|e| Item {
-                    title: e.name().to_owned(),
-                    detail: e.path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_owned()),
-                    action: Action::Open(e.path.clone(), None),
-                })
+                .map(|e| Item { title: e.name().to_owned(), detail: folder(&e.path), action: open(w, &e.path) })
                 .collect(),
+            OverlayKind::Template => w
+                .templates()
+                .into_iter()
+                .filter(|p| matches(p, &words))
+                .map(|p| Item { title: p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".md").to_owned(), detail: String::new(), action: Action::Template(p) })
+                .collect(),
+            OverlayKind::Tag(tag) => {
+                let (tag, inside) = (tag.to_lowercase(), format!("{}/", tag.to_lowercase()));
+                let has = |t: &String| {
+                    let t = t.to_lowercase();
+                    t == tag || t.starts_with(&inside)
+                };
+                let notes = w.index.entries.iter().filter(|e| e.note.as_ref().is_some_and(|n| n.tags.iter().any(has)) && matches(&e.path, &words));
+                notes.take(500).map(|e| Item { title: e.name().to_owned(), detail: folder(&e.path), action: Action::Open(e.path.clone(), None) }).collect()
+            }
             OverlayKind::Search => {
                 let Some(found) = &w.found else { return Vec::new() };
                 let results = found.results.iter().flat_map(|r| {
@@ -477,7 +1089,7 @@ mod tests {
         let root = root.to_owned();
         let mut h = Harness::builder().with_size([1200.0, 800.0]).with_pixels_per_point(1.0).wgpu().build_ui_state(
             move |ui, app: &mut Option<App>| {
-                app.get_or_insert_with(|| App::new(ui.ctx(), Some(root.clone()))).show(ui);
+                app.get_or_insert_with(|| App::new(ui.ctx(), Some(root.clone()), None)).show(ui);
             },
             None,
         );
@@ -588,6 +1200,117 @@ mod tests {
         assert_eq!(fs::read_to_string(d.path().join("Projects/Garden.md")).unwrap(), "tomatoes and [[Welcome#Links]]\n");
     }
 
+    fn app(h: &mut Test) -> &mut App {
+        h.state_mut().as_mut().unwrap()
+    }
+
+    fn command(h: &mut Test, name: &str) {
+        press(h, Modifiers::COMMAND, Key::P);
+        type_text(h, name);
+        press(h, Modifiers::NONE, Key::Enter);
+    }
+
+    #[test]
+    fn renaming_with_the_keyboard_updates_links() {
+        let d = vault();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/Engine.md", None);
+        h.run_steps(4);
+        press(&mut h, Modifiers::NONE, Key::F2);
+        // Only the name is selected, so typing replaces it and keeps the folder.
+        type_text(&mut h, "Motor");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(workspace(&h).tab().unwrap().path, "Projects/Motor.md");
+        assert!(fs::read_to_string(d.path().join("Welcome.md")).unwrap().contains("See [[Motor|the engine]]"));
+        assert!(!d.path().join("Projects/Engine.md").exists());
+    }
+
+    #[test]
+    fn reading_view_follows_links_and_checks_tasks() {
+        let d = vault();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
+        h.run_steps(4);
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        assert!(workspace(&h).tab().unwrap().reading);
+        let ctx = h.ctx.clone();
+        app(&mut h).apply(&ctx, Action::Click(Click::Task(workspace_task("Welcome", &d))));
+        h.run_steps(2);
+        assert!(workspace(&h).tab().unwrap().text.contains("- [x] Open task"));
+        app(&mut h).apply(&ctx, Action::Click(Click::Vault("Projects/Garden".into())));
+        h.run_steps(2);
+        assert_eq!(workspace(&h).tab().unwrap().path, "Projects/Garden.md");
+    }
+
+    fn workspace_task(name: &str, d: &tempfile::TempDir) -> usize {
+        fs::read_to_string(d.path().join(format!("{name}.md"))).unwrap().find("[ ]").unwrap()
+    }
+
+    #[test]
+    fn typing_a_link_offers_notes() {
+        let d = vault();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
+        h.run_steps(4);
+        type_text(&mut h, "[[engi");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        type_text(&mut h, "! ");
+        assert_eq!(workspace(&h).tab().unwrap().text, "[[Engine]]! tomatoes and [[Welcome#Links]]\n");
+    }
+
+    #[test]
+    fn lists_continue_and_end() {
+        let d = vault();
+        fs::write(d.path().join("L.md"), "9. [ ] a").unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("L.md", Some(8));
+        h.run_steps(4);
+        for (key, text) in [(Key::Enter, "b"), (Key::Enter, ""), (Key::Enter, "end")] {
+            press(&mut h, Modifiers::NONE, key);
+            type_text(&mut h, text);
+        }
+        assert_eq!(workspace(&h).tab().unwrap().text, "9. [ ] a\n10. [ ] b\nend");
+    }
+
+    #[test]
+    fn palette_runs_commands_and_formatting_keeps_the_selection() {
+        let d = vault();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
+        h.run_steps(4);
+        press(&mut h, Modifiers::CTRL | Modifiers::COMMAND | Modifiers::SHIFT, Key::ArrowRight);
+        let selected = workspace(&h).tab().unwrap().selection.clone();
+        assert_eq!(selected, 0..8);
+        press(&mut h, Modifiers::COMMAND, Key::B);
+        assert!(workspace(&h).tab().unwrap().text.starts_with("**tomatoes"));
+        press(&mut h, Modifiers::COMMAND, Key::B);
+        assert_eq!((workspace(&h).tab().unwrap().text.as_str(), workspace(&h).tab().unwrap().selection.clone()), ("tomatoes and [[Welcome#Links]]\n", selected));
+        command(&mut h, "light dark");
+        assert_eq!(h.ctx.theme(), egui::Theme::Light);
+        command(&mut h, "graph view");
+        assert!(app(&mut h).graph.is_some());
+        press(&mut h, Modifiers::COMMAND, Key::G);
+        assert!(app(&mut h).graph.is_none());
+    }
+
+    #[test]
+    fn keys_can_be_changed_in_the_settings() {
+        let d = vault();
+        let file = d.path().join("settings.json");
+        let mut h = start(d.path());
+        app(&mut h).settings_file = Some(file.clone());
+        app(&mut h).dialog = Some(Dialog::Settings { filter: "graph view".into(), capture: None });
+        h.run_steps(4);
+        h.get_by_label("Ctrl+G").click();
+        h.run_steps(2);
+        press(&mut h, Modifiers::ALT, Key::J);
+        assert_eq!(Settings::load(&file).unwrap().hotkeys["graph"], "Alt+J");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(app(&mut h).dialog.is_none());
+        press(&mut h, Modifiers::ALT, Key::J);
+        assert!(app(&mut h).graph.is_some());
+    }
+
     /// `VELLUM_SHOTS=dir cargo test screenshots -- --ignored` renders the window to PNG files.
     #[test]
     #[ignore = "writes images for a person to look at"]
@@ -595,6 +1318,7 @@ mod tests {
         let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
         let d = vault();
         let mut h = start(d.path());
+        h.set_size(egui::vec2(1200.0, 800.0));
         h.set_pixels_per_point(2.0);
         h.state_mut().as_mut().unwrap().workspace.as_mut().unwrap().open("Welcome.md", None);
         h.get_by_label_contains("⏵ Projects").click();
@@ -604,5 +1328,37 @@ mod tests {
         type_text(&mut h, "welcome");
         until(&mut h, |w| w.found.as_ref().is_some_and(|f| f.query == "welcome"));
         h.render().unwrap().save(out.join("search.png")).unwrap();
+        press(&mut h, Modifiers::NONE, Key::Escape);
+
+        let picture = image::RgbImage::from_fn(300, 90, |x, y| image::Rgb([(x * 255 / 300) as u8, (y * 255 / 90) as u8, 140]));
+        picture.save(d.path().join("sky.png")).unwrap();
+        fs::write(
+            d.path().join("Show.md"),
+            "---\ntags: [demo, reading]\nup: \"[[Welcome]]\"\n---\n# Reading view\n\nWith **bold**, *italic*, ==highlight==, `code`, a [[Welcome|link]], #tag and $e^{i\\pi} = -1$.\n\n\
+             > [!tip] A callout\n> with a body\n\n> [!warning]- Folded\n> hidden\n\n1. one\n2. two\n   - [ ] open\n   - [x] done\n\n| Name | Value |\n|--|--|\n| **a** | 1 |\n| b | [[Welcome]] |\n\n\
+             ```rust\n// a comment\nfn main() { println!(\"hi {}\", 42); }\n```\n\n![[sky.png|200]]\n\n![[Projects/Engine]]\n",
+        )
+        .unwrap();
+        app(&mut h).workspace.as_mut().unwrap().scan();
+        until(&mut h, |w| w.index.find("Show.md").is_some() && w.index.find("sky.png").is_some());
+        app(&mut h).workspace.as_mut().unwrap().open("Show.md", None);
+        h.run_steps(4);
+        h.render().unwrap().save(out.join("live.png")).unwrap();
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        for _ in 0..20 {
+            std::thread::sleep(Duration::from_millis(10));
+            h.run_steps(1);
+        }
+        h.render().unwrap().save(out.join("reading.png")).unwrap();
+        command(&mut h, "light dark");
+        h.run_steps(3);
+        h.render().unwrap().save(out.join("reading-light.png")).unwrap();
+        press(&mut h, Modifiers::COMMAND, Key::Comma);
+        h.run_steps(3);
+        h.render().unwrap().save(out.join("settings.png")).unwrap();
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        press(&mut h, Modifiers::COMMAND, Key::G);
+        h.run_steps(200);
+        h.render().unwrap().save(out.join("graph.png")).unwrap();
     }
 }

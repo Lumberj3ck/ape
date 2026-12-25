@@ -1,11 +1,18 @@
 //! An open vault: tabs, saving, and background work. Contains no drawing code.
 
+use crate::dates;
+use crate::settings::write as write_file;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use vellum_core::{Index, Note, SaveError, SearchResult, Span, Stamp, create, load, parse, save, search, spans};
+use vellum_core::{
+    Index, Link, Note, SaveError, SearchResult, Span, Stamp, create, create_folder, fill_template, is_note, link_to, load, parse, rename, save, search,
+    spans, trash,
+};
 
 const AUTOSAVE_AFTER: Duration = Duration::from_secs(1);
 
@@ -23,6 +30,11 @@ pub struct Tab {
     pub jump: Option<usize>,
     /// Byte offset of the text cursor.
     pub cursor: usize,
+    /// Selected bytes, in order.
+    pub selection: Range<usize>,
+    /// What the editor should select, without scrolling to the middle as `jump` does.
+    pub select: Option<Range<usize>>,
+    pub reading: bool,
     stamp: Stamp,
     edited_at: Instant,
 }
@@ -40,11 +52,77 @@ impl Tab {
         self.refresh();
     }
 
+    /// Replaces part of the text and moves the cursor or selection.
+    pub fn replace(&mut self, range: Range<usize>, with: &str, select: Range<usize>) {
+        self.text.replace_range(range, with);
+        self.cursor = select.end;
+        self.selection = select.clone();
+        self.select = Some(select);
+        self.edited();
+    }
+
+    /// Puts marks such as `**` around the selection, or takes them away.
+    pub fn toggle_mark(&mut self, mark: &str) {
+        let Range { start, end } = self.selection.clone();
+        let n = mark.len();
+        let outside = self.text[..start].ends_with(mark) && self.text[end..].starts_with(mark);
+        // `*` next to another `*` is part of `**`.
+        let single = |c: Option<char>| n > 1 || c != mark.chars().next();
+        if outside && single(self.text[..start - n].chars().next_back()) && single(self.text[end + n..].chars().next()) {
+            let inner = self.text[start..end].to_owned();
+            return self.replace(start - n..end + n, &inner, start - n..end - n);
+        }
+        let inner = &self.text[start..end];
+        if inner.len() >= 2 * n && inner.starts_with(mark) && inner.ends_with(mark) && single(inner[n..].chars().next()) {
+            let inner = inner[n..inner.len() - n].to_owned();
+            return self.replace(start..end, &inner, start..start + inner.len());
+        }
+        let new = format!("{mark}{inner}{mark}");
+        self.replace(start..end, &new, start + n..end + n);
+    }
+
+    pub fn line(&self, at: usize) -> Range<usize> {
+        let start = self.text[..at].rfind('\n').map_or(0, |i| i + 1);
+        start..self.text[at..].find('\n').map_or(self.text.len(), |i| at + i)
+    }
+
+    /// Checks or unchecks the task on this line, or turns the line into a task.
+    pub fn toggle_task(&mut self, at: usize) {
+        let line = self.line(at);
+        let text = &self.text[line.clone()];
+        let marker = list_marker(text);
+        let after = &text[marker.end..];
+        let (range, new) = match after.as_bytes() {
+            [b'[', state, b']', ..] => (marker.end + 1..marker.end + 2, if *state == b' ' { "x" } else { " " }),
+            _ if marker.is_empty() => (marker.end..marker.end, "- [ ] "),
+            _ => (marker.end..marker.end, "[ ] "),
+        };
+        let range = line.start + range.start..line.start + range.end;
+        // Keep the cursor on the same text.
+        let grown = new.len() - range.len();
+        let at = if self.cursor >= range.end { self.cursor + grown } else { self.cursor };
+        self.replace(range, new, at..at);
+    }
+
     fn refresh(&mut self) {
         self.note = parse(&self.text);
         self.spans = spans(&self.text);
         self.version += 1;
     }
+}
+
+/// The bullet or number that starts a list item, after any indentation. Empty where there is
+/// none, at the place it would be.
+pub fn list_marker(line: &str) -> Range<usize> {
+    let start = line.len() - line.trim_start_matches([' ', '\t', '>']).len();
+    let rest = &line[start..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let len = match rest.as_bytes().get(digits) {
+        Some(b'-' | b'*' | b'+') if digits == 0 => 1,
+        Some(b'.' | b')') if (1..=9).contains(&digits) => digits + 1,
+        _ => return start..start,
+    };
+    if rest[len..].starts_with([' ', '\t']) { start..start + len + 1 } else { start..start }
 }
 
 #[derive(Default)]
@@ -67,8 +145,8 @@ pub enum RowKind {
 
 enum Message {
     Cached(Arc<Index>),
-    /// `None` when nothing changed.
-    Scanned(Result<Option<Arc<Index>>, String>),
+    /// The change count when it began, and `None` when nothing changed.
+    Scanned(u64, Result<Option<Arc<Index>>, String>),
     Found(String, Arc<Index>, Vec<SearchResult>),
 }
 
@@ -88,6 +166,17 @@ pub struct Workspace {
     pub rows: Vec<Row>,
     pub found: Option<Found>,
     pub error: Option<String>,
+    /// Something worth telling that is not a problem.
+    pub notice: Option<String>,
+    /// Folders without any files, which the index does not know.
+    empty_folders: Vec<String>,
+    /// Whether new tabs start in the reading view.
+    pub open_reading: bool,
+    /// Paths visited, and the place in them.
+    history: Vec<String>,
+    place: usize,
+    /// Counts renames and similar changes, which make a running scan out of date.
+    changes: u64,
     tree: Folder,
     open_folders: HashSet<String>,
     scanning: bool,
@@ -115,6 +204,12 @@ impl Workspace {
             rows: Vec::new(),
             found: None,
             error: None,
+            notice: None,
+            empty_folders: Vec::new(),
+            open_reading: false,
+            history: Vec::new(),
+            place: 0,
+            changes: 0,
             tree: Folder::default(),
             open_folders: HashSet::new(),
             scanning: false,
@@ -130,6 +225,10 @@ impl Workspace {
         Ok(w)
     }
 
+    pub fn waker(&self) -> Arc<dyn Fn() + Send + Sync> {
+        self.wake.clone()
+    }
+
     pub fn is_loading(&self) -> bool {
         !self.loaded
     }
@@ -141,7 +240,7 @@ impl Workspace {
             return;
         }
         self.scanning = true;
-        let (root, previous, first) = (self.root.clone(), self.index.clone(), !self.loaded);
+        let (root, previous, first, changes) = (self.root.clone(), self.index.clone(), !self.loaded, self.changes);
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         thread::spawn(move || {
             let send = |m| {
@@ -154,7 +253,7 @@ impl Workspace {
                 previous = Arc::new(cached);
                 send(Message::Cached(previous.clone()));
             }
-            send(Message::Scanned(match Index::scan(&root, Some(&previous)) {
+            send(Message::Scanned(changes, match Index::scan(&root, Some(&previous)) {
                 Ok(new) if new.entries == previous.entries => Ok(None),
                 Ok(new) => {
                     if let Err(e) = new.write_cache(&root) {
@@ -171,11 +270,17 @@ impl Workspace {
     pub fn poll(&mut self) {
         while let Ok(message) = self.receiver.try_recv() {
             match message {
-                Message::Cached(index) => {
+                Message::Cached(index) if !self.loaded => {
                     self.loaded = true;
                     self.set_index(index);
                 }
-                Message::Scanned(result) => {
+                Message::Cached(_) => {}
+                Message::Scanned(changes, _) if changes != self.changes => {
+                    self.scanning = false;
+                    self.scan_again = false;
+                    self.scan();
+                }
+                Message::Scanned(_, result) => {
                     self.scanning = false;
                     self.loaded = true;
                     match result {
@@ -225,6 +330,13 @@ impl Workspace {
             }
             folder.files.push((entry.name().to_lowercase(), i));
         }
+        self.empty_folders.retain(|f| self.root.join(f).is_dir());
+        for path in &self.empty_folders {
+            let mut folder = &mut self.tree;
+            for name in path.split('/') {
+                folder = folder.folders.entry((name.to_lowercase(), name.to_owned())).or_default();
+            }
+        }
         self.index = index;
         self.build_rows();
     }
@@ -259,9 +371,43 @@ impl Workspace {
         self.tabs.get(self.active)
     }
 
+    /// Opens the folders that lead to a file.
+    fn reveal(&mut self, path: &str) {
+        let mut added = false;
+        for (i, _) in path.match_indices('/') {
+            added |= self.open_folders.insert(path[..i].to_owned());
+        }
+        if added {
+            self.build_rows();
+        }
+    }
+
     /// Shows a note, reusing its tab if there is one.
     pub fn open(&mut self, path: &str, at: Option<usize>) {
-        self.error = None;
+        self.show(path, at);
+        if self.tab().is_some_and(|t| t.path == path) && self.history.get(self.place).is_none_or(|p| p != path) {
+            self.history.truncate(self.place + 1);
+            self.history.push(path.to_owned());
+            self.place = self.history.len() - 1;
+        }
+    }
+
+    /// Moves through the notes visited, skipping any that are gone.
+    pub fn travel(&mut self, back: bool) {
+        let mut at = self.place;
+        loop {
+            at = if back { at.wrapping_sub(1) } else { at + 1 };
+            let Some(path) = self.history.get(at).cloned() else { return };
+            if self.root.join(&path).is_file() {
+                self.place = at;
+                return self.show(&path, None);
+            }
+        }
+    }
+
+    fn show(&mut self, path: &str, at: Option<usize>) {
+        (self.error, self.notice) = (None, None);
+        self.reveal(path);
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.active = i;
             self.tabs[i].jump = at.or(self.tabs[i].jump);
@@ -279,6 +425,9 @@ impl Workspace {
                     problem: None,
                     jump: at.or(Some(0)),
                     cursor: 0,
+                    selection: 0..0,
+                    select: None,
+                    reading: self.open_reading,
                     stamp,
                     edited_at: Instant::now(),
                 };
@@ -290,16 +439,28 @@ impl Workspace {
         }
     }
 
-    /// Follows the link under the cursor. A link to a missing note creates it.
-    pub fn follow_link(&mut self) {
-        let Some(tab) = self.tab() else { return };
+    /// Follows the link under the cursor. Returns a file that is not a note, for the caller to
+    /// open. A link to a missing note creates it.
+    pub fn follow_link(&mut self) -> Option<String> {
+        let tab = self.tab()?;
         let at = tab.cursor as u32;
-        let Some(link) = tab.note.links.iter().find(|l| (l.offset..=l.end).contains(&at)).cloned() else { return };
+        let link = tab.note.links.iter().find(|l| (l.offset..=l.end).contains(&at)).cloned()?;
+        self.follow(&link)
+    }
+
+    /// Follows a link written as `Note#Part`.
+    pub fn follow_target(&mut self, target: &str, wiki: bool) -> Option<String> {
+        let (target, subpath) = target.split_once('#').map_or((target, None), |(t, s)| (t, Some(s.to_owned())));
+        self.follow(&Link { target: target.to_owned(), subpath, embed: false, wiki, offset: 0, end: 0 })
+    }
+
+    fn follow(&mut self, link: &Link) -> Option<String> {
+        let tab = self.tab()?;
         let path = tab.path.clone();
         if link.target.is_empty() {
-            let at = link.subpath.and_then(|s| locate(&tab.note, &tab.text, &s));
+            let at = link.subpath.as_ref().and_then(|s| locate(&tab.note, &tab.text, s));
             self.open(&path, at);
-            return;
+            return None;
         }
         // A brand new note may not be indexed yet.
         let from = self.index.find(&path);
@@ -307,17 +468,284 @@ impl Workspace {
             Some(i) if self.index.entries[i].note.is_some() => {
                 let path = self.index.entries[i].path.clone();
                 self.open(&path, None);
-                if let (Some(subpath), Some(tab)) = (link.subpath, self.tabs.get_mut(self.active)) {
-                    tab.jump = locate(&tab.note, &tab.text, &subpath);
+                if let (Some(subpath), Some(tab)) = (&link.subpath, self.tabs.get_mut(self.active)) {
+                    tab.jump = locate(&tab.note, &tab.text, subpath);
                 }
             }
-            Some(i) => self.error = Some(format!("{} is not a note", self.index.entries[i].path)),
+            Some(i) => return Some(self.index.entries[i].path.clone()),
             None if from.is_none() || !self.loaded => {
                 self.error = Some("The vault is still being indexed; try again in a moment".into());
             }
             None if link.wiki && !link.embed => self.create(&link.target),
             None => self.error = Some(format!("{} does not exist", link.target)),
         }
+        None
+    }
+
+    /// Renames or moves a note, attachment or folder. Links to it are updated.
+    pub fn rename(&mut self, from: &str, to: &str) {
+        (self.error, self.notice) = (None, None);
+        if from == to || !self.settle() {
+            return;
+        }
+        let report = match rename(&self.root, &self.index, from, to) {
+            Ok(report) => report,
+            Err(e) => return self.error = Some(format!("Could not rename {from}: {e}")),
+        };
+        let moved = |path: &str| match path.strip_prefix(from) {
+            Some("") => Some(to.to_owned()),
+            Some(rest) if rest.starts_with('/') => Some(format!("{to}{rest}")),
+            _ => None,
+        };
+        let change = |path: &mut String| {
+            if let Some(new) = moved(path) {
+                *path = new;
+            }
+        };
+        self.tabs.iter_mut().for_each(|t| change(&mut t.path));
+        self.history.iter_mut().for_each(change);
+        self.empty_folders.iter_mut().for_each(change);
+        self.open_folders = self.open_folders.drain().map(|p| moved(&p).unwrap_or(p)).collect();
+        if let Err(e) = self.change_bookmarks(&mut |b| {
+            if let Some(new) = b["path"].as_str().and_then(moved) {
+                b["path"] = new.into();
+            }
+            true
+        }) {
+            self.error = Some(format!("Could not update the bookmarks: {e}"));
+        }
+        if let Some((path, why)) = report.failed.first() {
+            self.error = Some(format!("Links in {} notes could not be updated, for example {path}: {why}", report.failed.len()));
+        }
+        match report.updated.len() {
+            0 => {}
+            1 => self.notice = Some("Updated links in 1 note".into()),
+            n => self.notice = Some(format!("Updated links in {n} notes")),
+        }
+        self.refresh_now();
+        self.reload_changed();
+    }
+
+    /// Moves a file or folder to the desktop's trash.
+    pub fn trash(&mut self, path: &str) {
+        (self.error, self.notice) = (None, None);
+        let inside = |p: &str| p.strip_prefix(path).is_some_and(|r| r.is_empty() || r.starts_with('/'));
+        // The trash should hold the latest text.
+        for i in 0..self.tabs.len() {
+            if inside(&self.tabs[i].path) && !self.save(i) {
+                self.active = i;
+                return;
+            }
+        }
+        if let Err(e) = trash(&self.root, path) {
+            return self.error = Some(format!("Could not move {path} to the trash: {e}"));
+        }
+        for i in (0..self.tabs.len()).rev() {
+            if inside(&self.tabs[i].path) {
+                self.discard(i);
+            }
+        }
+        self.refresh_now();
+    }
+
+    pub fn create_folder(&mut self, path: &str) {
+        match create_folder(&self.root, path) {
+            Ok(()) => {
+                let path = path.trim().trim_matches('/').to_owned();
+                self.reveal(&path);
+                self.empty_folders.push(path);
+                self.set_index(self.index.clone());
+            }
+            Err(e) => self.error = Some(format!("Could not create {path}: {e}")),
+        }
+    }
+
+    /// Saves everything and brings the index up to date at once. Returns whether that worked.
+    fn settle(&mut self) -> bool {
+        if !self.loaded {
+            self.error = Some("The vault is still being indexed; try again in a moment".into());
+            return false;
+        }
+        if !self.save_all() {
+            return false;
+        }
+        self.refresh_now();
+        self.error.is_none()
+    }
+
+    fn refresh_now(&mut self) {
+        self.changes += 1;
+        match Index::scan(&self.root, Some(&self.index)) {
+            Ok(index) => {
+                self.set_index(Arc::new(index));
+                // Writes the new index to disk, among other things.
+                self.scan();
+            }
+            Err(e) => self.error = Some(format!("Could not read the vault: {e}")),
+        }
+    }
+
+    /// A settings file in the format that Obsidian uses, so that a vault can be used with both.
+    fn vault_settings(&self, name: &str) -> std::io::Result<Value> {
+        match std::fs::read(self.root.join(".obsidian").join(name)) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Opens the note for today, creating it from its template if needed.
+    pub fn daily_note(&mut self, now: &jiff::ZonedDateTime) {
+        let settings = match self.vault_settings("daily-notes.json") {
+            Ok(s) => s,
+            Err(e) => return self.error = Some(format!("Could not read the daily note settings: {e}")),
+        };
+        let get = |name: &str| settings[name].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let mut path = dates::format(now, get("format").unwrap_or("YYYY-MM-DD"));
+        if let Some(folder) = get("folder").map(|f| f.trim_matches('/')).filter(|f| !f.is_empty()) {
+            path = format!("{folder}/{path}");
+        }
+        let exists = self.root.join(format!("{path}.md")).exists();
+        self.create(&path);
+        if let (false, Some(template), None) = (exists, get("template"), &self.error) {
+            self.insert_template(template, now);
+        }
+    }
+
+    /// Notes in the templates folder.
+    pub fn templates(&self) -> Vec<String> {
+        let settings = self.vault_settings("templates.json").unwrap_or_default();
+        let folder = settings["folder"].as_str().unwrap_or("Templates").trim_matches('/').to_owned() + "/";
+        self.index.entries.iter().filter(|e| e.note.is_some() && e.path.starts_with(&folder)).map(|e| e.path.clone()).collect()
+    }
+
+    pub fn insert_template(&mut self, path: &str, now: &jiff::ZonedDateTime) {
+        let path = if is_note(path) { path.to_owned() } else { format!("{path}.md") };
+        let template = match load(&self.root.join(&path)) {
+            Ok((text, _)) => text,
+            Err(e) => return self.error = Some(format!("Could not read the template {path}: {e}")),
+        };
+        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let text = fill_template(&template, &tab.title().to_owned(), &|f| dates::format(now, f));
+        let at = tab.selection.clone();
+        let end = at.start + text.len();
+        tab.replace(at, &text, end..end);
+    }
+
+    fn change_bookmarks(&mut self, change: &mut dyn FnMut(&mut Value) -> bool) -> std::io::Result<()> {
+        fn walk(parent: &mut Value, change: &mut dyn FnMut(&mut Value) -> bool) {
+            if let Some(items) = parent.get_mut("items").and_then(Value::as_array_mut) {
+                items.retain_mut(&mut *change);
+                items.iter_mut().for_each(|i| walk(i, change));
+            }
+        }
+        let old = self.vault_settings("bookmarks.json")?;
+        let mut new = old.clone();
+        walk(&mut new, change);
+        if new == old {
+            return Ok(());
+        }
+        write_file(&self.root.join(".obsidian/bookmarks.json"), &serde_json::to_vec_pretty(&new)?)
+    }
+
+    /// Titles and paths of bookmarked files.
+    pub fn bookmarks(&self) -> Vec<(String, String)> {
+        fn walk(items: &Value, out: &mut Vec<(String, String)>) {
+            for i in items.as_array().into_iter().flatten() {
+                if let ("file", Some(path)) = (i["type"].as_str().unwrap_or_default(), i["path"].as_str()) {
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    let title = i["title"].as_str().filter(|t| !t.is_empty()).unwrap_or(name.strip_suffix(".md").unwrap_or(name));
+                    out.push((title.to_owned(), path.to_owned()));
+                }
+                walk(&i["items"], out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.vault_settings("bookmarks.json").unwrap_or_default()["items"], &mut out);
+        out
+    }
+
+    pub fn toggle_bookmark(&mut self, now: &jiff::ZonedDateTime) {
+        let Some(path) = self.tab().map(|t| t.path.clone()) else { return };
+        let result = if self.bookmarks().iter().any(|b| b.1 == path) {
+            self.change_bookmarks(&mut |b| b["type"] != "file" || b["path"] != path.as_str())
+        } else {
+            self.vault_settings("bookmarks.json").and_then(|mut all| {
+                let new = json!({ "type": "file", "ctime": now.timestamp().as_millisecond(), "path": path });
+                match all["items"].as_array_mut() {
+                    Some(items) => items.push(new),
+                    None => all["items"] = json!([new]),
+                }
+                write_file(&self.root.join(".obsidian/bookmarks.json"), &serde_json::to_vec_pretty(&all)?)
+            })
+        };
+        if let Err(e) = result {
+            self.error = Some(format!("Could not change the bookmarks: {e}"));
+        }
+    }
+
+    /// Tags in the vault with how many notes have them, in alphabetical order.
+    pub fn tags(&self) -> Vec<(String, usize)> {
+        let mut all: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        for note in self.index.entries.iter().filter_map(|e| e.note.as_ref()) {
+            for tag in &note.tags {
+                all.entry(tag.to_lowercase()).or_insert_with(|| (tag.clone(), 0)).1 += 1;
+            }
+        }
+        all.into_values().collect()
+    }
+
+    /// Copies a file into the vault and embeds it at the cursor.
+    pub fn attach(&mut self, file: &Path) {
+        if self.tab().is_none() {
+            return;
+        }
+        match self.copy_in(file) {
+            Ok(path) => {
+                self.refresh_now();
+                let tab = &self.tabs[self.active];
+                let link = match (self.index.find(&path), self.index.find(&tab.path)) {
+                    (Some(target), Some(from)) => link_to(&self.index, target, from),
+                    _ => path,
+                };
+                let tab = &mut self.tabs[self.active];
+                let (at, text) = (tab.selection.end, format!("![[{link}]]"));
+                tab.replace(at..at, &text, at + text.len()..at + text.len());
+            }
+            Err(e) => self.error = Some(format!("Could not add {}: {e}", file.display())),
+        }
+    }
+
+    fn copy_in(&self, file: &Path) -> std::io::Result<String> {
+        let settings = self.vault_settings("app.json")?;
+        let folder = settings["attachmentFolderPath"].as_str().unwrap_or("/");
+        let here = self.tab().and_then(|t| t.path.rsplit_once('/')).map_or("", |(d, _)| d);
+        // `./x` is next to the note.
+        let folder = match folder.strip_prefix("./").or((folder == ".").then_some("")) {
+            Some(rest) => format!("{here}/{rest}"),
+            None => folder.to_owned(),
+        };
+        let folder = folder.trim_matches('/');
+        if folder.split('/').any(|p| p == "..") {
+            return Err(std::io::Error::other("the attachment folder is outside the vault"));
+        }
+        let name = file.file_name().and_then(|n| n.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
+        let (stem, extension) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
+        std::fs::create_dir_all(self.root.join(folder))?;
+        let mut source = std::fs::File::open(file)?;
+        for n in 0.. {
+            let name = if n == 0 { name.to_owned() } else { format!("{stem} {n}{extension}") };
+            let path = if folder.is_empty() { name } else { format!("{folder}/{name}") };
+            match std::fs::File::create_new(self.root.join(&path)) {
+                Ok(mut new) => {
+                    std::io::copy(&mut source, &mut new)?;
+                    return Ok(path);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
     }
 
     /// Creates a note and opens it, or opens the existing one.
@@ -334,9 +762,10 @@ impl Workspace {
         }
     }
 
-    pub fn create_untitled(&mut self) {
+    pub fn create_untitled(&mut self, folder: &str) {
+        let folder = if folder.is_empty() { String::new() } else { format!("{folder}/") };
         for n in 0.. {
-            let name = if n == 0 { "Untitled".to_owned() } else { format!("Untitled {n}") };
+            let name = if n == 0 { format!("{folder}Untitled") } else { format!("{folder}Untitled {n}") };
             if !self.root.join(format!("{name}.md")).exists() {
                 return self.create(&name);
             }
@@ -448,13 +877,28 @@ impl Workspace {
 }
 
 /// Finds a heading or `^block` in a note.
-fn locate(note: &Note, text: &str, subpath: &str) -> Option<usize> {
+pub fn locate(note: &Note, text: &str, subpath: &str) -> Option<usize> {
     if subpath.starts_with('^') {
         return text.lines().find(|l| l.trim_end().ends_with(subpath)).map(|l| l.as_ptr() as usize - text.as_ptr() as usize);
     }
     // `[[Note#Chapter#Section]]` means the innermost one.
     let heading = subpath.rsplit('#').next()?.trim().to_lowercase();
     note.headings.iter().find(|h| h.text.to_lowercase() == heading).map(|h| h.offset as usize)
+}
+
+/// The text that `![[Note#Part]]` shows: a section up to the next heading of its level, or a
+/// block.
+pub fn section(note: &Note, text: &str, subpath: &str) -> Option<Range<usize>> {
+    let start = locate(note, text, subpath)?;
+    let end = if subpath.starts_with('^') {
+        text[start..].find("\n\n").map(|i| start + i)
+    } else {
+        let level = note.headings.iter().find(|h| h.offset as usize == start)?.level;
+        note.headings.iter().find(|h| h.offset as usize > start && h.level <= level).map(|h| h.offset as usize)
+    };
+    // A block starts where its paragraph does.
+    let start = if subpath.starts_with('^') { text[..start].rfind("\n\n").map_or(0, |i| i + 2) } else { start };
+    Some(start..end.unwrap_or(text.len()))
 }
 
 #[cfg(test)]
@@ -546,7 +990,7 @@ mod tests {
         let mut follow = |cursor| {
             w.open("A.md", None);
             w.tabs[w.active].cursor = cursor;
-            w.follow_link();
+            assert_eq!(w.follow_link(), None);
             settle(&mut w);
             (w.tab().unwrap().path.clone(), w.tab().unwrap().jump, w.error.clone())
         };
@@ -580,5 +1024,113 @@ mod tests {
         settle(&mut w);
         let f = w.found.unwrap();
         assert_eq!((f.query.as_str(), f.results.len()), ("banana", 1));
+    }
+
+    fn now() -> jiff::ZonedDateTime {
+        "2026-03-02T10:20:00[UTC]".parse().unwrap()
+    }
+
+    #[test]
+    fn renaming_keeps_tabs_history_and_bookmarks() {
+        let (d, mut w) = setup(&[
+            ("A.md", "[[Old]] "),
+            ("f/Old.md", "text"),
+            (".obsidian/bookmarks.json", r#"{"items":[{"type":"group","items":[{"type":"file","path":"f/Old.md","x":1}]},{"type":"search","query":"q"}]}"#),
+        ]);
+        w.open("f/Old.md", None);
+        w.open("A.md", None);
+        type_text(&mut w, "more");
+        w.rename("f", "g/h");
+        w.rename("g/h/Old.md", "New.md");
+        settle(&mut w);
+        assert_eq!((w.error.as_deref(), w.notice.as_deref()), (None, Some("Updated links in 1 note")));
+        assert_eq!(w.tabs[1].text, "[[New]] more");
+        assert_eq!(fs::read_to_string(d.path().join("A.md")).unwrap(), "[[New]] more");
+        assert_eq!(w.tabs[0].path, "New.md");
+        w.travel(true);
+        assert_eq!(w.tab().unwrap().path, "New.md");
+        w.travel(false);
+        assert_eq!(w.tab().unwrap().path, "A.md");
+        assert_eq!(w.bookmarks(), [("New".to_owned(), "New.md".to_owned())]);
+        let raw: Value = serde_json::from_slice(&fs::read(d.path().join(".obsidian/bookmarks.json")).unwrap()).unwrap();
+        assert_eq!(raw, json!({"items":[{"type":"group","items":[{"type":"file","path":"New.md","x":1}]},{"type":"search","query":"q"}]}));
+        w.rename("New.md", "A.md");
+        assert!(w.error.is_some() && w.tabs[0].path == "New.md");
+    }
+
+    #[test]
+    fn bookmarks_and_tags() {
+        let (d, mut w) = setup(&[("A.md", "#x #Y"), ("B.md", "#X")]);
+        assert_eq!(w.tags(), [("x".to_owned(), 2), ("Y".to_owned(), 1)]);
+        w.open("A.md", None);
+        w.toggle_bookmark(&now());
+        assert_eq!(w.bookmarks().len(), 1);
+        w.toggle_bookmark(&now());
+        assert!(w.bookmarks().is_empty());
+        // A damaged file is left alone.
+        let file = d.path().join(".obsidian/bookmarks.json");
+        fs::write(&file, "{").unwrap();
+        w.toggle_bookmark(&now());
+        assert!(w.error.is_some() && fs::read_to_string(file).unwrap() == "{");
+    }
+
+    #[test]
+    fn daily_notes_use_the_vaults_settings() {
+        let (d, mut w) = setup(&[
+            ("T/Day.md", "# {{title}} {{time}}\n"),
+            (".obsidian/daily-notes.json", r#"{"folder":"Days","format":"YYYY/MM-DD","template":"T/Day"}"#),
+            (".obsidian/templates.json", r#"{"folder":"T"}"#),
+        ]);
+        w.daily_note(&now());
+        assert_eq!((w.tab().unwrap().path.as_str(), w.tab().unwrap().text.as_str()), ("Days/2026/03-02.md", "# 03-02 10:20\n"));
+        type_text(&mut w, "mine");
+        w.daily_note(&now());
+        assert!(w.save_all());
+        assert_eq!(fs::read_to_string(d.path().join("Days/2026/03-02.md")).unwrap(), "# 03-02 10:20\nmine");
+        assert_eq!(w.templates(), ["T/Day.md"]);
+    }
+
+    #[test]
+    fn attachments_never_replace_files() {
+        let (d, mut w) = setup(&[("n/A.md", ""), ("n/files/p.png", "old"), (".obsidian/app.json", r#"{"attachmentFolderPath":"./files"}"#)]);
+        let other = tempfile::tempdir().unwrap();
+        fs::write(other.path().join("p.png"), "new").unwrap();
+        w.open("n/A.md", None);
+        w.attach(&other.path().join("p.png"));
+        assert_eq!(w.error, None);
+        assert_eq!(w.tab().unwrap().text, "![[p 1.png]]");
+        assert_eq!(fs::read_to_string(d.path().join("n/files/p.png")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(d.path().join("n/files/p 1.png")).unwrap(), "new");
+    }
+
+    #[test]
+    fn marks_and_tasks() {
+        let (_d, mut w) = setup(&[("A.md", "one two")]);
+        w.open("A.md", None);
+        let t = &mut w.tabs[0];
+        t.selection = 4..7;
+        for (mark, want) in [("**", "one **two**"), ("*", "one ***two***"), ("**", "one *two*"), ("*", "one two")] {
+            t.toggle_mark(mark);
+            assert_eq!((t.text.as_str(), &t.text[t.selection.clone()]), (want, "two"));
+        }
+        for want in ["- [ ] one two", "- [x] one two", "- [ ] one two"] {
+            t.toggle_task(0);
+            assert_eq!(t.text, want);
+        }
+        t.replace(0..t.text.len(), "a\n  12. é\n> - q", 0..0);
+        t.toggle_task(6);
+        t.toggle_task(t.text.len());
+        assert_eq!(t.text, "a\n  12. [ ] é\n> - [ ] q");
+    }
+
+    #[test]
+    fn sections() {
+        let text = "# A\n\na\n\n## B\n\nb\n\nitem ^id\n\n# C\n";
+        let note = parse(text);
+        let get = |s| section(&note, text, s).map(|r| &text[r]);
+        assert_eq!(get("B"), Some("## B\n\nb\n\nitem ^id\n\n"));
+        assert_eq!(get("a"), Some(&text[..text.len() - 4]));
+        assert_eq!(get("^id"), Some("item ^id"));
+        assert_eq!(get("none"), None);
     }
 }

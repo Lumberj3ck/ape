@@ -1,0 +1,161 @@
+//! Everything that can be run from the palette or with keys.
+
+use crate::settings::Settings;
+use eframe::egui::{Key, Modifiers};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Palette,
+    Switcher,
+    Search,
+    Settings,
+    NewNote,
+    NewFolder,
+    Save,
+    Close,
+    Back,
+    Forward,
+    NextTab,
+    PreviousTab,
+    Follow,
+    Reading,
+    LivePreview,
+    Rename,
+    Trash,
+    DailyNote,
+    Template,
+    Graph,
+    LocalGraph,
+    Bookmark,
+    Bold,
+    Italic,
+    Highlight,
+    InsertLink,
+    ToggleTask,
+    LeftPanel,
+    RightPanel,
+    Theme,
+    Plugins,
+    OpenInPlugins,
+    OpenOutside,
+    OpenVault,
+}
+
+pub struct Info {
+    pub command: Command,
+    pub id: &'static str,
+    pub name: &'static str,
+    pub keys: &'static str,
+    /// Whether it needs an open note.
+    pub note: bool,
+}
+
+macro_rules! commands {
+    ($($command:ident $id:literal $name:literal $keys:literal $note:literal;)*) => {
+        pub const COMMANDS: &[Info] = &[$(Info { command: Command::$command, id: $id, name: $name, keys: $keys, note: $note }),*];
+    };
+}
+
+commands! {
+    Palette "command-palette" "Open command palette" "Ctrl+P" false;
+    Switcher "switcher" "Open quick switcher" "Ctrl+O" false;
+    Search "search" "Search in all notes" "Ctrl+Shift+F" false;
+    Settings "settings" "Open settings" "Ctrl+Comma" false;
+    NewNote "new-note" "Create new note" "Ctrl+N" false;
+    NewFolder "new-folder" "Create new folder" "" false;
+    Save "save" "Save current note" "Ctrl+S" true;
+    Close "close-tab" "Close current tab" "Ctrl+W" true;
+    Back "back" "Go back" "Ctrl+Alt+Left" false;
+    Forward "forward" "Go forward" "Ctrl+Alt+Right" false;
+    NextTab "next-tab" "Go to next tab" "Ctrl+Tab" true;
+    PreviousTab "previous-tab" "Go to previous tab" "Ctrl+Shift+Tab" true;
+    Follow "follow-link" "Follow link under cursor" "Alt+Enter" true;
+    Reading "toggle-reading" "Toggle reading view" "Ctrl+E" true;
+    LivePreview "toggle-live-preview" "Toggle live preview" "" false;
+    Rename "rename" "Rename or move current note" "F2" true;
+    Trash "trash" "Move current note to trash" "" true;
+    DailyNote "daily-note" "Open today's daily note" "" false;
+    Template "insert-template" "Insert template" "" true;
+    Graph "graph" "Open graph view" "Ctrl+G" false;
+    LocalGraph "local-graph" "Open local graph" "" true;
+    Bookmark "bookmark" "Bookmark or remove bookmark" "" true;
+    Bold "bold" "Toggle bold" "Ctrl+B" true;
+    Italic "italic" "Toggle italic" "Ctrl+I" true;
+    Highlight "highlight" "Toggle highlight" "" true;
+    InsertLink "insert-link" "Insert link" "Ctrl+K" true;
+    ToggleTask "toggle-task" "Toggle checkbox" "Ctrl+Enter" true;
+    LeftPanel "left-panel" "Toggle left sidebar" "" false;
+    RightPanel "right-panel" "Toggle right sidebar" "" false;
+    Theme "toggle-theme" "Switch between light and dark" "" false;
+    Plugins "plugins" "Open plugin window" "Ctrl+Shift+P" false;
+    OpenInPlugins "open-in-plugins" "Open current note in plugin window" "" true;
+    OpenOutside "open-outside" "Open current note in default program" "" true;
+    OpenVault "open-vault" "Open another vault" "" false;
+}
+
+impl Info {
+    pub fn keys<'a>(&'a self, settings: &'a Settings) -> &'a str {
+        settings.hotkeys.get(self.id).map_or(self.keys, String::as_str)
+    }
+}
+
+/// Reads keys written as `Ctrl+Shift+F`.
+pub fn parse_keys(text: &str) -> Option<(Modifiers, Key)> {
+    let mut modifiers = Modifiers::NONE;
+    let mut key = None;
+    for part in text.split('+').map(str::trim) {
+        match part.to_ascii_lowercase().as_str() {
+            "ctrl" | "mod" | "cmd" => modifiers |= Modifiers::COMMAND,
+            "shift" => modifiers |= Modifiers::SHIFT,
+            "alt" => modifiers |= Modifiers::ALT,
+            _ if key.is_some() => return None,
+            name => {
+                let first = name.chars().next()?;
+                let name = format!("{}{}", first.to_ascii_uppercase(), &name[first.len_utf8()..]);
+                key = Some(Key::from_name(part).or_else(|| Key::from_name(&name))?);
+            }
+        }
+    }
+    let key = key?;
+    // A plain letter would make it impossible to type.
+    let function = key.name().len() > 1 && key.name().starts_with('F');
+    (function || modifiers.command || modifiers.alt).then_some((modifiers, key))
+}
+
+/// Keys in the order they must be tried: egui lets a shorter combination match while more
+/// modifiers are held.
+pub fn bindings(settings: &Settings) -> Vec<(Modifiers, Key, Command)> {
+    let mut all: Vec<_> = COMMANDS.iter().filter_map(|c| parse_keys(c.keys(settings)).map(|(m, k)| (m, k, c.command))).collect();
+    all.sort_by_key(|(m, ..)| std::cmp::Reverse(m.command as u8 + m.shift as u8 + m.alt as u8));
+    all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_valid_and_unique() {
+        for (i, c) in COMMANDS.iter().enumerate() {
+            assert!(c.keys.is_empty() || parse_keys(c.keys).is_some(), "{}", c.keys);
+            for other in &COMMANDS[i + 1..] {
+                assert!(c.id != other.id && c.command != other.command && (c.keys.is_empty() || c.keys != other.keys), "{}", c.id);
+            }
+        }
+        assert_eq!(parse_keys("shift+ctrl+f"), Some((Modifiers::COMMAND | Modifiers::SHIFT, Key::F)));
+        for bad in ["", "a", "Shift+A", "Ctrl", "Ctrl+A+B", "Ctrl+nope", "é"] {
+            assert_eq!(parse_keys(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn hotkeys_can_be_changed_and_removed() {
+        let mut s = Settings::default();
+        s.hotkeys.insert("graph".into(), "Alt+G".into());
+        s.hotkeys.insert("bold".into(), String::new());
+        let all = bindings(&s);
+        assert!(all.contains(&(Modifiers::ALT, Key::G, Command::Graph)));
+        assert!(!all.iter().any(|b| b.2 == Command::Bold));
+        assert!(all[0].0.command && (all[0].0.shift || all[0].0.alt));
+    }
+}

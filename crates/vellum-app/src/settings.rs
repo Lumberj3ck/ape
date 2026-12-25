@@ -1,0 +1,109 @@
+//! What the user can change. Kept in `~/.config/vellum/settings.json`.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Theme {
+    System,
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    pub text_size: f32,
+    pub line_width: f32,
+    /// Hide Markdown punctuation except on the line being edited.
+    pub live_preview: bool,
+    pub open_in_reading_view: bool,
+    /// Command ids and their keys, where they differ from the usual ones. Empty means none.
+    pub hotkeys: BTreeMap<String, String>,
+    /// By the path of the vault.
+    pub plugins: BTreeMap<PathBuf, Plugins>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plugins {
+    /// Start the plugin window together with the vault.
+    pub start_with_vault: bool,
+    /// Let plugins run programs and use files outside the vault.
+    pub full_access: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            theme: Theme::default(),
+            text_size: 15.5,
+            line_width: 720.0,
+            live_preview: true,
+            open_in_reading_view: false,
+            hotkeys: BTreeMap::new(),
+            plugins: BTreeMap::new(),
+        }
+    }
+}
+
+impl Settings {
+    /// A missing file means the usual settings. A damaged one is an error, so that it is not
+    /// silently replaced.
+    pub fn load(file: &Path) -> io::Result<Settings> {
+        let mut s: Settings = match fs::read(file) {
+            Ok(bytes) => serde_json::from_slice(&bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
+            Err(e) => return Err(e),
+        };
+        s.text_size = if s.text_size.is_finite() { s.text_size.clamp(9.0, 40.0) } else { 15.5 };
+        s.line_width = if s.line_width.is_finite() { s.line_width.clamp(300.0, 4000.0) } else { 720.0 };
+        Ok(s)
+    }
+
+    pub fn save(&self, file: &Path) -> io::Result<()> {
+        write(file, &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+/// Replaces a small file in one step, so that a crash cannot leave half of it.
+pub fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(file.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    let mut temporary = file.as_os_str().to_owned();
+    temporary.push(".vellum-new");
+    fs::write(&temporary, bytes)?;
+    fs::rename(&temporary, file)
+}
+
+pub fn folder() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
+    Some(base.join("vellum"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn survives_missing_partial_and_damaged_files() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("a/settings.json");
+        assert_eq!(Settings::load(&file).unwrap(), Settings::default());
+        let mut s = Settings { theme: Theme::Light, ..Default::default() };
+        s.hotkeys.insert("graph".into(), "Alt+G".into());
+        s.save(&file).unwrap();
+        assert_eq!(Settings::load(&file).unwrap(), s);
+        fs::write(&file, r#"{"text_size": 900, "unknown": 1}"#).unwrap();
+        assert_eq!(Settings::load(&file).unwrap(), Settings { text_size: 40.0, ..Default::default() });
+        fs::write(&file, "{").unwrap();
+        assert!(Settings::load(&file).is_err());
+    }
+}

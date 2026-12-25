@@ -1,4 +1,13 @@
+mod commands;
+mod dates;
 mod editor;
+mod graph;
+mod images;
+mod math;
+mod plugins;
+mod reader;
+mod settings;
+mod theme;
 mod ui;
 mod workspace;
 
@@ -33,7 +42,7 @@ fn main() -> ExitCode {
             _ => vault = Some(PathBuf::from(arg)),
         }
     }
-    let vault = vault.or_else(|| Some(PathBuf::from(fs::read_to_string(last_vault_file()?).ok()?)));
+    let vault = vault.or_else(|| Some(PathBuf::from(fs::read_to_string(settings::folder()?.join("last-vault")).ok()?)));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Vellum")
@@ -46,7 +55,7 @@ fn main() -> ExitCode {
         "vellum",
         options,
         Box::new(move |cc| {
-            let mut app = ui::App::new(&cc.egui_ctx, vault);
+            let mut app = ui::App::new(&cc.egui_ctx, vault, settings::folder().map(|f| f.join("settings.json")));
             app.measure_from = measure.then_some(started);
             Ok(Box::new(app))
         }),
@@ -58,13 +67,4 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-/// Remembers which vault to open next time.
-fn last_vault_file() -> Option<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
-    Some(base.join("vellum/last-vault"))
 }
