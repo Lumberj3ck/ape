@@ -1,6 +1,6 @@
 mod phone;
 
-pub use phone::{Ask, Edit, Field, Message, Phone, secret};
+pub use phone::{Ask, Edit, Field, Message, Phone, keep_in_sight, secret};
 
 use crate::addons::Addons;
 use crate::canvas::{self, Canvas};
@@ -1571,15 +1571,16 @@ fn toast(ctx: &egui::Context, w: &mut Workspace, last: &mut (String, f64), c: &t
     let show = |id: &str, y: f32, icon: char, color, text: &str| {
         let area = egui::Area::new(egui::Id::new(id)).anchor(egui::Align2::RIGHT_TOP, [-16.0, y]).order(egui::Order::Foreground);
         let r = area.show(ctx, |ui| {
-            egui::Frame::popup(ui.style()).fill(c.window).inner_margin(egui::Margin::symmetric(14, 11)).show(ui, |ui| {
+            let frame = egui::Frame::popup(ui.style()).fill(c.window).inner_margin(egui::Margin::symmetric(14, 11)).show(ui, |ui| {
                 ui.set_max_width(360.0);
                 ui.horizontal_top(|ui| {
                     ui.label(RichText::new(icon).font(kit::icon_font(16.0)).color(color));
                     ui.add(egui::Label::new(RichText::new(text).color(c.text)).wrap());
                 });
             });
+            ui.interact(frame.response.rect, ui.id().with("hide"), Sense::click()).on_hover_text("Click to hide").clicked()
         });
-        (r.response.interact(Sense::click()).on_hover_text("Click to hide").clicked(), r.response.rect.bottom())
+        (r.inner, r.response.rect.bottom())
     };
     let mut y = kit::STRIP + 12.0;
     if let Some(e) = &w.error {
@@ -3617,6 +3618,19 @@ mod tests {
         q.finger(&[(24.0, 106.0), (24.0, 106.0)]);
         assert_eq!((q.keyboard(), q.field().from), (Some(true), 0));
 
+        // The line stays visible above the keyboard, also when that comes up.
+        // It still glides from before, and a tap would only stop it.
+        p.frames(150);
+        p.finger(&[(120.0, 780.0), (120.0, 780.0)]);
+        let cursor = |p: &Handset| {
+            let (tab, text) = (workspace(&p.h).tab().unwrap(), p.h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect());
+            text.top() + text.height() * tab.text[..tab.cursor].matches('\n').count() as f32 / tab.text.matches('\n').count() as f32
+        };
+        assert!((600.0..900.0).contains(&cursor(&p)), "{}", cursor(&p));
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 420.0, keyboard: true });
+        p.frames(40);
+        assert!((100.0..892.0 - 420.0).contains(&cursor(&p)), "{}", cursor(&p));
+
         // Closing the keyboard means to go on reading.
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 320.0, keyboard: true });
         assert!(p.h.query_by_label("Checkbox").is_some());
@@ -3710,14 +3724,26 @@ mod tests {
         p.say(Message::Link(config.link()));
         p.loaded();
         assert!(p.h.state().as_ref().unwrap().place.is_none(), "nothing happens without a confirmation");
-        p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Encryption password").scroll_to_me();
-        p.frames(30);
+        let ready = |p: &Handset| !egui_kittest::kittest::NodeT::accesskit_node(&p.h.get_by_label("Save and sync")).is_disabled();
+        assert!(!ready(&p), "nothing may be sent without the password");
         let at = p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Encryption password").rect().center();
         p.finger(&[(at.x, at.y), (at.x, at.y)]);
         p.edit(0, 0, "pass");
         // The keyboard sees dots, and does not learn them.
         let field = p.field();
         assert!(field.secret && field.text.chars().count() == 4 && !field.text.contains('p'), "{field:?}");
+        assert!(ready(&p));
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+        // A field further down is not covered by the keyboard.
+        let secret = |p: &Handset| p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Secret access key").rect();
+        p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Secret access key").scroll_to_me();
+        p.frames(30);
+        let at = secret(&p).center();
+        assert!(at.y > 500.0, "{at}");
+        p.finger(&[(at.x, at.y), (at.x, at.y)]);
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 420.0, keyboard: true });
+        p.frames(40);
+        assert!(secret(&p).bottom() < 892.0 - 420.0 && secret(&p).top() > 100.0, "{}", secret(&p));
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
         p.h.get_by_label("Save and sync").scroll_to_me();
         p.frames(30);

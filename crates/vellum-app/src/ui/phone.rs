@@ -250,6 +250,15 @@ pub fn secret(ui: &Ui, field: &egui::Response) {
     }
 }
 
+/// Scrolls to what is being written when the keyboard leaves less room for it.
+pub fn keep_in_sight(ui: &Ui, id: Id, rect: Rect) {
+    let room = ui.clip_rect().height();
+    let before = ui.ctx().data_mut(|d| std::mem::replace(d.get_temp_mut_or_insert_with(id.with("room"), || room), room));
+    if kit::phone(ui) && before > room + 1.0 {
+        ui.scroll_to_rect(rect.expand2(vec2(0.0, 24.0)), None);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Drawer {
     Left,

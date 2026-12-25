@@ -298,6 +298,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 update(suggestions, tab, env.index);
                 let at = CCursor::new(tab.text[..tab.cursor].chars().count());
                 let line = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
+                crate::ui::keep_in_sight(ui, id, line);
                 popup(ui, tab, suggestions, line);
             }
             (output.response.clicked() && ui.input(|i| i.modifiers.command)).then_some(Outcome::Follow)

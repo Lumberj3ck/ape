@@ -78,6 +78,8 @@ pub struct Form {
     link: String,
     code: bool,
     note: String,
+    /// Whether a link said that a password is needed.
+    sealed: bool,
 }
 
 pub enum Chosen {
@@ -102,6 +104,7 @@ impl Form {
     pub fn read_link(&mut self, link: &str) -> bool {
         let Some((config, sealed)) = Config::from_link(link) else { return false };
         self.place.config = Config { password: mem::take(&mut self.place.config.password), ..config };
+        self.sealed = sealed;
         self.note = if sealed { "Now enter the encryption password of the other device, then sync.".into() } else { "Everything is filled in.".into() };
         self.link.clear();
         true
@@ -124,14 +127,24 @@ impl Form {
             ui.label(RichText::new(&self.note).color(c.accent));
         }
         let config = &mut self.place.config;
+        let sealed = self.sealed;
+        let password = |ui: &mut Ui, config: &mut Config| {
+            let about = if config.password.is_empty() { if sealed { "The one that the other device uses." } else { "Without one, the server can read your notes." } } else { "The same on every device. Nobody can get your notes back from the bucket if it is lost." };
+            kit::wide_setting(ui, "Encryption password", about, |ui| field(ui, &mut config.password, "not encrypted", true, "Encryption password"));
+        };
+        // The only thing that is left to do after a link.
+        if self.sealed {
+            password(ui, config);
+        }
         kit::wide_setting(ui, "Server address", "For R2, the “S3 API” address in the settings of the bucket.", |ui| field(ui, &mut config.endpoint, "https://….r2.cloudflarestorage.com", false, "Server address"));
         kit::wide_setting(ui, "Bucket", "", |ui| field(ui, &mut config.bucket, "notes", false, "Bucket"));
         kit::wide_setting(ui, "Folder in the bucket", "The same on every device. Its name is not encrypted.", |ui| field(ui, &mut config.folder, "", false, "Folder in the bucket"));
         kit::wide_setting(ui, "Region", "Only if the address does not say it.", |ui| field(ui, &mut config.region, "automatic", false, "Region"));
         kit::wide_setting(ui, "Access key", "", |ui| field(ui, &mut config.key, "", false, "Access key"));
         kit::wide_setting(ui, "Secret access key", "", |ui| field(ui, &mut config.secret, "", true, "Secret access key"));
-        let about = if config.password.is_empty() { "Without one, the server can read your notes." } else { "The same on every device. Nobody can get your notes back from the bucket if it is lost." };
-        kit::wide_setting(ui, "Encryption password", about, |ui| field(ui, &mut config.password, "not encrypted", true, "Encryption password"));
+        if !self.sealed {
+            password(ui, config);
+        }
         let mut automatic = !self.place.by_hand;
         if kit::setting(ui, "Sync by itself", "On start, soon after changes, and every few minutes.", |ui| kit::toggle(ui, &mut automatic, "Sync by itself")).changed() {
             self.place.by_hand = !automatic;
@@ -139,7 +152,8 @@ impl Form {
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let ready = self.place.config.is_complete() && running.is_none();
+            // Without the password, it would send notes that the other devices cannot read, but others can.
+            let ready = self.place.config.is_complete() && running.is_none() && !(self.sealed && self.place.config.password.is_empty());
             let name = if saved == Some(&self.place) { "Sync now" } else { "Save and sync" };
             if ui.add_enabled_ui(ready, |ui| kit::primary(ui, name)).inner.clicked() {
                 chosen = Some(Chosen::Save(self.place.clone()));
@@ -188,6 +202,9 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str, hidden: bool, name: &str) -
     let response = ui.add(TextEdit::singleline(text).password(hidden).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(10, 7)));
     if hidden {
         crate::ui::secret(ui, &response);
+    }
+    if response.has_focus() {
+        crate::ui::keep_in_sight(ui, response.id, response.rect);
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
     response.changed()
