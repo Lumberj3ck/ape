@@ -117,7 +117,7 @@ impl Form {
         ui.add(egui::Label::new(RichText::new(about).size(12.0).color(c.dim)).wrap());
         ui.add_space(8.0);
         if saved.is_none() {
-            let changed = kit::wide_setting(ui, "Link from another device", "Fills in everything but the password.", |ui| field(ui, &mut self.link, "vellum://sync#…", false, "Link from another device"));
+            let changed = kit::wide_setting(ui, "Link from another device", "Fills in everything but the password.", |ui| field(ui, &mut self.link, "vellum://sync#…", false, "Link from another device")).changed();
             if changed && !self.link.trim().is_empty() && !self.read_link(&self.link.clone()) {
                 self.note = "That is not a whole link.".into();
             }
@@ -128,9 +128,12 @@ impl Form {
         }
         let config = &mut self.place.config;
         let sealed = self.sealed;
+        let entered = std::cell::Cell::new(false);
         let password = |ui: &mut Ui, config: &mut Config| {
             let about = if config.password.is_empty() { if sealed { "The one that the other device uses." } else { "Without one, the server can read your notes." } } else { "The same on every device. Nobody can get your notes back from the bucket if it is lost." };
-            kit::wide_setting(ui, "Encryption password", about, |ui| field(ui, &mut config.password, "not encrypted", true, "Encryption password"));
+            let hint = if sealed { "" } else { "not encrypted" };
+            let field = kit::wide_setting(ui, "Encryption password", about, |ui| field(ui, &mut config.password, hint, true, "Encryption password"));
+            entered.set(field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         };
         // The only thing that is left to do after a link.
         if self.sealed {
@@ -151,11 +154,11 @@ impl Form {
         }
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             // Without the password, it would send notes that the other devices cannot read, but others can.
             let ready = self.place.config.is_complete() && running.is_none() && !(self.sealed && self.place.config.password.is_empty());
             let name = if saved == Some(&self.place) { "Sync now" } else { "Save and sync" };
-            if ui.add_enabled_ui(ready, |ui| kit::primary(ui, name)).inner.clicked() {
+            if ui.add_enabled_ui(ready, |ui| kit::primary(ui, name)).inner.clicked() || ready && sealed && entered.get() {
                 chosen = Some(Chosen::Save(self.place.clone()));
             }
             if saved.is_some() {
@@ -197,7 +200,7 @@ impl Form {
     }
 }
 
-fn field(ui: &mut Ui, text: &mut String, hint: &str, hidden: bool, name: &str) -> bool {
+fn field(ui: &mut Ui, text: &mut String, hint: &str, hidden: bool, name: &str) -> egui::Response {
     let width = if kit::phone(ui) { ui.available_width() } else { ui.available_width().min(280.0) };
     let response = ui.add(TextEdit::singleline(text).password(hidden).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(10, 7)));
     if hidden {
@@ -207,7 +210,7 @@ fn field(ui: &mut Ui, text: &mut String, hint: &str, hidden: bool, name: &str) -
         crate::ui::keep_in_sight(ui, response.id, response.rect);
     }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
-    response.changed()
+    response
 }
 
 /// A QR code, always dark on white, since some cameras need that.

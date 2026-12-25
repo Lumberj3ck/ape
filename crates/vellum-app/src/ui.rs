@@ -1903,7 +1903,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     let phone = kit::phone(ui);
     let window = ui.ctx().content_rect().size();
     // Below it is the button that pastes.
-    let below = if phone && ui.memory(|m| m.focused().is_some()) { 62.0 } else { 0.0 };
+    let below = if phone && ui.memory(|m| m.focused().is_some()) { 92.0 } else { 0.0 };
     let size = if phone { window - egui::vec2(28.0, 28.0 + below) } else { egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0)) };
     let (all, _) = ui.allocate_exact_size(size, Sense::hover());
     let body = if phone {
@@ -3745,9 +3745,12 @@ mod tests {
         p.frames(40);
         assert!(secret(&p).bottom() < 892.0 - 420.0 && secret(&p).top() > 100.0, "{}", secret(&p));
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
-        p.h.get_by_label("Save and sync").scroll_to_me();
+        p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Encryption password").scroll_to_me();
         p.frames(30);
-        p.tap("Save and sync");
+        let at = p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Encryption password").rect().center();
+        p.finger(&[(at.x, at.y), (at.x, at.y)]);
+        assert!(app(&mut p.h).sync.last.is_none() && app(&mut p.h).place.is_none());
+        p.say(Message::Key(egui::Key::Enter, egui::Modifiers::NONE));
         for _ in 0..500 {
             p.frames(1);
             if app(&mut p.h).sync.last.is_some() {
