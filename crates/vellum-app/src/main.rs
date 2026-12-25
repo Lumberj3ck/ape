@@ -1,4 +1,5 @@
 mod addons;
+mod canvas;
 mod commands;
 mod dates;
 mod editor;

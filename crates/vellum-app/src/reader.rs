@@ -76,6 +76,8 @@ pub enum Click {
     Vault(String),
     Web(String),
     Tag(String),
+    /// A file by its path in the vault, and a part of it or nothing.
+    File(String, String),
     /// The byte offset of a checkbox.
     Task(usize),
 }

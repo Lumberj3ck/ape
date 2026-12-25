@@ -1,4 +1,5 @@
 use crate::addons::Addons;
+use crate::canvas::{self, Canvas};
 use crate::commands::{self, COMMANDS, Command};
 use crate::editor::{self, Editor, Outcome};
 use crate::graph::Graph;
@@ -7,7 +8,7 @@ use crate::plugins::Host;
 use crate::reader::{self, Click, Reader};
 use crate::settings::{Settings, Theme, write};
 use crate::theme::{self, Look};
-use crate::workspace::{RowKind, Workspace};
+use crate::workspace::{RowKind, Workspace, is_canvas};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
 use jiff::ZonedDateTime;
 use std::path::{Path, PathBuf};
@@ -27,6 +28,7 @@ pub struct App {
     /// One for each side of the window.
     editors: [Editor; 2],
     readers: [Reader; 2],
+    canvases: [Canvas; 2],
     split: Option<Split>,
     addons: Addons,
     graph: Option<Graph>,
@@ -137,6 +139,7 @@ impl App {
             dialog: None,
             editors: Default::default(),
             readers: Default::default(),
+            canvases: Default::default(),
             split: None,
             addons: Addons::default(),
             graph: None,
@@ -172,7 +175,7 @@ impl App {
                 self.workspace = Some(w);
                 self.vault_error = None;
                 (self.graph, self.host, self.lists) = (None, None, Lists::default());
-                (self.readers, self.editors, self.split) = Default::default();
+                (self.readers, self.editors, self.canvases, self.split) = Default::default();
                 self.addons = self.find_addons();
                 if start && self.measure_from.is_none() {
                     self.plugins(|_| Ok(()));
@@ -294,7 +297,7 @@ impl App {
                 if let (Some(second), Some(split)) = (second, &self.split) {
                     shown.insert(1 - split.active, second);
                 }
-                let (readers, editors, addons) = (&mut self.readers, &mut self.editors, &mut self.addons);
+                let (readers, editors, canvases, addons) = (&mut self.readers, &mut self.editors, &mut self.canvases, &mut self.addons);
                 ui.columns(shown.len(), |columns| {
                     for (side, (&i, ui)) in shown.iter().zip(columns).enumerate() {
                         let active = i == w.active;
@@ -307,7 +310,9 @@ impl App {
                             ui.vertical_centered(|ui| ui.label(if active { RichText::new(tab.title()).strong() } else { RichText::new(tab.title()).weak() }));
                         }
                         let mut env = reader::Env { addons, root: &w.root, index: &w.index, look: &look };
-                        let outcome = if tab.reading {
+                        let outcome = if tab.is_canvas() {
+                            canvas::show(ui, tab, &mut canvases[side], &mut env, active).map(Action::Click)
+                        } else if tab.reading {
                             reader::show(ui, tab, &mut readers[side], &mut env).map(Action::Click)
                         } else {
                             editor::show(ui, tab, &mut editors[side], &mut env, active, focus).map(|o| match o {
@@ -364,7 +369,7 @@ impl App {
             }
             Action::NewIn(folder) => {
                 self.graph = None;
-                w.create_untitled(&folder);
+                w.create_untitled(&folder, "md");
             }
             Action::Toggle(path) => return w.toggle_folder(&path),
             Action::Activate(i) => {
@@ -392,6 +397,19 @@ impl App {
                     }
                 }
                 Click::Tag(tag) => return self.apply(ctx, Action::Overlay(OverlayKind::Tag(tag))),
+                Click::File(path, part) => {
+                    if w.index.find(&path).is_none() {
+                        w.error = Some(format!("{path} is not in the vault"));
+                    } else {
+                        let action = open(w, &path);
+                        self.apply(ctx, action);
+                        let w = self.workspace.as_mut().unwrap();
+                        if let Some(tab) = w.tabs.get_mut(w.active).filter(|t| t.path == path) {
+                            tab.jump = canvas::part(tab, &part).or(tab.jump);
+                        }
+                    }
+                    return;
+                }
                 Click::Task(at) => {
                     if let Some(tab) = w.tabs.get_mut(w.active) {
                         tab.toggle_task(at);
@@ -399,7 +417,7 @@ impl App {
                 }
             },
             Action::Outside(path) => {
-                if path.ends_with(".canvas") || path.ends_with(".base") {
+                if path.ends_with(".base") {
                     self.plugins(|h| h.open(&path));
                 } else if let Err(e) = launch(w.root.join(&path).as_os_str()) {
                     w.error = Some(format!("Could not open {path}: {e}"));
@@ -460,6 +478,7 @@ impl App {
             Command::Palette => overlay(OverlayKind::Palette),
             Command::Switcher => overlay(OverlayKind::Switcher),
             Command::Search => overlay(OverlayKind::Search),
+            Command::Reading | Command::Template if w.tabs[active].is_canvas() => return,
             Command::Template => overlay(OverlayKind::Template),
             Command::Split => {
                 self.graph = None;
@@ -478,6 +497,10 @@ impl App {
             Command::Rename => Action::Dialog(Dialog::Rename { from: path.clone(), to: path, started: false }),
             Command::Trash => Action::Dialog(Dialog::Trash(path)),
             Command::NewNote => Action::NewIn(String::new()),
+            Command::NewCanvas => {
+                self.graph = None;
+                return w.create_untitled("", "canvas");
+            }
             Command::Close => Action::Close(active),
             Command::NextTab => Action::Activate((active + 1) % count),
             Command::PreviousTab => Action::Activate((active + count - 1) % count),
@@ -522,7 +545,7 @@ impl App {
             }
             Command::Bold | Command::Italic | Command::Highlight | Command::InsertLink | Command::ToggleTask => {
                 let tab = &mut w.tabs[active];
-                if tab.reading || self.graph.is_some() {
+                if tab.reading || tab.is_canvas() || self.graph.is_some() {
                     return;
                 }
                 match command {
@@ -614,7 +637,7 @@ fn launch(what: &std::ffi::OsStr) -> std::io::Result<()> {
 
 fn open(w: &Workspace, path: &str) -> Action {
     match w.index.find(path) {
-        Some(i) if w.index.entries[i].note.is_none() => Action::Outside(path.to_owned()),
+        Some(i) if w.index.entries[i].note.is_none() && !is_canvas(path) => Action::Outside(path.to_owned()),
         _ => Action::Open(path.to_owned(), None),
     }
 }
@@ -801,7 +824,7 @@ fn status(ui: &mut Ui, w: &Workspace, lists: &Lists, host: Option<&Host>, action
             ui.weak(notice);
         }
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if let Some(tab) = w.tab() {
+            if let Some(tab) = w.tab().filter(|t| !t.is_canvas()) {
                 ui.weak(format!("{} characters", lists.count.3));
                 ui.weak(format!("{} words", lists.count.2));
                 let mode = if tab.reading { "Reading" } else { "Editing" };
@@ -886,7 +909,9 @@ impl Dialog {
                     input(ui, to, started, start..end);
                     let to = to.trim().to_owned();
                     // Losing the extension would turn a note into something else.
-                    let to = if from.ends_with(".md") && !to.ends_with(".md") { format!("{to}.md") } else { to };
+                    // Without it, the file would no longer open here.
+                    let missing = [".md", ".canvas"].into_iter().find(|e| from.ends_with(e) && !to.ends_with(e));
+                    let to = format!("{to}{}", missing.unwrap_or_default());
                     answer(ui, "Rename", Action::Rename(from.clone(), to));
                 }
                 Dialog::Folder { name, started } => {
@@ -1201,7 +1226,7 @@ mod tests {
 
     fn start_at(root: &Path, size: [f32; 2], scale: f32) -> Test {
         let root = root.to_owned();
-        let mut h = Harness::builder().with_size(size).with_pixels_per_point(scale).wgpu().build_ui_state(
+        let mut h = Harness::builder().with_step_dt(1.0 / 60.0).with_size(size).with_pixels_per_point(scale).wgpu().build_ui_state(
             move |ui, app: &mut Option<App>| {
                 app.get_or_insert_with(|| App::new(ui.ctx(), Some(root.clone()), None)).show(ui);
             },
@@ -1453,6 +1478,116 @@ mod tests {
         assert_eq!((sides(&mut h), workspace(&h).tabs.len()), (None, 1));
     }
 
+    fn mouse(h: &mut Test, at: egui::Pos2, pressed: bool) {
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+
+    fn click(h: &mut Test, at: egui::Pos2, times: usize) {
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        for pressed in [true, false].repeat(times) {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+        }
+        h.run_steps(4);
+    }
+
+    #[test]
+    fn canvas() {
+        let d = vault();
+        fs::write(d.path().join("Plan.canvas"), canvas::tests::SAMPLE).unwrap();
+        let mut h = start(d.path());
+        until(&mut h, |w| w.index.find("Plan.canvas").is_some());
+        let go = |h: &mut Test, path: &str| {
+            let action = open(workspace(h), path);
+            let ctx = h.ctx.clone();
+            app(h).apply(&ctx, action);
+            h.run_steps(4);
+        };
+        go(&mut h, "Plan.canvas");
+        assert_eq!(workspace(&h).tab().unwrap().title(), "Plan");
+        let json = |h: &Test| serde_json::from_str::<serde_json::Value>(&workspace(h).tab().unwrap().text).unwrap();
+        // The window is large enough to show it at its full size, or nearly.
+        let find = |h: &Test, text: &str| h.get_by_label_contains(text).rect().center();
+        assert_eq!(workspace(&h).tab().unwrap().text, canvas::tests::SAMPLE);
+        let fit = find(&h, "Fit");
+        // Bold and other commands for text do not touch it.
+        press(&mut h, Modifiers::COMMAND, Key::B);
+        assert_eq!(workspace(&h).tab().unwrap().text, canvas::tests::SAMPLE);
+
+        // A new card, from a double click on an empty place.
+        let empty = fit + egui::vec2(-60.0, 60.0);
+        click(&mut h, empty, 2);
+        type_text(&mut h, "new ");
+        type_text(&mut h, "card");
+        assert_eq!(json(&h)["nodes"][3]["text"], "new card");
+        click(&mut h, empty + egui::vec2(-300.0, 0.0), 1);
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(json(&h)["nodes"][3]["text"], "");
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(workspace(&h).tab().unwrap().text, canvas::tests::SAMPLE);
+        press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+        assert_eq!(json(&h)["nodes"].as_array().unwrap().len(), 4);
+
+        // Moving it, then deleting it.
+        let before = json(&h)["nodes"][3]["x"].as_i64().unwrap();
+        mouse(&mut h, empty, true);
+        for step in 1..=5 {
+            h.event(egui::Event::PointerMoved(empty - egui::vec2(20.0 * step as f32, 0.0)));
+            h.run_steps(1);
+        }
+        mouse(&mut h, empty - egui::vec2(100.0, 0.0), false);
+        h.run_steps(2);
+        assert!(json(&h)["nodes"][3]["x"].as_i64().unwrap() <= before - 90, "{} {before}", json(&h)["nodes"][3]["x"]);
+        press(&mut h, Modifiers::NONE, Key::Delete);
+        assert_eq!(json(&h)["nodes"].as_array().unwrap().len(), 3);
+
+        // It is saved like a note, and follows a file that is renamed.
+        app(&mut h).workspace.as_mut().unwrap().rename("Projects/Engine.md", "Motor.md");
+        h.run_steps(2);
+        let saved = fs::read_to_string(d.path().join("Plan.canvas")).unwrap();
+        assert_eq!(saved, canvas::tests::SAMPLE.replace("Projects/Engine.md", "Motor.md"));
+        until(&mut h, |w| w.tab().is_some_and(|t| t.text == saved));
+
+        // One that is damaged stays as it is.
+        fs::write(d.path().join("Bad.canvas"), "{\"nodes\":[").unwrap();
+        app(&mut h).workspace.as_mut().unwrap().scan();
+        until(&mut h, |w| w.index.find("Bad.canvas").is_some());
+        go(&mut h, "Bad.canvas");
+        click(&mut h, empty, 2);
+        type_text(&mut h, "x");
+        assert!(!workspace(&h).tab().unwrap().dirty);
+    }
+
+    #[test]
+    fn live_preview_can_be_used() {
+        let d = vault();
+        fs::write(d.path().join("L.md"), "first\n\n- [ ] task\n\n> [!tip] Go to\n> [[Projects/Engine|the engine]]\n").unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("L.md", None);
+        h.run_steps(4);
+        type_text(&mut h, "#ta");
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        assert!(workspace(&h).tab().unwrap().text.starts_with("#tag/nestedfirst"));
+        type_text(&mut h, " [[Welcome#lin");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert!(workspace(&h).tab().unwrap().text.starts_with("#tag/nested [[Welcome#Links]]first"));
+        let start = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect().min;
+        let line = 23.0;
+        click(&mut h, start + egui::vec2(12.0, line * 2.5), 1);
+        assert!(workspace(&h).tab().unwrap().text.contains("- [x] task"));
+        click(&mut h, start + egui::vec2(40.0, line * 4.0 + 58.0), 1);
+        assert_eq!(workspace(&h).tab().unwrap().path, "Projects/Engine.md");
+        // Clicking its background instead shows the source.
+        app(&mut h).workspace.as_mut().unwrap().open("L.md", None);
+        h.run_steps(3);
+        click(&mut h, start + egui::vec2(400.0, line * 4.0 + 58.0), 1);
+        let tab = workspace(&h).tab().unwrap();
+        assert!(tab.cursor >= tab.text.find("> [!tip]").unwrap(), "{}", tab.cursor);
+    }
+
     /// `VELLUM_SHOTS=dir cargo test screenshots -- --ignored` renders the window to PNG files.
     #[test]
     #[ignore = "writes images for a person to look at"]
@@ -1499,6 +1634,12 @@ mod tests {
         command(&mut h, "light dark");
         h.run_steps(3);
         h.render().unwrap().save(out.join("reading-light.png")).unwrap();
+        fs::write(d.path().join("Plan.canvas"), canvas::tests::SAMPLE).unwrap();
+        app(&mut h).workspace.as_mut().unwrap().open("Plan.canvas", None);
+        for _ in 0..4 {
+            click(&mut h, egui::pos2(500.0, 500.0), 1);
+        }
+        h.render().unwrap().save(out.join("canvas.png")).unwrap();
         press(&mut h, Modifiers::COMMAND, Key::Comma);
         h.run_steps(3);
         h.render().unwrap().save(out.join("settings.png")).unwrap();

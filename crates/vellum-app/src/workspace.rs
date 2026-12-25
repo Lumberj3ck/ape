@@ -1,5 +1,6 @@
 //! An open vault: tabs, saving, and background work. Contains no drawing code.
 
+use crate::canvas;
 use crate::dates;
 use crate::settings::write as write_file;
 use serde_json::{Value, json};
@@ -42,7 +43,12 @@ pub struct Tab {
 impl Tab {
     pub fn title(&self) -> &str {
         let file = self.path.rsplit('/').next().unwrap_or(&self.path);
-        &file[..file.len() - 3]
+        file.rsplit_once('.').map_or(file, |(name, _)| name)
+    }
+
+    /// Whether it is a drawing in JSON rather than Markdown.
+    pub fn is_canvas(&self) -> bool {
+        is_canvas(&self.path)
     }
 
     /// Call after changing `text`.
@@ -105,10 +111,16 @@ impl Tab {
     }
 
     fn refresh(&mut self) {
-        self.note = parse(&self.text);
-        self.spans = spans(&self.text);
+        if !self.is_canvas() {
+            self.note = parse(&self.text);
+            self.spans = spans(&self.text);
+        }
         self.version += 1;
     }
+}
+
+pub fn is_canvas(path: &str) -> bool {
+    path.ends_with(".canvas")
 }
 
 /// The bullet or number that starts a list item, after any indentation. Empty where there is
@@ -474,6 +486,10 @@ impl Workspace {
                     tab.jump = locate(&tab.note, &tab.text, subpath);
                 }
             }
+            Some(i) if is_canvas(&self.index.entries[i].path) => {
+                let path = self.index.entries[i].path.clone();
+                self.open(&path, None);
+            }
             Some(i) => return Some(self.index.entries[i].path.clone()),
             None if from.is_none() || !self.loaded => {
                 self.error = Some("The vault is still being indexed; try again in a moment".into());
@@ -519,13 +535,31 @@ impl Workspace {
         if let Some((path, why)) = report.failed.first() {
             self.error = Some(format!("Links in {} notes could not be updated, for example {path}: {why}", report.failed.len()));
         }
-        match report.updated.len() {
+        let on_canvases = self.update_canvases(&moved);
+        match report.updated.len() + on_canvases {
             0 => {}
-            1 => self.notice = Some("Updated links in 1 note".into()),
-            n => self.notice = Some(format!("Updated links in {n} notes")),
+            1 => self.notice = Some("Updated links in 1 file".into()),
+            n => self.notice = Some(format!("Updated links in {n} files")),
         }
         self.refresh_now();
         self.reload_changed();
+    }
+
+    /// Corrects the paths on canvases after something moved. Returns how many changed.
+    fn update_canvases(&mut self, moved: &dyn Fn(&str) -> Option<String>) -> usize {
+        let mut changed = 0;
+        for entry in self.index.entries.iter().filter(|e| is_canvas(&e.path)) {
+            let path = self.root.join(moved(&entry.path).unwrap_or_else(|| entry.path.clone()));
+            let result = load(&path).map_err(SaveError::from).and_then(|(text, stamp)| match canvas::renamed(&text, moved) {
+                Some(new) => save(&path, &new, Some(stamp)).map(|_| 1),
+                None => Ok(0),
+            });
+            match result {
+                Ok(n) => changed += n,
+                Err(e) => self.error = Some(format!("The cards in {} could not be updated: {e}", entry.path)),
+            }
+        }
+        changed
     }
 
     /// Moves a file or folder to the desktop's trash.
@@ -627,7 +661,7 @@ impl Workspace {
             Ok((text, _)) => text,
             Err(e) => return self.error = Some(format!("Could not read the template {path}: {e}")),
         };
-        let Some(tab) = self.tabs.get_mut(self.active) else { return };
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|t| !t.is_canvas()) else { return };
         let text = fill_template(&template, tab.title(), &|f| dates::format(now, f));
         let at = tab.selection.clone();
         let end = at.start + text.len();
@@ -708,9 +742,19 @@ impl Workspace {
                 let tab = &self.tabs[self.active];
                 let link = match (self.index.find(&path), self.index.find(&tab.path)) {
                     (Some(target), Some(from)) => link_to(&self.index, target, from),
-                    _ => path,
+                    _ => path.clone(),
                 };
                 let tab = &mut self.tabs[self.active];
+                if tab.is_canvas() {
+                    match canvas::with_file(&tab.text, &path) {
+                        Ok(text) => {
+                            tab.text = text;
+                            tab.edited();
+                        }
+                        Err(e) => self.error = Some(format!("This canvas cannot be read: {e}")),
+                    }
+                    return;
+                }
                 let (at, text) = (tab.selection.end, format!("![[{link}]]"));
                 tab.replace(at..at, &text, at + text.len()..at + text.len());
             }
@@ -758,18 +802,21 @@ impl Workspace {
                 self.scan();
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                self.open(&format!("{}.md", name.trim().trim_end_matches(".md")), None);
+                let name = name.trim();
+                let path = if is_note(name) || is_canvas(name) { name.to_owned() } else { format!("{name}.md") };
+                self.open(&path, None);
             }
             Err(e) => self.error = Some(format!("Could not create “{name}”: {e}")),
         }
     }
 
-    pub fn create_untitled(&mut self, folder: &str) {
+    pub fn create_untitled(&mut self, folder: &str, extension: &str) {
         let folder = if folder.is_empty() { String::new() } else { format!("{folder}/") };
         for n in 0.. {
             let name = if n == 0 { format!("{folder}Untitled") } else { format!("{folder}Untitled {n}") };
-            if !self.root.join(format!("{name}.md")).exists() {
-                return self.create(&name);
+            let path = format!("{name}.{extension}");
+            if !self.root.join(&path).exists() {
+                return self.create(&path);
             }
         }
     }
@@ -997,7 +1044,7 @@ mod tests {
             (w.tab().unwrap().path.clone(), w.tab().unwrap().jump, w.error.clone())
         };
         assert_eq!(follow(3), ("B.md".into(), Some(7), None));
-        assert_eq!(follow(15), ("sub/New.md".into(), Some(0), None));
+        assert_eq!(follow(15), ("sub/New.md".into(), None, None));
         let (path, _, error) = follow(28);
         assert!(path == "A.md" && error.is_some());
         assert!(!d.path().parent().unwrap().join("out.md").exists());
@@ -1045,7 +1092,7 @@ mod tests {
         w.rename("f", "g/h");
         w.rename("g/h/Old.md", "New.md");
         settle(&mut w);
-        assert_eq!((w.error.as_deref(), w.notice.as_deref()), (None, Some("Updated links in 1 note")));
+        assert_eq!((w.error.as_deref(), w.notice.as_deref()), (None, Some("Updated links in 1 file")));
         assert_eq!(w.tabs[1].text, "[[New]] more");
         assert_eq!(fs::read_to_string(d.path().join("A.md")).unwrap(), "[[New]] more");
         assert_eq!(w.tabs[0].path, "New.md");
