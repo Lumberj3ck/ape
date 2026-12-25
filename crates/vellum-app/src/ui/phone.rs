@@ -561,6 +561,9 @@ impl App {
         touch::begin(&ctx, Some(screen).filter(|_| !covered && (drawer.is_some() || !graph && !canvas)));
         // Behind the edges as well, up to the end of the screen.
         ui.painter().rect_filled(ctx.viewport_rect(), 0.0, c.side);
+        // What covers the app leaves out the edges, which have to look as dark.
+        let shade = if covered { 100.0 } else { 110.0 * ctx.animate_bool_with_time(Id::new("edges"), drawer.is_some(), 0.16) };
+        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, egui::Color32::from_black_alpha(shade as u8));
         // The toolkit leaves the edges to the app.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(screen));
         let bar = |id: &'static str, top: bool| (if top { egui::Panel::top(id) } else { egui::Panel::bottom(id) }).exact_size(50.0).resizable(false).frame(egui::Frame::new().fill(c.side).inner_margin(egui::Margin::symmetric(4, 0)));
@@ -586,7 +589,7 @@ impl App {
             }
             self.notes(ui, look, None, actions);
         });
-        if typing && !editing {
+        if typing && !editing && self.phone.as_ref().unwrap().typing.field.is_some() {
             self.paste_button(&ctx);
         }
         self.drawer(&ctx, screen, look, actions);
@@ -789,6 +792,7 @@ impl App {
             }
             let rect = Rect::from_min_size(pos2(left, screen.top()), vec2(wide, screen.height()));
             let shown = area("drawer").fixed_pos(rect.min).show(ctx, |ui| {
+                ui.set_clip_rect(whole);
                 ui.set_min_size(rect.size());
                 let edge = if side == Drawer::Left { Rect::from_min_max(pos2(whole.left(), whole.top()), pos2(rect.right(), whole.bottom())) } else { Rect::from_min_max(pos2(rect.left(), whole.top()), whole.max) };
                 ui.painter().rect_filled(edge, 0.0, c.side);

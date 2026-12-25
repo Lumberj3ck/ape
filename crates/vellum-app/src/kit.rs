@@ -204,7 +204,7 @@ pub fn setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mu
     let space = ui.available_rect_before_wrap();
     let font = |size| FontId::proportional(size);
     let title = ui.painter().layout(name.to_owned(), font(14.0), c.text, space.width() * 0.62);
-    let about = (!about.is_empty()).then(|| ui.painter().layout(about.to_owned(), font(12.0), c.dim, space.width() * 0.58));
+    let about = (!about.is_empty()).then(|| ui.painter().layout(about.to_owned(), font(12.0), c.dim, space.width() * 0.52));
     let high = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y + 4.0);
     // What changes it is in the middle of its text, however long that is.
     let (rect, _) = ui.allocate_exact_size(vec2(space.width(), high.max(28.0)), Sense::hover());
