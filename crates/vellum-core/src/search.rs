@@ -129,8 +129,8 @@ impl Query {
     fn matches(&self, e: &Entry, text: &str, place: &Place, hits: &mut Vec<usize>) -> bool {
         let note = e.note.as_ref();
         match self {
+            Query::All(all) => all.iter().all(|q| q.matches(e, text, place, hits)),
             // Every part is tried, so that all of them are shown.
-            Query::All(all) => all.iter().fold(true, |ok, q| ok && q.matches(e, text, place, hits)),
             Query::Any(all) => all.iter().fold(false, |ok, q| q.matches(e, text, place, hits) || ok),
             Query::Not(q) => !q.matches(e, text, place, &mut Vec::new()),
             Query::Text(r) => {
@@ -390,6 +390,15 @@ fn snippet(text: &str, offset: usize, line_end: usize) -> String {
     let to = text[offset..line_end].char_indices().nth(120).map_or(line_end, |(i, _)| offset + i);
     let (pre, post) = (if from > line_start { "…" } else { "" }, if to < line_end { "…" } else { "" });
     format!("{pre}{}{post}", text[from..to].trim())
+}
+
+/// Where a text occurs, no matter the case.
+pub fn find_all(text: &str, words: &str) -> Vec<Range<usize>> {
+    if words.is_empty() {
+        return Vec::new();
+    }
+    let regex = RegexBuilder::new(&regex::escape(words)).case_insensitive(true).build();
+    regex.map_or(Vec::new(), |r| r.find_iter(text).map(|m| m.range()).collect())
 }
 
 /// Ranks notes and attachments by fuzzy match on path and aliases, best first.

@@ -282,11 +282,16 @@ fn cache_file(root: &Path) -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".cache")))?;
+    Some(base.join("vellum").join(format!("{}.idx", vault_id(root))))
+}
+
+/// A name for what is kept about a vault outside of it.
+pub fn vault_id(root: &Path) -> String {
     // FNV-1a: std's hasher may change between Rust releases.
     let hash = root.to_string_lossy().bytes().fold(0xcbf29ce484222325u64, |h, b| {
         (h ^ b as u64).wrapping_mul(0x100000001b3)
     });
-    Some(base.join("vellum").join(format!("{hash:016x}.idx")))
+    format!("{hash:016x}")
 }
 
 #[cfg(test)]

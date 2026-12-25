@@ -119,10 +119,19 @@ pub fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 pub fn folder() -> Option<PathBuf> {
-    let base = env::var_os("XDG_CONFIG_HOME")
+    base("XDG_CONFIG_HOME", ".config")
+}
+
+/// For what is worth keeping, but not a setting.
+pub fn data_folder() -> Option<PathBuf> {
+    base("XDG_DATA_HOME", ".local/share")
+}
+
+fn base(variable: &str, usual: &str) -> Option<PathBuf> {
+    let base = env::var_os(variable)
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(".config")))?;
+        .or_else(|| Some(PathBuf::from(env::var_os("HOME")?).join(usual)))?;
     Some(base.join("vellum"))
 }
 

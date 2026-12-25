@@ -22,6 +22,11 @@ pub struct Editor {
     heights: HashMap<u64, f32>,
     memory: Memory,
     suggestions: Option<Suggestions>,
+    /// What a search in this note found, in order, and the match it is at.
+    pub found: Vec<Range<usize>>,
+    pub current: Option<Range<usize>>,
+    /// Set to scroll to the current match.
+    pub reveal: bool,
 }
 
 /// The styled text from the last frame, so that an unchanged note is not styled again.
@@ -86,15 +91,30 @@ pub enum Outcome {
 }
 
 pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, active: bool, focus: bool) -> Option<Outcome> {
-    let Editor { styled, parts, heights, memory, suggestions } = state;
+    let Editor { styled, parts, heights, memory, suggestions, found, current, reveal } = state;
     let look = env.look;
     let id = egui::Id::new(("editor", &tab.path));
+    // What a command changed since the last frame can be undone on its own.
+    if let Some(old) = styled.as_ref().filter(|s| s.key.0 == id && s.key.1 != tab.version && s.job.text != tab.text)
+        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
+    {
+        let mut undoer = state.undoer();
+        undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), old.job.text.clone()));
+        state.set_undoer(undoer);
+        state.store(ui.ctx(), id);
+    }
     let focused = ui.memory(|m| m.has_focus(id));
     if focused {
         keys(ui, tab, suggestions);
     }
     // The lines being edited show their Markdown.
-    let shown = if focused || !look.live { tab.line(tab.selection.start.min(tab.text.len())).start..tab.line(tab.selection.end.min(tab.text.len())).end } else { usize::MAX..usize::MAX };
+    let shown = if focused || !look.live {
+        tab.line(tab.selection.start.min(tab.text.len())).start..tab.line(tab.selection.end.min(tab.text.len())).end
+    } else if let Some(m) = current.as_ref().filter(|m| tab.text.is_char_boundary(m.start) && tab.text.is_char_boundary(m.end)) {
+        tab.line(m.start).start..tab.line(m.end).end
+    } else {
+        usize::MAX..usize::MAX
+    };
     let version = (id, tab.version);
     let markdown = !tab.is_plain();
     let live = look.live && markdown;
@@ -203,6 +223,20 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             } else if active && focus {
                 output.response.request_focus();
             }
+            mark_found(ui, tab, found, current.as_ref(), &output, look);
+            if std::mem::take(reveal) && let Some(m) = current {
+                let at = CCursor::new(tab.text[..tab.text.floor_char_boundary(m.start)].chars().count());
+                ui.scroll_to_rect(output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2()), Some(egui::Align::Center));
+            }
+            // As in other text, but with a key held, since the mouse is often over the text by chance.
+            if output.response.hovered() && ui.input(|i| i.modifiers.command) && let Some(p) = output.response.hover_pos() {
+                let place = byte_offset(&tab.text, output.galley.cursor_from_pos(p - output.galley_pos).index.0) as u32;
+                if let Some(link) = tab.note.links.iter().find(|l| (l.offset..l.end).contains(&place)) {
+                    let target = format!("{}{}", link.target, link.subpath.as_ref().map_or(String::new(), |s| format!("#{s}")));
+                    let from = env.index.find(&tab.path);
+                    reader::preview(&output.response, &target, env, memory, from);
+                }
+            }
             let pointer = Pointer { at: output.response.hover_pos(), clicked: output.response.clicked() };
             let click = draw(ui, tab, styled, heights, memory, env, &output, width, pointer);
             if let Some(click) = click {
@@ -223,6 +257,34 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         .inner
     })
     .inner
+}
+
+/// Colours what a search found.
+fn mark_found(ui: &Ui, tab: &Tab, found: &[Range<usize>], current: Option<&Range<usize>>, output: &egui::text_edit::TextEditOutput, look: &Look) {
+    if found.is_empty() {
+        return;
+    }
+    let mut left = found.iter().peekable();
+    let mut start = 0;
+    for row in &output.galley.rows {
+        let rest = &tab.text[start..];
+        let end = start + rest.char_indices().nth(row.char_count_including_newline().0).map_or(rest.len(), |(i, _)| i);
+        let rect = row.rect().translate(output.galley_pos.to_vec2());
+        while let Some(m) = left.peek().filter(|m| m.start < end) {
+            if ui.is_rect_visible(rect) && let Some(before) = tab.text.get(start..m.start.max(start)) && let Some(inside) = tab.text.get(m.start.max(start)..m.end.min(end)) {
+                let from = before.chars().count();
+                let x = |chars: usize| rect.left() + row.x_offset(chars.into());
+                let area = egui::Rect::from_x_y_ranges(x(from)..=x(from + inside.trim_end_matches('\n').chars().count()), rect.y_range());
+                let strength = if current == Some(*m) { 0.55 } else { 0.25 };
+                ui.painter().rect_filled(area.expand2(egui::vec2(1.0, 0.0)), 2.0, look.colors.accent.gamma_multiply(strength));
+            }
+            if m.end > end {
+                break;
+            }
+            left.next();
+        }
+        start = end;
+    }
 }
 
 /// Draws parts, bullets and checkboxes in the room left for them.

@@ -2,12 +2,13 @@ use crate::addons::Addons;
 use crate::canvas::{self, Canvas};
 use crate::commands::{self, COMMANDS, Command};
 use crate::editor::{self, Editor, Outcome};
+use crate::find::Find;
 use crate::graph::Graph;
 use crate::images::is_picture;
 use crate::plugins::Host;
 use crate::props::{self, Form};
 use crate::reader::{self, Click, Reader};
-use crate::settings::{OpenTab, Session, Settings, Theme, save_session, sessions, write};
+use crate::settings::{data_folder, OpenTab, Session, Settings, Theme, save_session, sessions, write};
 use crate::theme::{self, Look};
 use crate::workspace::{RowKind, Workspace, has_view};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
@@ -15,7 +16,7 @@ use jiff::ZonedDateTime;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
-use vellum_core::{Index, fuzzy};
+use vellum_core::{Index, fuzzy, link_to, vault_id};
 
 pub struct App {
     pub workspace: Option<Workspace>,
@@ -31,6 +32,7 @@ pub struct App {
     readers: [Reader; 2],
     canvases: [Canvas; 2],
     form: Form,
+    find: Find,
     split: Option<Split>,
     /// As it was last written.
     session: Session,
@@ -86,6 +88,7 @@ enum OverlayKind {
     Search,
     Template,
     Tag(String),
+    Versions,
 }
 
 enum Dialog {
@@ -116,6 +119,7 @@ enum Action {
     Trash(String),
     Folder(String),
     Template(String),
+    Restore(PathBuf),
     PluginCommand(String),
     AddonCommand(String),
     Vault(PathBuf),
@@ -145,6 +149,7 @@ impl App {
             readers: Default::default(),
             canvases: Default::default(),
             form: Form::default(),
+            find: Find::default(),
             split: None,
             session: Session::default(),
             addons: Addons::default(),
@@ -177,6 +182,10 @@ impl App {
                     eprintln!("vellum: could not remember this vault: {e}");
                 }
                 w.open_reading = self.settings.open_in_reading_view;
+                if !cfg!(test) {
+                    w.versions = data_folder().map(|f| f.join("versions").join(vault_id(&w.root)));
+                }
+                self.find = Find::default();
                 let start = self.settings.plugins.get(&w.root).is_some_and(|p| p.start_with_vault);
                 self.vault_error = None;
                 (self.graph, self.host, self.lists) = (None, None, Lists::default());
@@ -323,6 +332,15 @@ impl App {
         egui::CentralPanel::default().show(ui, |ui| {
             tabs(ui, w, self.graph.is_some(), &mut actions);
             messages(ui, w, &mut actions);
+            let side = self.split.as_ref().map_or(0, |s| s.active);
+            let active = w.active;
+            if self.graph.is_none()
+                && self.find.shown
+                && let Some(tab) = w.tabs.get_mut(active).filter(|t| !t.is_canvas() && !t.reading)
+                && self.find.show(ui, tab, &mut self.editors[side])
+            {
+                self.focus_editor = true;
+            }
             if let Some(graph) = &mut self.graph {
                 let current = w.tab().map(|t| t.path.as_str());
                 if let Some(path) = graph.show(ui, &w.index, current, &look) {
@@ -477,6 +495,7 @@ impl App {
             Action::Trash(path) => w.trash(&path),
             Action::Folder(name) => w.create_folder(&name),
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
+            Action::Restore(file) => w.restore(&file),
             Action::AddonCommand(id) => {
                 if let Err(e) = self.addons.run_command(&id, w) {
                     w.error = Some(format!("The add-on could not do that. {e}"));
@@ -525,6 +544,52 @@ impl App {
             Command::Reading if w.tabs[active].is_canvas() => return,
             Command::Template if w.tabs[active].is_plain() => return,
             Command::Template => overlay(OverlayKind::Template),
+            Command::Versions => overlay(OverlayKind::Versions),
+            Command::Find | Command::Replace => {
+                let tab = &mut w.tabs[active];
+                if tab.is_canvas() {
+                    return;
+                }
+                self.graph = None;
+                tab.reading = false;
+                self.focus_editor = false;
+                return self.find.open(tab, command == Command::Replace);
+            }
+            Command::RandomNote => {
+                let notes: Vec<_> = w.index.entries.iter().filter(|e| e.note.is_some() && e.path != path).collect();
+                if notes.is_empty() {
+                    return;
+                }
+                let at = ZonedDateTime::now().timestamp().as_nanosecond() as usize / 1000 % notes.len();
+                Action::Open(notes[at].path.clone(), None)
+            }
+            Command::UniqueNote => {
+                self.graph = None;
+                w.create_with(&ZonedDateTime::now().strftime("%Y%m%d%H%M").to_string(), "");
+                return;
+            }
+            Command::Duplicate if w.tabs[active].is_plain() => return w.notice = Some("Only notes can be copied".into()),
+            Command::Duplicate => {
+                let text = w.tabs[active].text.clone();
+                w.create_with(path.trim_end_matches(".md"), &text);
+                return;
+            }
+            Command::Extract => return w.extract(),
+            Command::CopyLink => {
+                let link = w.index.find(&path).map_or(path.clone(), |i| link_to(&w.index, i, i));
+                ctx.copy_text(format!("[[{link}]]"));
+                return w.notice = Some("Copied".into());
+            }
+            Command::LineUp | Command::LineDown | Command::DeleteLine => {
+                let tab = &mut w.tabs[active];
+                if !tab.reading && !tab.is_canvas() && self.graph.is_none() {
+                    match command {
+                        Command::DeleteLine => tab.delete_lines(),
+                        _ => tab.move_lines(command == Command::LineUp),
+                    }
+                }
+                return;
+            }
             Command::Split => {
                 self.graph = None;
                 // The note moves to another column, which has no keyboard focus yet.
@@ -592,7 +657,7 @@ impl App {
                 self.graph = if self.graph.is_some() && around.is_none() { None } else { Some(Graph::new(w.index.clone(), around)) };
                 return;
             }
-            Command::Bold | Command::Italic | Command::Highlight | Command::InsertLink | Command::ToggleTask => {
+            Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Code | Command::InsertLink | Command::ToggleTask => {
                 let tab = &mut w.tabs[active];
                 if tab.reading || tab.is_plain() || self.graph.is_some() {
                     return;
@@ -601,6 +666,8 @@ impl App {
                     Command::Bold => tab.toggle_mark("**"),
                     Command::Italic => tab.toggle_mark("*"),
                     Command::Highlight => tab.toggle_mark("=="),
+                    Command::Strike => tab.toggle_mark("~~"),
+                    Command::Code => tab.toggle_mark("`"),
                     Command::ToggleTask => tab.toggle_task(tab.cursor),
                     _ => {
                         let at = tab.selection.clone();
@@ -1159,6 +1226,7 @@ impl Overlay {
                     OverlayKind::Switcher => "Find or create a note…",
                     OverlayKind::Search => "Search in all notes…",
                     OverlayKind::Template => "Choose a template…",
+                    OverlayKind::Versions => "Restore a version of this note…",
                     OverlayKind::Tag(tag) => &format!("Notes with #{tag}…"),
                 };
                 let input = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(f32::INFINITY));
@@ -1198,6 +1266,8 @@ impl Overlay {
                     }
                     if items.is_empty() && self.kind == OverlayKind::Template && name.is_empty() {
                         ui.weak("Notes in the templates folder appear here. It is “Templates” unless the vault says otherwise.");
+                    } else if items.is_empty() && self.kind == OverlayKind::Versions {
+                        ui.weak("There is no earlier version of this note yet. One is kept every few minutes while a note changes, for two weeks.");
                     } else if items.is_empty() && !name.is_empty() {
                         ui.weak(match self.kind {
                             OverlayKind::Switcher => "No match. Enter creates this note.",
@@ -1238,6 +1308,22 @@ impl Overlay {
                 .filter(|p| matches(p, &words))
                 .map(|p| Item { title: p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".md").to_owned(), detail: String::new(), action: Action::Template(p) })
                 .collect(),
+            OverlayKind::Versions => {
+                let Some(tab) = w.tab() else { return Vec::new() };
+                let now = ZonedDateTime::now();
+                let item = |(at, file): (u64, PathBuf)| {
+                    let at = jiff::Timestamp::from_millisecond(at as i64).ok()?.to_zoned_datetime(now.time_zone().clone());
+                    let text = std::fs::read_to_string(&file).ok()?;
+                    let size = text.chars().count() as i64 - tab.text.chars().count() as i64;
+                    let size = match size {
+                        0 => "same length".to_owned(),
+                        n if n < 0 => format!("{} characters less than now", -n),
+                        n => format!("{n} characters more than now"),
+                    };
+                    Some(Item { title: at.strftime("%A, %-d %B, %H:%M").to_string(), detail: size, action: Action::Restore(file) })
+                };
+                w.versions(&tab.path).into_iter().filter_map(item).filter(|i| matches(&i.title, &words)).collect()
+            }
             OverlayKind::Tag(tag) => {
                 let (tag, inside) = (tag.to_lowercase(), format!("{}/", tag.to_lowercase()));
                 let has = |t: &String| {
@@ -1643,6 +1729,35 @@ mod tests {
     }
 
     #[test]
+    fn finding_and_replacing() {
+        let d = vault();
+        let mut h = start(d.path());
+        let one = "One\n\ntwo ONE two\n\n| one | b |\n|--|--|\n| c | one |\n";
+        fs::write(d.path().join("F.md"), one).unwrap();
+        app(&mut h).workspace.as_mut().unwrap().open("F.md", None);
+        h.run_steps(4);
+        press(&mut h, Modifiers::COMMAND, Key::F);
+        type_text(&mut h, "one");
+        h.get_by_label("1 of 4");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.get_by_label("3 of 4");
+        press(&mut h, Modifiers::SHIFT, Key::Enter);
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(!app(&mut h).find.shown);
+        // Typing replaces the match that the search ended at.
+        type_text(&mut h, "x");
+        assert_eq!(workspace(&h).tab().unwrap().text, one.replace("ONE", "x"));
+        press(&mut h, Modifiers::COMMAND, Key::H);
+        h.get_by_label("Replace all").click();
+        h.run_steps(4);
+        assert_eq!(workspace(&h).tab().unwrap().text, "\n\ntwo x two\n\n|  | b |\n|--|--|\n| c |  |\n");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(workspace(&h).tab().unwrap().text, one.replace("ONE", "x"));
+    }
+
+    #[test]
     fn properties_are_a_form() {
         let d = vault();
         fs::write(d.path().join("P.md"), "---\ndone: false\nrating: 4\ntags: [a]\n---\nText\n").unwrap();
@@ -1833,6 +1948,12 @@ mod tests {
             h.run_steps(1);
         }
         h.render().unwrap().save(out.join("reading.png")).unwrap();
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        press(&mut h, Modifiers::COMMAND, Key::F);
+        type_text(&mut h, "in");
+        h.render().unwrap().save(out.join("find.png")).unwrap();
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        press(&mut h, Modifiers::COMMAND, Key::E);
         press(&mut h, Modifiers::COMMAND, Key::Backslash);
         h.render().unwrap().save(out.join("split.png")).unwrap();
         press(&mut h, Modifiers::COMMAND, Key::Backslash);
@@ -1861,6 +1982,13 @@ mod tests {
             }
             h.render().unwrap().save(out.join(format!("base-{view}.png"))).unwrap();
         }
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/Engine.md", None);
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        h.run_steps(3);
+        // The link in “Back to Welcome.”
+        h.event(egui::Event::PointerMoved(egui::pos2(380.0, 126.0)));
+        h.run_steps(90);
+        h.render().unwrap().save(out.join("preview.png")).unwrap();
         app(&mut h).workspace.as_mut().unwrap().open("Uses.md", None);
         h.run_steps(6);
         h.render().unwrap().save(out.join("base-embedded.png")).unwrap();

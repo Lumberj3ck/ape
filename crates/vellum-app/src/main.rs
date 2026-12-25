@@ -3,6 +3,7 @@ mod base;
 mod canvas;
 mod commands;
 mod editor;
+mod find;
 mod graph;
 mod images;
 mod math;

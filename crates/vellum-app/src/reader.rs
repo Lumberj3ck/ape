@@ -72,6 +72,12 @@ pub fn file(ui: &mut Ui, entry: usize, part: Option<&str>, env: &mut Env, memory
     draw.click
 }
 
+/// Shows what a link leads to while the mouse rests on it.
+pub fn preview(response: &egui::Response, target: &str, env: &mut Env, memory: &mut Memory, from: Option<usize>) {
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(Pointer::default()), whole: true };
+    draw.preview(response, target);
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Click {
     /// A link in the vault, possibly with `#part`.
@@ -437,6 +443,10 @@ impl Draw<'_> {
             if clicked {
                 self.click = Some(click.clone());
             }
+            if let (Click::Vault(target), 0) = (click, self.depth) {
+                let target = target.clone();
+                self.preview(&response, &target);
+            }
         }
         if self.over.is_some() {
             ui.painter().galley(at, galley, self.look.colors.text);
@@ -482,6 +492,20 @@ impl Draw<'_> {
         if ui.add(egui::Label::new(text).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.click = Some(click);
         }
+    }
+
+    fn preview(&mut self, response: &egui::Response, target: &str) {
+        let (name, part) = target.split_once('#').map_or((target, None), |(n, p)| (n, Some(p)));
+        let found = if name.is_empty() { self.from } else { self.from.and_then(|from| self.index.resolve(name, from)) };
+        let Some(found) = found.filter(|f| self.index.entries[*f].note.is_some() || is_picture(&self.index.entries[*f].path)) else { return };
+        response.clone().on_hover_ui_at_pointer(|ui| {
+            ui.set_max_width(440.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            // Notes inside of it are not drawn, only named.
+            let mut inner = Draw { from: Some(found), depth: DEPTH - 1, whole: true, over: Some(Pointer::default()), addons: self.addons, memory: self.memory, click: None, ..*self };
+            let area = egui::ScrollArea::vertical().max_height(320.0).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            area.show(ui, |ui| inner.entry(ui, found, part, "", target));
+        });
     }
 
     fn base(&mut self, ui: &mut Ui, source: &str, name: Option<&str>) {

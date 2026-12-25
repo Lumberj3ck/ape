@@ -234,7 +234,7 @@ impl Base {
                 found.sort_by(|(a, _), (b, _)| compare(&a[0], &b[0], *descending));
                 for (keys, line) in found {
                     let value = keys.into_iter().next().unwrap_or(Val::Null);
-                    let same = |g: &&mut Group| g.value.as_ref().is_some_and(|v| v.same(&value, index) || v.is_empty() && value.is_empty());
+                    let same = |g: &&mut Group| g.value.as_ref().is_some_and(|v| v.same(&value) || v.is_empty() && value.is_empty());
                     match groups.last_mut().filter(same) {
                         Some(g) => g.rows.push(line),
                         None => groups.push(Group { value: Some(value), rows: vec![line], summaries: Vec::new() }),
@@ -308,7 +308,7 @@ fn summary(name: &str, values: &[Val], index: &Index) -> Option<Val> {
         "Filled" => count(&|v| !v.is_empty()),
         "Unique" => {
             let filled: Vec<Val> = values.iter().filter(|v| !v.is_empty()).cloned().collect();
-            Some(Val::Number(unique(&filled, index).len() as f64))
+            Some(Val::Number(unique(&filled).len() as f64))
         }
         _ => None,
     }

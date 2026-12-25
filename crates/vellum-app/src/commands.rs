@@ -42,6 +42,19 @@ pub enum Command {
     OpenOutside,
     OpenVault,
     Split,
+    Find,
+    Replace,
+    Versions,
+    RandomNote,
+    UniqueNote,
+    Duplicate,
+    Extract,
+    LineUp,
+    LineDown,
+    DeleteLine,
+    Strike,
+    Code,
+    CopyLink,
 }
 
 pub struct Info {
@@ -96,6 +109,19 @@ commands! {
     OpenInPlugins "open-in-plugins" "Open current note in plugin window" "" true;
     OpenOutside "open-outside" "Open current note in default program" "" true;
     Split "split" "Show two notes side by side" "Ctrl+Backslash" true;
+    Find "find" "Find in current note" "Ctrl+F" true;
+    Replace "replace" "Find and replace in current note" "Ctrl+H" true;
+    Versions "versions" "Restore an earlier version of current note" "" true;
+    RandomNote "random-note" "Open random note" "" false;
+    UniqueNote "unique-note" "Create note named after the current time" "" false;
+    Duplicate "duplicate" "Make a copy of current note" "" true;
+    Extract "extract" "Move selection to a new note" "" true;
+    LineUp "line-up" "Move line up" "Alt+Up" true;
+    LineDown "line-down" "Move line down" "Alt+Down" true;
+    DeleteLine "delete-line" "Delete line" "Ctrl+Shift+K" true;
+    Strike "strikethrough" "Toggle strikethrough" "" true;
+    Code "code" "Toggle code" "" true;
+    CopyLink "copy-link" "Copy link to current note" "" true;
     OpenVault "open-vault" "Open another vault" "" false;
 }
 

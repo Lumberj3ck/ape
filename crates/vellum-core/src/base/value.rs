@@ -216,7 +216,7 @@ impl Val {
         }
     }
 
-    pub fn same(&self, other: &Val, index: &Index) -> bool {
+    pub fn same(&self, other: &Val) -> bool {
         match (self, other) {
             (Val::Null, Val::Null) => true,
             (Val::Bool(a), Val::Bool(b)) => a == b,
@@ -224,8 +224,8 @@ impl Val {
             (Val::Text(a), Val::Text(b)) => a == b,
             (Val::Date(a, _), Val::Date(b, _)) => a.timestamp() == b.timestamp(),
             (Val::Duration(a), Val::Duration(b)) => a.millis() == b.millis(),
-            (Val::List(a), Val::List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b, index)),
-            (Val::Map(a), Val::Map(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && a.1.same(&b.1, index)),
+            (Val::List(a), Val::List(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.same(b)),
+            (Val::Map(a), Val::Map(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.0 == b.0 && a.1.same(&b.1)),
             (Val::File(a), Val::File(b)) => a == b,
             (Val::Link(l), Val::File(f)) | (Val::File(f), Val::Link(l)) => l.entry == Some(*f),
             (Val::Link(a), Val::Link(b)) => if a.entry.is_some() || b.entry.is_some() { a.entry == b.entry } else { a.target == b.target },

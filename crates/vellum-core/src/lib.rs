@@ -13,10 +13,10 @@ mod store;
 
 pub use base::{Base, Column, Group, Line, Link as BaseLink, Table, Val, View};
 pub use document::{Align, Block, Inline, Item, Look, Section, Target, analyse, body_start, document, sections};
-pub use index::{Backlink, Entry, Index};
+pub use index::{Backlink, Entry, Index, vault_id};
 pub use ops::{Renamed, create_folder, fill_template, is_note, link_to, rename, trash};
 pub use parse::{Heading, Link, Note, parse};
 pub use props::{Field, Value, field_edit, fields};
-pub use search::{Hit, SearchResult, fuzzy, search};
+pub use search::{Hit, SearchResult, find_all, fuzzy, search};
 pub use spans::{Span, Style, spans};
 pub use store::{SaveError, Stamp, create, load, save};

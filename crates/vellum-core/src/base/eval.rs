@@ -234,8 +234,8 @@ impl<'a> Row<'a> {
     fn two(&self, sign: &str, a: Val, b: Val) -> Result {
         let is = |f: fn(Ordering) -> bool| Ok(Val::Bool(a.compare(&b, self.index).is_some_and(f)));
         match sign {
-            "==" => return Ok(Val::Bool(a.same(&b, self.index))),
-            "!=" => return Ok(Val::Bool(!a.same(&b, self.index))),
+            "==" => return Ok(Val::Bool(a.same(&b))),
+            "!=" => return Ok(Val::Bool(!a.same(&b))),
             "<" => return is(Ordering::is_lt),
             ">" => return is(Ordering::is_gt),
             "<=" => return is(Ordering::is_le),
@@ -401,7 +401,7 @@ impl<'a> Row<'a> {
                 _ => Val::Null,
             }),
             Val::List(all) => {
-                let has = |v: &Val| all.iter().any(|a| a.same(v, self.index));
+                let has = |v: &Val| all.iter().any(|a| a.same(v));
                 Ok(match name {
                     "contains" => Val::Bool(has(arg(0))),
                     "containsAny" => Val::Bool(args.iter().any(has)),
@@ -415,7 +415,7 @@ impl<'a> Row<'a> {
                         all.sort_by(|a, b| a.order(b, self.index));
                         Val::List(all)
                     }
-                    "unique" => Val::List(unique(all, self.index)),
+                    "unique" => Val::List(unique(all)),
                     "sum" => Val::Number(all.iter().filter_map(Val::number).sum()),
                     "mean" => super::summary("Average", all, self.index).unwrap_or(Val::Null),
                     _ => return Err(format!("lists have no “{name}”")),
@@ -562,10 +562,10 @@ fn with(locals: Locals, mut new: Vec<(&'static str, Val)>) -> Vec<(&'static str,
     new
 }
 
-pub fn unique(all: &[Val], index: &Index) -> Vec<Val> {
+pub fn unique(all: &[Val]) -> Vec<Val> {
     let mut out: Vec<Val> = Vec::new();
     for v in all {
-        if !out.iter().any(|o| o.same(v, index)) {
+        if !out.iter().any(|o| o.same(v)) {
             out.push(v.clone());
         }
     }

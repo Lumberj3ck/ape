@@ -15,6 +15,9 @@ use vellum_core::{
 };
 
 const AUTOSAVE_AFTER: Duration = Duration::from_secs(1);
+/// How often a version of a note is kept while it changes, and for how long.
+const VERSION_EVERY: Duration = Duration::from_secs(5 * 60);
+const VERSION_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 
 pub struct Tab {
     pub path: String,
@@ -123,6 +126,37 @@ impl Tab {
         self.replace(range, new, at..at);
     }
 
+    /// Swaps the lines with the cursor or selection and the one above or below.
+    pub fn move_lines(&mut self, up: bool) {
+        let lines = self.line(self.selection.start).start..self.line(self.selection.end).end;
+        let other = if up {
+            if lines.start == 0 {
+                return;
+            }
+            self.line(lines.start - 1)
+        } else {
+            if lines.end == self.text.len() {
+                return;
+            }
+            self.line(lines.end + 1)
+        };
+        let whole = lines.start.min(other.start)..lines.end.max(other.end);
+        let (moved, passed) = (&self.text[lines.clone()], &self.text[other.clone()]);
+        let new = if up { format!("{moved}\n{passed}") } else { format!("{passed}\n{moved}") };
+        let by = if up { -(other.len() as isize + 1) } else { other.len() as isize + 1 };
+        let place = |at: usize| at.saturating_add_signed(by);
+        let select = place(self.selection.start)..place(self.selection.end);
+        self.replace(whole, &new, select);
+    }
+
+    pub fn delete_lines(&mut self) {
+        let lines = self.line(self.selection.start).start..self.line(self.selection.end).end;
+        // Together with one of the line breaks around it.
+        let whole = if lines.end < self.text.len() { lines.start..lines.end + 1 } else { lines.start.saturating_sub(1)..lines.end };
+        let at = whole.start;
+        self.replace(whole, "", at..at);
+    }
+
     fn refresh(&mut self, known: Option<(Note, Vec<Span>)>) {
         if self.is_plain() {
             self.spans = plain_spans(&self.text);
@@ -131,6 +165,14 @@ impl Tab {
         }
         self.version += 1;
     }
+}
+
+/// Creates a folder that only this user can look into.
+fn make_private(folder: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.recursive(true).create(folder)
 }
 
 /// Returns freed memory to the system. A scan needs a lot for a short time, which the allocator
@@ -222,6 +264,8 @@ pub struct Workspace {
     empty_folders: Vec<String>,
     /// Whether new tabs start in the reading view.
     pub open_reading: bool,
+    /// Where earlier versions of notes are kept, if they are.
+    pub versions: Option<PathBuf>,
     /// Paths visited, and the place in them.
     history: Vec<String>,
     place: usize,
@@ -256,6 +300,7 @@ impl Workspace {
             error: None,
             notice: None,
             empty_folders: Vec::new(),
+            versions: None,
             open_reading: false,
             history: Vec::new(),
             place: 0,
@@ -562,6 +607,10 @@ impl Workspace {
             }
         };
         self.tabs.iter_mut().for_each(|t| change(&mut t.path));
+        if let Some(v) = &self.versions && v.join(from).is_dir() && !v.join(to).exists() {
+            let to = v.join(to);
+            let _ = make_private(to.parent().unwrap_or(v)).and_then(|()| std::fs::rename(v.join(from), to));
+        }
         self.history.iter_mut().for_each(change);
         self.empty_folders.iter_mut().for_each(change);
         self.open_folders = self.open_folders.drain().map(|p| moved(&p).unwrap_or(p)).collect();
@@ -886,6 +935,52 @@ impl Workspace {
         }
     }
 
+    /// Creates a note with this text and opens it. Another name is found if this one is taken.
+    pub fn create_with(&mut self, name: &str, text: &str) -> Option<String> {
+        let name = (0..).map(|n| if n == 0 { name.to_owned() } else { format!("{name} {n}") }).find(|n| !self.root.join(format!("{n}.md")).exists())?;
+        let path = match create(&self.root, &name) {
+            Ok(path) => path,
+            Err(e) => {
+                self.error = Some(format!("Could not create “{name}”: {e}"));
+                return None;
+            }
+        };
+        self.open(&path, None);
+        let tab = self.tabs.get_mut(self.active).filter(|t| t.path == path)?;
+        let end = text.len();
+        tab.replace(0..0, text, end..end);
+        self.save(self.active);
+        Some(path)
+    }
+
+    /// Moves the selected text to a new note, and leaves a link to it.
+    pub fn extract(&mut self) {
+        let from = self.active;
+        let Some(tab) = self.tab().filter(|t| !t.is_plain() && !t.reading) else { return };
+        let range = tab.selection.clone();
+        let text = tab.text[range.clone()].trim().to_owned();
+        if text.is_empty() {
+            return self.notice = Some("Select the text to move first".into());
+        }
+        let first = text.lines().next().unwrap_or_default();
+        let name: String = first.trim_start_matches(['#', ' ', '-', '*', '>']).chars().map(|c| if "\\/:*?\"<>|#^[]".contains(c) { ' ' } else { c }).take(60).collect();
+        let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let name = name.trim_matches(['.', ' ']);
+        let folder = tab.path.rsplit_once('/').map_or(String::new(), |p| format!("{}/", p.0));
+        let name = format!("{folder}{}", if name.is_empty() { "Untitled" } else { name });
+        let Some(path) = self.create_with(&name, &text) else { return };
+        // The link needs an index that knows the new note.
+        self.refresh_now();
+        let source = self.tabs[from].path.clone();
+        let link = match (self.index.find(&path), self.index.find(&source)) {
+            (Some(new), Some(old)) => link_to(&self.index, new, old),
+            _ => path.trim_end_matches(".md").to_owned(),
+        };
+        let link = format!("[[{link}]]");
+        let end = range.start + link.len();
+        self.tabs[from].replace(range, &link, end..end);
+    }
+
     /// Saves a tab if needed. Returns whether everything in it is on disk.
     pub fn save(&mut self, i: usize) -> bool {
         self.write(i, false)
@@ -897,10 +992,11 @@ impl Workspace {
     }
 
     fn write(&mut self, i: usize, force: bool) -> bool {
-        let tab = &mut self.tabs[i];
-        if !tab.dirty && !force {
+        if !self.tabs[i].dirty && !force {
             return true;
         }
+        self.keep_version(&self.tabs[i].path, force);
+        let tab = &mut self.tabs[i];
         match save(&self.root.join(&tab.path), &tab.text, (!force).then_some(tab.stamp)) {
             Ok(stamp) => {
                 tab.stamp = stamp;
@@ -917,6 +1013,61 @@ impl Workspace {
                 tab.problem = Some(format!("Could not save: {e}"));
                 false
             }
+        }
+    }
+
+    /// Keeps the file that is about to be replaced, if the last one kept is old enough.
+    fn keep_version(&self, path: &str, always: bool) {
+        let Some(folder) = self.versions.as_ref().map(|v| v.join(path)) else { return };
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let known = self.versions(path);
+        if !always && known.first().is_some_and(|v| now.saturating_sub(v.0) < VERSION_EVERY.as_millis() as u64) {
+            return;
+        }
+        let result = (|| {
+            let old = std::fs::read(self.root.join(path))?;
+            if known.first().is_some_and(|v| std::fs::read(&v.1).is_ok_and(|b| b == old)) {
+                return Ok(());
+            }
+            make_private(&folder)?;
+            std::fs::write(folder.join(now.to_string()), old)
+        })();
+        match result {
+            Ok(()) => {
+                for (_, file) in known.iter().filter(|v| now.saturating_sub(v.0) > VERSION_FOR.as_millis() as u64) {
+                    let _ = std::fs::remove_file(file);
+                }
+            }
+            // The note itself matters more, so this does not keep it from being saved.
+            Err(e) => eprintln!("vellum: could not keep the earlier version of a note: {e}"),
+        }
+    }
+
+    /// Earlier versions of a file, with when they were kept in milliseconds since 1970. The latest
+    /// comes first.
+    pub fn versions(&self, path: &str) -> Vec<(u64, PathBuf)> {
+        let Some(folder) = self.versions.as_ref().map(|v| v.join(path)) else { return Vec::new() };
+        let files = std::fs::read_dir(folder).into_iter().flatten().flatten();
+        let mut all: Vec<_> = files.filter_map(|f| Some((f.file_name().to_str()?.parse().ok()?, f.path()))).collect();
+        all.sort_unstable_by(|a, b| b.cmp(a));
+        all
+    }
+
+    /// Puts an earlier version into the active tab. What it had is kept as another version.
+    pub fn restore(&mut self, file: &Path) {
+        let i = self.active;
+        if self.tabs.is_empty() || !self.save(i) {
+            return;
+        }
+        match std::fs::read_to_string(file) {
+            Ok(text) => {
+                self.keep_version(&self.tabs[i].path, true);
+                let tab = &mut self.tabs[i];
+                let all = 0..tab.text.len();
+                tab.replace(all, &text, 0..0);
+                self.notice = Some("Restored. The version before this is in the list as well.".into());
+            }
+            Err(e) => self.error = Some(format!("Could not read this version: {e}")),
         }
     }
 
@@ -1215,6 +1366,59 @@ mod tests {
         assert_eq!(w.tab().unwrap().text, "![[p 1.png]]");
         assert_eq!(fs::read_to_string(d.path().join("n/files/p.png")).unwrap(), "old");
         assert_eq!(fs::read_to_string(d.path().join("n/files/p 1.png")).unwrap(), "new");
+    }
+
+    #[test]
+    fn earlier_versions_come_back() {
+        let (d, mut w) = setup(&[("F/a.md", "first")]);
+        let kept = tempfile::tempdir().unwrap();
+        w.versions = Some(kept.path().join("v"));
+        w.open("F/a.md", None);
+        for text in ["second", "third"] {
+            w.tabs[0].text = text.into();
+            w.tabs[0].edited();
+            assert!(w.save(0));
+        }
+        // The second change came too soon after the first for another version.
+        let all = w.versions("F/a.md");
+        assert_eq!(all.iter().map(|v| std::fs::read_to_string(&v.1).unwrap()).collect::<Vec<_>>(), ["first"]);
+        w.rename("F", "G");
+        settle(&mut w);
+        let all = w.versions("G/a.md");
+        assert_eq!(all.len(), 1);
+        std::thread::sleep(Duration::from_millis(3));
+        w.restore(&all[0].1);
+        assert_eq!(w.tabs[0].text, "first");
+        assert!(w.save_all());
+        assert_eq!(std::fs::read_to_string(d.path().join("G/a.md")).unwrap(), "first");
+        let all = w.versions("G/a.md");
+        assert_eq!(all.iter().map(|v| std::fs::read_to_string(&v.1).unwrap()).collect::<Vec<_>>(), ["third", "first"]);
+    }
+
+    #[test]
+    fn lines_and_parts_move() {
+        let (d, mut w) = setup(&[("F/a.md", "one\ntwo\nthree")]);
+        w.open("F/a.md", None);
+        let mut step = |at: Range<usize>, f: &dyn Fn(&mut Tab), want: &str, selected: Range<usize>| {
+            let tab = &mut w.tabs[0];
+            tab.selection = at;
+            f(tab);
+            assert_eq!((tab.text.as_str(), tab.selection.clone()), (want, selected));
+        };
+        step(5..5, &|t| t.move_lines(true), "two\none\nthree", 1..1);
+        step(1..1, &|t| t.move_lines(true), "two\none\nthree", 1..1);
+        step(1..5, &|t| t.move_lines(false), "three\ntwo\none", 7..11);
+        step(7..11, &|t| t.move_lines(false), "three\ntwo\none", 7..11);
+        step(12..12, &|t| t.delete_lines(), "three\ntwo", 9..9);
+        step(0..2, &|t| t.delete_lines(), "two", 0..0);
+        step(1..1, &|t| t.delete_lines(), "", 0..0);
+        w.tabs[0].text = "A\n# Big: idea?\nmore\nB".into();
+        w.tabs[0].edited();
+        w.tabs[0].selection = 2..19;
+        w.extract();
+        assert_eq!(w.tab().unwrap().path, "F/Big idea.md");
+        assert_eq!(w.tabs[0].text, "A\n[[Big idea]]\nB");
+        assert_eq!(std::fs::read_to_string(d.path().join("F/Big idea.md")).unwrap(), "# Big: idea?\nmore");
     }
 
     #[test]
