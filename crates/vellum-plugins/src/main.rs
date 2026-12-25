@@ -1,0 +1,255 @@
+//! Runs community plugins for a vault in a WebKit window. Started by the main app only
+//! when plugins are used.
+
+mod files;
+mod webkit;
+
+use files::Files;
+use serde_json::{Value, json};
+use std::io::{BufRead, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+use std::sync::OnceLock;
+use std::{env, io, thread};
+use webkit::{Request, Response};
+
+const HELP: &str = "\
+Usage: vellum-plugins [--check] [--offline] [--debug] VAULT
+
+Opens VAULT with the community plugins that are turned on in it.
+
+  --check    Load the plugins, report which ones work, then exit
+  --offline  Block web requests made by plugins
+  --debug    Allow the web inspector and print the page's console
+
+While running, reads JSON commands from standard input, one per line:
+  {\"open\": \"Folder/Note.md\"}";
+
+struct State {
+    files: Files,
+    /// Proves that a request comes from our page and not from a site shown inside it.
+    token: String,
+    check: bool,
+    offline: bool,
+}
+static STATE: OnceLock<State> = OnceLock::new();
+
+fn main() -> ExitCode {
+    let (mut check, mut offline, mut debug, mut vault) = (false, false, false, None);
+    for arg in env::args_os().skip(1) {
+        match arg.to_str() {
+            Some("-h" | "--help") => {
+                println!("{HELP}");
+                return ExitCode::SUCCESS;
+            }
+            Some("--check") => check = true,
+            Some("--offline") => offline = true,
+            Some("--debug") => debug = true,
+            _ => vault = Some(PathBuf::from(arg)),
+        }
+    }
+    let Some(vault) = vault else {
+        eprintln!("{HELP}");
+        return ExitCode::FAILURE;
+    };
+    match start(&vault, check, offline, debug) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("vellum-plugins: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn start(vault: &Path, check: bool, offline: bool, debug: bool) -> Result<(), String> {
+    let files = Files::new(vault).map_err(|e| format!("could not open {}: {e}", vault.display()))?;
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let token = random.iter().map(|b| format!("{b:02x}")).collect();
+    let name = files.root().file_name().map_or("Vault".into(), |n| n.to_string_lossy().into_owned());
+    STATE.set(State { files, token, check, offline }).ok();
+    thread::spawn(read_commands);
+    let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
+    let dir = |var: &str, fallback: &str| {
+        let base = env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(home.join(fallback));
+        base.join("vellum/plugins").to_string_lossy().into_owned()
+    };
+    webkit::run(&webkit::Options {
+        title: &format!("{name} – Vellum plugins"),
+        url: "vellum://app/",
+        data_dir: &dir("XDG_DATA_HOME", ".local/share"),
+        cache_dir: &dir("XDG_CACHE_HOME", ".cache"),
+        debug,
+        handler: handle,
+    })
+}
+
+fn read_commands() {
+    for line in io::stdin().lock().lines().map_while(Result::ok) {
+        if let Ok(command) = serde_json::from_str::<Value>(&line)
+            && let Some(path) = command["open"].as_str()
+        {
+            webkit::evaluate(format!("vellumOpen({})", Value::from(path)), true);
+        }
+    }
+}
+
+/// Must match the page's Content-Security-Policy.
+const ONLINE_ONLY: &str = " http://localhost:* http://127.0.0.1:* ws://localhost:* ws://127.0.0.1:*";
+
+macro_rules! asset {
+    ($name:literal) => {
+        &include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugin-host/dist/", $name))[..]
+    };
+}
+
+fn handle(r: Request) -> Response {
+    let state = STATE.get().unwrap();
+    let ok = |content_type: &str, body: Vec<u8>| Response { status: 200, content_type: content_type.into(), body };
+    let refuse = |status, why: &str| Response { status, content_type: "text/plain; charset=utf-8".into(), body: why.into() };
+    let Some(rest) = r.uri.strip_prefix("vellum://app/") else { return refuse(404, "not found") };
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    match path {
+        "" => {
+            let page = include_str!("../../../plugin-host/src/index.html").replace("{{token}}", &state.token);
+            let page = if state.offline { page.replace(" https:", "").replace(" wss:", "").replace(ONLINE_ONLY, "") } else { page };
+            return ok("text/html; charset=utf-8", page.into());
+        }
+        "host.js" => return ok("text/javascript", asset!("host.js").into()),
+        "host.css" => return ok("text/css", asset!("host.css").into()),
+        "mermaid.js" => return ok("text/javascript", asset!("mermaid.js").into()),
+        "mathjax.js" => return ok("text/javascript", asset!("mathjax.js").into()),
+        "prism.js" => return ok("text/javascript", asset!("prism.js").into()),
+        "pdf.js" => return ok("text/javascript", asset!("pdf.js").into()),
+        "pdf.worker.mjs" => return ok("text/javascript", asset!("pdf.worker.mjs").into()),
+        _ => {}
+    }
+    if let Some(path) = path.strip_prefix("vault/").and_then(|p| p.strip_prefix(&state.token)?.strip_prefix('/')) {
+        let path = decode(path);
+        return match state.files.read(&path) {
+            Ok(body) => ok(content_type(&path), body),
+            Err(_) => refuse(404, "not found"),
+        };
+    }
+    let Some(operation) = path.strip_prefix("rpc/") else { return refuse(404, "not found") };
+    if r.method != "POST" || r.token != state.token {
+        return refuse(403, "not allowed");
+    }
+    match call(state, operation, query, &r.body) {
+        Ok(Reply::Json(v)) => ok("application/json", v.to_string().into_bytes()),
+        Ok(Reply::Bytes(b)) => ok("application/octet-stream", b),
+        Err(e) => refuse(if e.kind() == io::ErrorKind::NotFound { 404 } else { 400 }, &e.to_string()),
+    }
+}
+
+enum Reply {
+    Json(Value),
+    Bytes(Vec<u8>),
+}
+
+fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<Reply> {
+    let files = &state.files;
+    let arg = |name: &str| {
+        query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')).map(decode).unwrap_or_default()
+    };
+    let path = arg("path");
+    let done = |()| Reply::Json(Value::Null);
+    match operation {
+        "info" => Ok(Reply::Json(json!({ "basePath": files.root(), "check": state.check }))),
+        "entries" => files.entries().map(Reply::Json),
+        "plugins" => files.plugins().map(Reply::Json),
+        "stat" => files.stat(&path).map(Reply::Json),
+        "list" => files.list(&path).map(Reply::Json),
+        "read" => files.read(&path).map(Reply::Bytes),
+        "write" => files.write(&path, body).map(done),
+        "mkdir" => files.mkdir(&path).map(done),
+        "remove" => files.remove(&path, arg("recursive") == "true").map(done),
+        "rename" => files.rename(&path, &arg("to")).map(done),
+        "trash" => {
+            let full = files.for_trash(&path)?;
+            Ok(Reply::Json(webkit::trash(&full.to_string_lossy()).is_ok().into()))
+        }
+        "request" if state.offline => Err(io::Error::other("web requests are turned off")),
+        "request" => http(body),
+        "open" => open_external(&arg("url")).map(done),
+        "report" => {
+            println!("{}", String::from_utf8_lossy(body));
+            webkit::quit();
+            Ok(done(()))
+        }
+        _ => Err(io::ErrorKind::Unsupported.into()),
+    }
+}
+
+/// Web requests without the browser's cross-origin limits, as the plugin API promises.
+/// The body is a JSON line describing the request, then its raw content. The answer has
+/// the same form.
+fn http(body: &[u8]) -> io::Result<Reply> {
+    let split = body.iter().position(|&b| b == b'\n').unwrap_or(body.len());
+    let head: Value = serde_json::from_slice(&body[..split])?;
+    let content = body.get(split + 1..).unwrap_or_default();
+    let url = head["url"].as_str().unwrap_or_default();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "only http and https addresses can be requested"));
+    }
+    let mut request = ureq::http::Request::builder().method(head["method"].as_str().unwrap_or("GET")).uri(url);
+    for (name, value) in head["headers"].as_object().into_iter().flatten() {
+        request = request.header(name, value.as_str().map_or_else(|| value.to_string(), str::to_owned));
+    }
+    let request = request.body(content).map_err(io::Error::other)?;
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).allow_non_standard_methods(true).build().into();
+    let mut response = agent.run(request).map_err(io::Error::other)?;
+    let mut headers = serde_json::Map::new();
+    for (name, value) in response.headers() {
+        headers.insert(name.to_string(), String::from_utf8_lossy(value.as_bytes()).into());
+    }
+    let mut out = json!({ "status": response.status().as_u16(), "headers": headers }).to_string().into_bytes();
+    out.push(b'\n');
+    response.body_mut().as_reader().read_to_end(&mut out)?;
+    Ok(Reply::Bytes(out))
+}
+
+fn open_external(url: &str) -> io::Result<()> {
+    if !["https://", "http://", "mailto:"].iter().any(|s| url.starts_with(s)) {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "only web and mail links can be opened"));
+    }
+    let mut child = Command::new("xdg-open").arg(url).spawn()?;
+    thread::spawn(move || child.wait());
+    Ok(())
+}
+
+fn decode(s: &str) -> String {
+    percent_encoding::percent_decode_str(s).decode_utf8_lossy().into_owned()
+}
+
+fn content_type(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or_default().to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "avif" => "image/avif",
+        "pdf" => "application/pdf",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "css" => "text/css",
+        "md" | "txt" => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn offline_pages_allow_no_remote_address() {
+        let page = include_str!("../../../plugin-host/src/index.html");
+        assert!(page.contains(super::ONLINE_ONLY) && page.contains(" https:") && page.contains(" wss:"));
+        let policy = page.split("content=\"").nth(1).unwrap().split('"').next().unwrap();
+        let offline = policy.replace(" https:", "").replace(" wss:", "").replace(super::ONLINE_ONLY, "");
+        assert!(!offline.contains("http") && !offline.contains("ws"), "{offline}");
+    }
+}

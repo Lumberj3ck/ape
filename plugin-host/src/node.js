@@ -5,6 +5,9 @@ import path from "path-browserify";
 import EventEmitter from "events";
 import * as buffer from "buffer";
 import util from "util";
+import hashes from "hash.js";
+import md5 from "js-md5";
+import stream from "stream-browserify";
 import { apiVersion } from "./base.js";
 
 const unavailable = (module) => new Proxy(function () {}, {
@@ -27,9 +30,22 @@ const partly = (name, known) => {
   return module;
 };
 const FS_CONSTANTS = { F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4, O_RDONLY: 0, O_WRONLY: 1, O_RDWR: 2, O_CREAT: 64, O_EXCL: 128, O_TRUNC: 512, O_APPEND: 1024, S_IFMT: 61440, S_IFREG: 32768, S_IFDIR: 16384, S_IFLNK: 40960, COPYFILE_EXCL: 1 };
+const digest = (h) => {
+  const out = { update(d, enc) { h.update(typeof d === "string" ? [...buffer.Buffer.from(d, enc)] : [...new Uint8Array(d.buffer ?? d, d.byteOffset, d.byteLength)]); return out; }, digest(enc) { const b = buffer.Buffer.from(h.digest()); return enc ? b.toString(enc) : b; } };
+  return out;
+};
+const algorithm = (n) => { const h = hashes[String(n).toLowerCase().replace("-", "")]; if (!h) throw new Error(`Unsupported hash: ${n}`); return h; };
+const cryptoModule = {
+  webcrypto: crypto, subtle: crypto.subtle, randomUUID: () => crypto.randomUUID(), getRandomValues: (a) => crypto.getRandomValues(a),
+  randomBytes: (n, cb) => { const b = buffer.Buffer.from(crypto.getRandomValues(new Uint8Array(n))); return cb ? queueMicrotask(() => cb(null, b)) : b; },
+  randomInt: (a, b) => { const [lo, hi] = b === undefined ? [0, a] : [a, b]; return lo + Math.floor((crypto.getRandomValues(new Uint32Array(1))[0] / 2 ** 32) * (hi - lo)); },
+  createHash: (n) => { if (String(n).toLowerCase() === "md5") { const m = (md5.md5 ?? md5).create(); return digest({ update: (d) => m.update(d), digest: () => m.array() }); } return digest(algorithm(n)()); },
+  createHmac: (n, key) => digest(hashes.hmac(algorithm(n), [...buffer.Buffer.from(key)])),
+  timingSafeEqual: (a, b) => { if (a.length !== b.length) throw new RangeError("Input buffers must have the same byte length"); let d = 0; for (let i = 0; i < a.length; i++) d |= a[i] ^ b[i]; return d === 0; },
+};
 const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGQUIT: 3, SIGABRT: 6, SIGKILL: 9, SIGUSR1: 10, SIGUSR2: 12, SIGPIPE: 13, SIGALRM: 14, SIGTERM: 15, SIGCHLD: 17, SIGCONT: 18, SIGSTOP: 19 };
 
-const EMPTY = ["child_process", "net", "tls", "dns", "http2", "zlib", "stream", "stream/promises", "stream/web", "crypto", "assert", "async_hooks", "worker_threads", "readline", "tty", "vm", "v8", "perf_hooks", "diagnostics_channel", "inspector", "punycode", "util/types", "cluster", "dgram", "repl"];
+const EMPTY = ["child_process", "net", "tls", "dns", "http2", "zlib", "stream/promises", "stream/web", "assert", "worker_threads", "readline", "tty", "vm", "v8", "perf_hooks", "diagnostics_channel", "inspector", "punycode", "util/types", "cluster", "dgram", "repl"];
 
 function make(name, backend) {
   switch (name) {
@@ -41,6 +57,9 @@ function make(name, backend) {
     case "querystring": return { parse: (s) => Object.fromEntries(new URLSearchParams(s)), stringify: (o) => new URLSearchParams(o).toString() };
     case "console": return console;
     case "module": return { createRequire: () => (n) => window.require(n), builtinModules: EMPTY };
+    case "crypto": return partly(name, cryptoModule);
+    case "stream": return Object.assign(stream, { default: stream });
+    case "async_hooks": return { AsyncLocalStorage: class { #v; run(v, fn, ...a) { const old = this.#v; this.#v = v; try { return fn(...a); } finally { this.#v = old; } } getStore() { return this.#v; } enterWith(v) { this.#v = v; } exit(fn, ...a) { return this.run(undefined, fn, ...a); } }, AsyncResource: class { runInAsyncScope(fn, self, ...a) { return fn.apply(self, a); } } };
     case "timers/promises": return { setTimeout: (ms, v) => sleep(ms).then(() => v), setImmediate: (v) => sleep(0).then(() => v) };
     case "fs": case "original-fs": return partly(name, { constants: FS_CONSTANTS, existsSync: () => false, promises: nodeModule("fs/promises", backend) });
     case "fs/promises": return partly(name, { constants: FS_CONSTANTS });
@@ -54,7 +73,7 @@ function make(name, backend) {
     case "electron": {
       const e = {
         shell: { openExternal: (u) => backend.openExternal(u), openPath: unavailable("electron.shell.openPath"), showItemInFolder() {} },
-        clipboard: { writeText: (s) => navigator.clipboard.writeText(s), readText: () => "", write() {}, writeImage() {} },
+        clipboard: { writeText: (s) => navigator.clipboard.writeText(s), readText: () => "", write() {}, writeImage() {}, readImage: () => ({ isEmpty: () => true, toPNG: () => buffer.Buffer.alloc(0), toDataURL: () => "" }), readHTML: () => "", availableFormats: () => [], clear() {} },
         ipcRenderer: { on() {}, once() {}, send() {}, sendSync: () => null, invoke: async () => null, removeListener() {}, removeAllListeners() {} },
         webFrame: { setZoomLevel() {}, getZoomLevel: () => 0, getZoomFactor: () => 1, setZoomFactor() {} }, nativeImage: unavailable("electron.nativeImage"), webUtils: { getPathForFile: () => "" },
       };

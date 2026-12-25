@@ -97,6 +97,7 @@ export class Keymap {
   }
   pushScope(scope) { this.popScope(scope); this.#scopes.push(scope); }
   popScope(scope) { this.#scopes.remove(scope); }
+  getRootScope() { return this.#scopes[0]; }
   static isModifier(e, mod) { return pressed(e, mod); }
   static isModEvent(e) {
     if (!e) return false;

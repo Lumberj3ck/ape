@@ -198,7 +198,7 @@ export class MetadataCache extends Events {
   }
   async indexAll() {
     await Promise.all(this.vault.getMarkdownFiles().map(async (f) => { this.metadataCache[f.path] = parseMetadata(await this.vault.cachedRead(f)); }));
-    for (const f of this.vault.getMarkdownFiles()) this.#resolveLinks(f);
+    for (const f of this.vault.getMarkdownFiles()) this.resolveLinks(f);
     this.initialized = true;
     this.trigger("resolved");
   }
@@ -208,7 +208,7 @@ export class MetadataCache extends Events {
     try { text = await this.vault.cachedRead(f); } catch { return; /* Deleted meanwhile. */ }
     const cache = (this.metadataCache[f.path] = await this.computeMetadataAsync(new TextEncoder().encode(text).buffer));
     this.trigger("changed", f, text, cache);
-    this.#resolveLinks(f);
+    this.resolveLinks(f);
     this.trigger("resolve", f);
     this.trigger("resolved");
   }
@@ -221,7 +221,9 @@ export class MetadataCache extends Events {
       return [{ file, path }, ...(parseFrontMatterAliases(this.getFileCache(file)?.frontmatter) ?? []).map((alias) => ({ file, path, alias }))];
     });
   }
-  #resolveLinks(f) {
+  resolveLinks(f) {
+    if (typeof f === "string") f = this.vault.getFileByPath(f);
+    if (!f || !this.metadataCache[f.path]) return;
     const cache = this.metadataCache[f.path], yes = (this.resolvedLinks[f.path] = {}), no = (this.unresolvedLinks[f.path] = {});
     for (const { link } of [...(cache.links ?? []), ...(cache.embeds ?? []), ...(cache.frontmatterLinks ?? [])]) {
       const path = link.split("#")[0];

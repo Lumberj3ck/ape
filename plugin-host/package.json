@@ -23,7 +23,9 @@
     "codemirror5": "npm:codemirror@^5.65.21",
     "dompurify": "^3.5.2",
     "events": "^3.3.0",
+    "hash.js": "^1.1.7",
     "i18next": "^27.2.16",
+    "js-md5": "^0.11.0",
     "lucide-static": "^1.96.0",
     "markdown-it": "^15.2.1",
     "mathjax": "^3.2.2",
@@ -32,6 +34,7 @@
     "path-browserify": "^1.0.1",
     "pdfjs-dist": "^6.5.438",
     "prismjs": "^1.30.0",
+    "stream-browserify": "^3.0.0",
     "turndown": "^7.2.5",
     "util": "^0.12.5",
     "yaml": "^2.9.1"

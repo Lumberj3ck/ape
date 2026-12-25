@@ -2,6 +2,7 @@ import "./globals.js";
 import { install } from "./dom.js";
 import { moment } from "./base.js";
 import { App } from "./app.js";
+import "./shell.js";
 import { Buffer } from "buffer";
 import "./legacy.js";
 

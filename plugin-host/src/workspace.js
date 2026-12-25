@@ -431,6 +431,8 @@ export class WorkspaceSidedock extends WorkspaceSplit {
 export class WorkspaceTabs extends WorkspaceParent {
   currentTab = 0;
   tabHeaderContainerEl = createDiv("workspace-tab-header-container");
+  constructor(...args) { super(...args); this.containerEl.prepend(this.tabHeaderContainerEl); }
+  insertChild(i, c) { this.children.splice(i, 0, c); c.parent = this; this.containerEl.appendChild(c.containerEl); this.tabHeaderContainerEl.insertBefore(c.tabHeaderEl, this.tabHeaderContainerEl.children[i] ?? null); }
   selectTab(leaf) {
     this.currentTab = Math.max(0, this.children.indexOf(leaf));
     this.children.forEach((c, i) => { c.containerEl.toggle(i === this.currentTab); c.tabHeaderEl.toggleClass("is-active", i === this.currentTab); });
@@ -457,10 +459,13 @@ export class WorkspaceLeaf extends WorkspaceItem {
     this.tabHeaderEl = createDiv("workspace-tab-header tappable");
     this.tabHeaderInnerIconEl = this.tabHeaderEl.createDiv("workspace-tab-header-inner-icon");
     this.tabHeaderInnerTitleEl = this.tabHeaderEl.createDiv("workspace-tab-header-inner-title");
+    this.tabHeaderCloseEl = this.tabHeaderInnerCloseButtonEl = this.tabHeaderEl.createDiv({ cls: "workspace-tab-header-close", attr: { title: "Close (Ctrl+W)" } });
+    setIcon(this.tabHeaderCloseEl, "x");
+    this.tabHeaderCloseEl.addEventListener("click", (e) => { e.stopPropagation(); this.detach(); });
     this.tabHeaderEl.addEventListener("click", () => app.workspace.setActiveLeaf(this, { focus: true }));
     this.view = new EmptyView(this);
     this.containerEl.appendChild(this.view.containerEl);
-    if (parent) { parent.insertChild(parent.children.length, this); parent.tabHeaderContainerEl?.appendChild(this.tabHeaderEl); }
+    if (parent) { parent.insertChild(parent.children.length, this); parent.selectTab?.(this); }
   }
   get isDeferred() { return false; }
   async loadIfDeferred() {}
@@ -506,6 +511,7 @@ export class WorkspaceLeaf extends WorkspaceItem {
     this.view.close().catch(reportError);
     parent?.removeChild(this);
     this.tabHeaderEl.detach();
+    if (parent?.children.length) parent.selectTab?.(parent.children[Math.min(parent.currentTab, parent.children.length - 1)]);
     this.parent = null;
     if (ws.activeLeaf === this) ws.setActiveLeaf(ws.getMostRecentLeaf());
     ws.trigger("layout-change");

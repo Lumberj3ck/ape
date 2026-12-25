@@ -175,7 +175,7 @@ class InternalPlugins extends Events {
   constructor(app) {
     super();
     for (const id of CORE) {
-      const instance = { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false };
+      const instance = Object.assign(new Events(), { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false, getBookmarks: () => [], getRecentFiles: () => [], openGlobalSearch() {}, getGlobalSearchQuery: () => "", revealInFolder() {} });
       this.plugins[id] = { id, enabled: false, instance, views: {}, commands: {}, _loaded: false, manager: this, async enable() {}, disable() {}, loadData: async () => null, saveData: async () => {}, addChild: (c) => c, register() {}, on: () => null };
     }
   }

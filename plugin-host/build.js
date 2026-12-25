@@ -6,6 +6,7 @@ const common = { bundle: true, format: "iife", target: "es2022", minify: true, l
 await mkdir("dist", { recursive: true });
 await Promise.all([
   build({ ...common, entryPoints: ["src/main.js"], outfile: "dist/host.js" }),
+  build({ ...common, entryPoints: ["src/host.css"], outfile: "dist/host.css" }),
   build({ ...common, stdin: { contents: 'import * as pdfjs from "pdfjs-dist"; window.pdfjsLib = pdfjs;', resolveDir: "." }, outfile: "dist/pdf.js", define: { "import.meta.url": "document.baseURI" } }),
   build({ ...common, stdin: { contents: 'import "prismjs"; import "prismjs/components/prism-python.js"; import "prismjs/components/prism-bash.js"; import "prismjs/components/prism-json.js"; import "prismjs/components/prism-typescript.js"; import "prismjs/components/prism-yaml.js"; import "prismjs/components/prism-rust.js";', resolveDir: "." }, outfile: "dist/prism.js" }),
   copyFile("node_modules/mermaid/dist/mermaid.min.js", "dist/mermaid.js"),
