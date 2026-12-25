@@ -59,6 +59,7 @@ pub enum Command {
     Fold,
     FoldAll,
     UnfoldAll,
+    Workspaces,
 }
 
 pub struct Info {
@@ -130,6 +131,7 @@ commands! {
     Fold "toggle-fold" "Fold or unfold current section" "Ctrl+Shift+OpenBracket" true;
     FoldAll "fold-all" "Fold all sections" "" true;
     UnfoldAll "unfold-all" "Unfold all sections" "" true;
+    Workspaces "workspaces" "Open or save a workspace" "" false;
     OpenVault "open-vault" "Open another vault" "" false;
 }
 

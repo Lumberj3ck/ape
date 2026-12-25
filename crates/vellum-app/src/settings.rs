@@ -50,6 +50,9 @@ pub struct Session {
     pub second: Option<String>,
     pub left: bool,
     pub right: bool,
+    /// Other sets of open notes, by the name they were saved under.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub saved: BTreeMap<String, Session>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -63,7 +66,7 @@ pub struct OpenTab {
 
 impl Default for Session {
     fn default() -> Session {
-        Session { tabs: Vec::new(), active: 0, second: None, left: true, right: true }
+        Session { tabs: Vec::new(), active: 0, second: None, left: true, right: true, saved: BTreeMap::new() }
     }
 }
 

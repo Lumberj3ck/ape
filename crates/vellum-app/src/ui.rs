@@ -89,6 +89,8 @@ enum OverlayKind {
     Template,
     Tag(String),
     Versions,
+    /// Saved sets of open notes, with how many there are in each.
+    Workspaces(Vec<(String, usize)>),
 }
 
 enum Dialog {
@@ -122,6 +124,9 @@ enum Action {
     Template(String),
     Restore(PathBuf),
     Pdf(String, PathBuf),
+    OpenLayout(String),
+    SaveLayout(String),
+    DropLayout(String),
     PluginCommand(String),
     AddonCommand(String),
     Vault(PathBuf),
@@ -193,23 +198,8 @@ impl App {
                 (self.graph, self.host, self.lists) = (None, None, Lists::default());
                 (self.readers, self.editors, self.canvases, self.split) = Default::default();
                 self.session = self.settings_file.as_ref().and_then(|f| sessions(f).remove(&w.root)).unwrap_or_default();
-                for tab in &self.session.tabs {
-                    if !w.root.join(&tab.path).is_file() {
-                        continue;
-                    }
-                    w.open(&tab.path, None);
-                    if let Some(t) = w.tabs.last_mut() {
-                        t.reading = tab.reading;
-                        t.folds = tab.folds.iter().filter_map(|i| Some(t.note.headings.get(*i)?.offset as usize)).collect();
-                    }
-                }
-                let active = self.session.tabs.get(self.session.active).map(|t| &t.path);
-                w.active = w.tabs.iter().position(|t| Some(&t.path) == active).unwrap_or(0);
-                if let (Some(tab), Some(second)) = (w.tab(), self.session.second.clone()) {
-                    self.split = Some(Split { path: second, active: 0, was: tab.path.clone() });
-                }
-                (self.left, self.right) = (self.session.left, self.session.right);
                 self.workspace = Some(w);
+                self.open_session();
                 self.addons = self.find_addons();
                 if start && self.measure_from.is_none() {
                     self.plugins(|_| Ok(()));
@@ -224,6 +214,39 @@ impl App {
         }
     }
 
+    fn keep_layouts(&mut self, change: impl FnOnce(&mut std::collections::BTreeMap<String, Session>), done: &str) {
+        let Some(w) = &mut self.workspace else { return };
+        let mut session = self.session.clone();
+        change(&mut session.saved);
+        match self.settings_file.as_ref().map_or(Ok(()), |f| save_session(f, &w.root, &session)) {
+            Ok(()) => (self.session, w.notice) = (session, Some(done.to_owned())),
+            Err(e) => w.error = Some(format!("Could not save the workspaces: {e}")),
+        }
+    }
+
+    /// Opens the notes of the session in place of those that are open now.
+    fn open_session(&mut self) {
+        let Some(w) = &mut self.workspace else { return };
+        w.tabs.clear();
+        for tab in &self.session.tabs {
+            if !w.root.join(&tab.path).is_file() {
+                continue;
+            }
+            w.open(&tab.path, None);
+            if let Some(t) = w.tabs.last_mut() {
+                t.reading = tab.reading;
+                t.folds = tab.folds.iter().filter_map(|i| Some(t.note.headings.get(*i)?.offset as usize)).collect();
+            }
+        }
+        let active = self.session.tabs.get(self.session.active).map(|t| &t.path);
+        w.active = w.tabs.iter().position(|t| Some(&t.path) == active).unwrap_or(0);
+        self.split = match (w.tab(), &self.session.second) {
+            (Some(tab), Some(second)) => Some(Split { path: second.clone(), active: 0, was: tab.path.clone() }),
+            _ => None,
+        };
+        (self.left, self.right) = (self.session.left, self.session.right);
+    }
+
     fn keep_session(&mut self) {
         let (Some(w), Some(file)) = (&mut self.workspace, &self.settings_file) else { return };
         let session = Session {
@@ -236,6 +259,7 @@ impl App {
             second: self.split.as_ref().map(|s| s.path.clone()),
             left: self.left,
             right: self.right,
+            saved: self.session.saved.clone(),
         };
         if session != self.session {
             if let Err(e) = save_session(file, &w.root, &session) {
@@ -509,6 +533,25 @@ impl App {
             Action::Folder(name) => w.create_folder(&name),
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
             Action::Restore(file) => w.restore(&file),
+            Action::OpenLayout(name) => {
+                if w.save_all() && let Some(saved) = self.session.saved.get(&name).cloned() {
+                    self.session = Session { saved: std::mem::take(&mut self.session.saved), ..saved };
+                    self.graph = None;
+                    self.open_session();
+                    // So that it is written, although it is what is open now.
+                    if let (Some(file), Some(w)) = (&self.settings_file, &self.workspace)
+                        && let Err(e) = save_session(file, &w.root, &self.session)
+                    {
+                        eprintln!("vellum: could not remember the open notes: {e}");
+                    }
+                }
+            }
+            Action::SaveLayout(name) => {
+                self.keep_session();
+                let now = Session { saved: Default::default(), ..self.session.clone() };
+                self.keep_layouts(|saved| _ = saved.insert(name.clone(), now), &format!("Saved the workspace “{name}”"));
+            }
+            Action::DropLayout(name) => self.keep_layouts(|saved| _ = saved.remove(&name), &format!("Removed the workspace “{name}”. Its notes are still there")),
             Action::Pdf(note, to) => {
                 if !to.is_absolute() || !to.parent().is_some_and(Path::is_dir) {
                     w.error = Some(format!("{} is not in a folder that exists", to.display()));
@@ -568,6 +611,7 @@ impl App {
             Command::Template if w.tabs[active].is_plain() => return,
             Command::Template => overlay(OverlayKind::Template),
             Command::Versions => overlay(OverlayKind::Versions),
+            Command::Workspaces => overlay(OverlayKind::Workspaces(self.session.saved.iter().map(|(name, s)| (name.clone(), s.tabs.len())).collect())),
             Command::Find | Command::Replace => {
                 let tab = &mut w.tabs[active];
                 if tab.is_canvas() {
@@ -1272,6 +1316,7 @@ impl Overlay {
                     OverlayKind::Search => "Search in all notes…",
                     OverlayKind::Template => "Choose a template…",
                     OverlayKind::Versions => "Restore a version of this note…",
+                    OverlayKind::Workspaces(_) => "Choose a workspace, or type a name to save the open notes under…",
                     OverlayKind::Tag(tag) => &format!("Notes with #{tag}…"),
                 };
                 let input = ui.add(egui::TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(f32::INFINITY));
@@ -1353,6 +1398,20 @@ impl Overlay {
                 .filter(|p| matches(p, &words))
                 .map(|p| Item { title: p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".md").to_owned(), detail: String::new(), action: Action::Template(p) })
                 .collect(),
+            OverlayKind::Workspaces(all) => {
+                let name = self.query.trim();
+                let open = all.iter().filter(|(n, _)| matches(n, &words)).map(|(n, count)| Item { title: n.clone(), detail: if *count == 1 { "1 note".into() } else { format!("{count} notes") }, action: Action::OpenLayout(n.clone()) });
+                let mut items: Vec<Item> = open.collect();
+                if !name.is_empty() {
+                    let known = all.iter().any(|(n, _)| n == name);
+                    let title = if known { format!("Replace “{name}” with the open notes") } else { format!("Save the open notes as “{name}”") };
+                    items.push(Item { title, detail: String::new(), action: Action::SaveLayout(name.to_owned()) });
+                    if known {
+                        items.push(Item { title: format!("Remove “{name}”"), detail: String::new(), action: Action::DropLayout(name.to_owned()) });
+                    }
+                }
+                items
+            }
             OverlayKind::Versions => {
                 let Some(tab) = w.tab() else { return Vec::new() };
                 let now = ZonedDateTime::now();
@@ -1613,6 +1672,67 @@ mod tests {
         assert!(app(&mut h).graph.is_some());
         press(&mut h, Modifiers::COMMAND, Key::G);
         assert!(app(&mut h).graph.is_none());
+    }
+
+    #[test]
+    fn workspaces_are_kept() {
+        let (d, config) = (vault(), tempfile::tempdir().unwrap());
+        let file = config.path().join("settings.json");
+        let mut h = start(d.path());
+        app(&mut h).settings_file = Some(file.clone());
+        let open = |h: &mut Test, p: &str| {
+            app(h).workspace.as_mut().unwrap().open(p, None);
+            h.run_steps(4);
+        };
+        let paths = |h: &Test| workspace(h).tabs.iter().map(|t| t.path.clone()).collect::<Vec<_>>();
+        open(&mut h, "Welcome.md");
+        open(&mut h, "Projects/Engine.md");
+        command(&mut h, "save a workspace");
+        type_text(&mut h, "Both");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        press(&mut h, Modifiers::COMMAND, Key::W);
+        press(&mut h, Modifiers::COMMAND, Key::W);
+        open(&mut h, "Projects/Garden.md");
+        type_text(&mut h, "unsaved ");
+        command(&mut h, "save a workspace");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!((paths(&h), workspace(&h).active), (vec!["Welcome.md".into(), "Projects/Engine.md".into()], 1));
+        assert!(fs::read_to_string(d.path().join("Projects/Garden.md")).unwrap().contains("unsaved "));
+        let saved = |file: &Path| crate::settings::sessions(file).into_values().next().unwrap().saved.len();
+        assert_eq!(saved(&file), 1);
+        command(&mut h, "save a workspace");
+        type_text(&mut h, "Both");
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(saved(&file), 0);
+    }
+
+    #[test]
+    fn cards_move_between_columns() {
+        let d = vault();
+        books(&d);
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Shelf.base", None);
+        h.run_steps(4);
+        h.get_by_label("Board").click();
+        h.run_steps(4);
+        // Austen's column comes first, with Emma on top.
+        let (from, to) = (h.get_by_label("Austen   2").rect(), h.get_by_label("Herbert   1").rect());
+        let (from, to) = (from.left_bottom() + egui::vec2(60.0, 60.0), to.left_bottom() + egui::vec2(60.0, 200.0));
+        h.drag_at(from);
+        h.run_steps(2);
+        for i in 1..=8 {
+            h.hover_at(from.lerp(to, i as f32 / 8.0));
+            h.run_steps(1);
+        }
+        h.drop_at(to);
+        h.run_steps(4);
+        assert_eq!(fs::read_to_string(d.path().join("Emma.md")).unwrap(), "---\nprice: 7\nread: false\nauthor: \"[[Herbert]]\"\ncover: \"[[cover.svg]]\"\ntags: book\n---\n");
+        assert_eq!(workspace(&h).tabs.len(), 1, "it was not a click");
+        until(&mut h, |w| !w.is_loading());
+        click(&mut h, from, 1);
+        assert_eq!(workspace(&h).tab().unwrap().path, "Persuasion.md");
     }
 
     #[test]

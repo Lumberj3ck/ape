@@ -40,6 +40,14 @@ pub struct View {
     pub image: Option<String>,
 }
 
+impl View {
+    /// The property of notes that groups are made by, if it is one that can be changed.
+    pub fn group_property(&self) -> Option<&str> {
+        let name = &self.group.as_ref()?.0;
+        (!name.starts_with("file.") && !name.starts_with("formula.")).then(|| name.strip_prefix("note.").unwrap_or(name))
+    }
+}
+
 enum Filter {
     All(Vec<Filter>),
     Any(Vec<Filter>),

@@ -34,8 +34,8 @@ first frame and exits.
 
 Editor with live preview, reading view, tables, callouts, embeds, section folding, find and
 replace, properties as a form, tags, backlinks, outline, bookmarks, quick switcher, search with
-Obsidian's operators, graph, canvas, Bases (table, cards, list, and a board to look at), daily
-notes, templates, split view, earlier versions, PDF export, changeable keys.
+Obsidian's operators, graph, canvas, Bases (table, cards, list, board), daily
+notes, templates, split view, saved workspaces, earlier versions, PDF export, changeable keys.
 
 `Ctrl+P` lists every command.
 
@@ -80,13 +80,13 @@ from a virtual display without a graphics card, and other programs were running.
 
 | | |
 |--|--:|
-| Start to first frame | 111–176 ms, median 133 ms |
+| Start to first frame | 67–147 ms, usually about 130 ms |
 | Memory, 10,000 notes / a tiny vault | 166–181 MB / 114 MB |
 | First scan of the vault, once | about 260 ms |
 | Load the saved index / check for changes | 50 ms / 45 ms |
 | Quick switcher, each key | 3 ms |
 | Search in all text | 32–48 ms |
-| Key press in a note of 10 KB / 100 KB / 1 MB | 1.5 ms / 14 ms / 167 ms |
+| Key press in a note of 10 KB / 100 KB / 1 MB | 2 ms / 18 ms / 190 ms |
 
 Obsidian was not measured, so these are not a comparison.
 
@@ -110,8 +110,8 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 - In the native app: pictures from the web (shown as links, since loading them tells the site),
   Obsidian themes, Mermaid diagrams, fully typeset formulas (shown as plain characters). The
   plugin window has the last three.
-- Vim mode, several windows, saved workspaces, slides, audio recording, a map view for Bases,
-  dragging cards on a board, building Bases filters from a menu (edit them as text with `Ctrl+E`).
+- Vim mode, several windows, slides, audio recording, a map view for Bases,
+  building Bases filters from a menu (edit them as text with `Ctrl+E`).
 - Fast typing in notes near 1 MB.
 - Only Linux has been tried.
 
@@ -119,7 +119,7 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 
 ```sh
 cargo test --workspace --no-fail-fast
-cd plugin-host && npm test                       # needs Chrome or Chromium
+cd plugin-host && npm test                       # needs `google-chrome`
 node test/compat.js <folder of plugins>          # see the top of the file
 target/release/vellum-plugins --check --offline <vault>
 ```

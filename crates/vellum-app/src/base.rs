@@ -57,6 +57,9 @@ pub struct Place<'a> {
     pub embedded: bool,
 }
 
+/// A card on its way to another column: the note, and the column it came from.
+struct Card(String, usize);
+
 enum Strip {
     Group(usize),
     Heads,
@@ -385,14 +388,14 @@ impl Draw<'_, '_> {
         picture + 16.0 + line * self.table.columns.len() as f32
     }
 
-    fn card(&mut self, ui: &mut Ui, rect: Rect, g: usize, r: usize) {
+    fn card(&mut self, ui: &mut Ui, rect: Rect, g: usize, r: usize, sense: Sense) -> egui::Response {
         let look = self.place.look;
         let c = look.colors;
         let row = &self.table.groups[g].rows[r];
         let entry = &self.place.index.entries[row.entry];
         ui.painter().rect(rect, 8.0, c.window, Stroke::new(1.0, c.line), StrokeKind::Inside);
         ui.push_id((row.entry, g), |ui| {
-            let whole = ui.interact(rect, ui.id().with("card"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            let whole = ui.interact(rect, ui.id().with("card"), sense).on_hover_cursor(CursorIcon::PointingHand);
             if whole.clicked() {
                 self.click = Some(Click::File(entry.path.clone(), String::new()));
             }
@@ -418,7 +421,9 @@ impl Draw<'_, '_> {
                     _ => {}
                 }
             }
-        });
+            whole
+        })
+        .inner
     }
 
     fn picture(&mut self, ui: &Ui, space: Rect, v: &Val, from: usize) {
@@ -465,7 +470,7 @@ impl Draw<'_, '_> {
                     if y + high >= seen.top() && y <= seen.bottom() {
                         for r in start..(start + across as usize).min(group.rows.len()) {
                             let x = (r - start) as f32 * (width + gap);
-                            self.card(ui, Rect::from_min_size(origin + vec2(x, y), vec2(width, high)), g, r);
+                            self.card(ui, Rect::from_min_size(origin + vec2(x, y), vec2(width, high)), g, r, Sense::click());
                         }
                     }
                     y += high + gap;
@@ -475,12 +480,37 @@ impl Draw<'_, '_> {
         });
     }
 
+    /// What a note gets when its card is dropped on another column: the same as the notes there.
+    fn moved(&self, path: &str, g: usize) -> Option<Click> {
+        let property = self.base.views[self.view].group_property()?;
+        let group = &self.table.groups[g];
+        let of = |note: usize| self.place.index.entries[note].note.as_ref()?.properties.iter().find(|p| p.0 == property).map(|p| p.1.clone());
+        let known = group.rows.first().and_then(|r| of(r.entry));
+        let value = match &group.value {
+            Some(v) if !v.is_empty() => Some(known.unwrap_or_else(|| Value::typed(&text(v, self.place.index), &Value::Null))),
+            _ => None,
+        };
+        Some(Click::Set(path.to_owned(), property.to_owned(), value))
+    }
+
     fn board(&mut self, ui: &mut Ui) {
+        let movable = self.base.views[self.view].group_property().is_some();
         let (gap, high, wide) = (12.0, self.card_height(), CARD + 20.0);
         let height = if self.place.embedded { high * 3.0 } else { ui.available_height() - 12.0 };
         egui::ScrollArea::horizontal().id_salt("board").auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal_top(|ui| {
                 for (g, group) in self.table.groups.iter().enumerate() {
+                    let column = Rect::from_min_size(ui.cursor().min, vec2(wide, height));
+                    let over = movable && egui::DragAndDrop::has_payload_of_type::<Card>(ui.ctx()) && ui.rect_contains_pointer(column);
+                    if over {
+                        ui.painter().rect_filled(column.expand2(vec2(2.0, 0.0)), 8.0, self.place.look.colors.accent.gamma_multiply(0.12));
+                        if ui.input(|i| i.pointer.any_released())
+                            && let Some(card) = egui::DragAndDrop::take_payload::<Card>(ui.ctx())
+                            && card.1 != g
+                        {
+                            self.click = self.moved(&card.0, g);
+                        }
+                    }
                     ui.push_id(g, |ui| ui.vertical(|ui| {
                         ui.set_width(wide);
                         let title = name(group.value.as_ref(), self.place.index);
@@ -489,7 +519,20 @@ impl Draw<'_, '_> {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for r in rows {
                                 let (rect, _) = ui.allocate_exact_size(vec2(CARD, high + gap), Sense::hover());
-                                self.card(ui, Rect::from_min_size(rect.min, vec2(CARD, high)), g, r);
+                                let sense = if movable { Sense::click_and_drag() } else { Sense::click() };
+                                let grip = self.card(ui, Rect::from_min_size(rect.min, vec2(CARD, high)), g, r, sense);
+                                let entry = &self.place.index.entries[group.rows[r].entry];
+                                if movable && entry.note.is_some() {
+                                    grip.dnd_set_drag_payload(Card(entry.path.clone(), g));
+                                    if grip.dragged() && let Some(at) = ui.input(|i| i.pointer.hover_pos()) {
+                                        ui.set_cursor_icon(CursorIcon::Grabbing);
+                                        let front = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, grip.id));
+                                        let galley = front.layout_no_wrap(entry.name().to_owned(), self.font(), self.place.look.colors.bright);
+                                        let area = Rect::from_min_size(at + vec2(12.0, 6.0), galley.size() + vec2(20.0, 10.0));
+                                        front.rect(area, 6.0, self.place.look.colors.window, Stroke::new(1.0, self.place.look.colors.accent), StrokeKind::Inside);
+                                        front.galley(area.min + vec2(10.0, 5.0), galley, self.place.look.colors.bright);
+                                    }
+                                }
                             }
                         });
                     }));
