@@ -6,6 +6,7 @@ use crate::find::Find;
 use crate::graph::Graph;
 use crate::images::is_picture;
 use crate::plugins::Host;
+use crate::sync::Sync;
 use crate::props::{self, Form};
 use crate::reader::{self, Click, Reader};
 use crate::settings::{data_folder, OpenTab, Session, Settings, Theme, save_session, sessions, write};
@@ -43,6 +44,7 @@ pub struct App {
     right: bool,
     lists: Lists,
     host: Option<Host>,
+    sync: Sync,
     focus_editor: bool,
     was_focused: bool,
     vault_input: String,
@@ -166,6 +168,7 @@ impl App {
             right: true,
             lists: Lists::default(),
             host: None,
+            sync: Sync::default(),
             focus_editor: false,
             was_focused: true,
             vault_input: String::new(),
@@ -195,7 +198,7 @@ impl App {
                 self.find = Find::default();
                 let start = self.settings.plugins.get(&w.root).is_some_and(|p| p.start_with_vault);
                 self.vault_error = None;
-                (self.graph, self.host, self.lists) = (None, None, Lists::default());
+                (self.graph, self.host, self.lists, self.sync) = (None, None, Lists::default(), Sync::default());
                 (self.readers, self.editors, self.canvases, self.split) = Default::default();
                 self.session = self.settings_file.as_ref().and_then(|f| sessions(f).remove(&w.root)).unwrap_or_default();
                 self.workspace = Some(w);
@@ -326,6 +329,27 @@ impl App {
                 (file, false) => (w.notice, w.error) = (None, Some(format!("Could not make {file}"))),
             }
         }
+        if let Some((result, asked)) = self.sync.finished() {
+            // Shows what came in.
+            w.scan();
+            match result {
+                Ok(text) if asked || text.contains("other version") => w.notice = Some(text),
+                Err(e) if asked => (w.notice, w.error) = (None, Some(format!("Could not sync. {e}"))),
+                _ => {}
+            }
+        }
+        let minutes = self.settings.plugins.get(&w.root).map_or(0, |p| p.sync_minutes);
+        if minutes > 0 && !w.is_loading() && self.measure_from.is_none() && !self.sync.is_running() {
+            let wait = self.sync.due_in(minutes);
+            if !wait.is_zero() {
+                ctx.request_repaint_after(wait);
+            } else if w.tabs.iter().any(|t| t.dirty) {
+                // Soon saved.
+                ctx.request_repaint_after(std::time::Duration::from_secs(2));
+            } else {
+                self.sync.start(&w.root, false, w.waker());
+            }
+        }
         let focused = ctx.input(|i| i.focused);
         if focused && !self.was_focused {
             w.scan();
@@ -346,7 +370,7 @@ impl App {
             }
         }
         // First, so that it goes along the whole window.
-        egui::Panel::bottom("status").show(ui, |ui| status(ui, w, &self.lists, self.host.as_ref(), &mut actions));
+        egui::Panel::bottom("status").show(ui, |ui| status(ui, w, &self.lists, self.host.as_ref(), &self.sync, &mut actions));
         if self.left {
             egui::Panel::left("files").default_size(250.0).size_range(160.0..=480.0).show(ui, |ui| {
                 ui.add_space(6.0);
@@ -768,6 +792,12 @@ impl App {
                 Action::Settings(Settings { theme, ..self.settings.clone() })
             }
             Command::Plugins => return self.plugins(Host::present),
+            Command::Sync => {
+                if w.save_all() {
+                    self.sync.start(&w.root, true, w.waker());
+                }
+                return;
+            }
             Command::OpenInPlugins => return self.plugins(|h| h.open(&path)),
         };
         self.apply(ctx, next);
@@ -1012,13 +1042,21 @@ fn context(ui: &mut Ui, w: &Workspace, form: &mut Form, look: &Look, actions: &m
     });
 }
 
-fn status(ui: &mut Ui, w: &Workspace, lists: &Lists, host: Option<&Host>, actions: &mut Vec<Action>) {
+fn status(ui: &mut Ui, w: &Workspace, lists: &Lists, host: Option<&Host>, sync: &Sync, actions: &mut Vec<Action>) {
     ui.horizontal(|ui| {
         ui.weak(format!("{} notes", w.index.entries.iter().filter(|e| e.note.is_some()).count()));
         if let Some(host) = host.filter(|h| !h.ended()) {
             let text = if host.full_access { "Plugins running with full access" } else { "Plugins running" };
             if ui.add(egui::Button::new(RichText::new(text).weak()).frame(false)).clicked() {
                 actions.push(Action::Run(Command::Plugins));
+            }
+        }
+        if sync.is_running() {
+            ui.weak("Syncing…");
+        } else if let Some(Err(e)) = &sync.last {
+            let text = RichText::new("Not synced").color(ui.visuals().warn_fg_color);
+            if ui.add(egui::Button::new(text).frame(false)).on_hover_text(e).clicked() {
+                actions.push(Action::Run(Command::Sync));
             }
         }
         if let Some(notice) = &w.notice {
@@ -1183,8 +1221,12 @@ fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, addons: &Addons, fi
         ui.checkbox(&mut new.live_preview, "Hide Markdown punctuation except where the cursor is");
         ui.checkbox(&mut new.open_in_reading_view, "Open notes in the reading view");
         ui.add_space(12.0);
-        ui.strong("Community plugins in this vault");
+        ui.strong("Sync with Git in this vault");
         let mut plugins = new.plugins.get(&w.root).cloned().unwrap_or_default();
+        ui.add(egui::Slider::new(&mut plugins.sync_minutes, 0..=60).text("Minutes between syncs").custom_formatter(|n, _| if n == 0.0 { "Only when asked".into() } else { n.to_string() }));
+        ui.weak("Records every change in the vault, gets what is new from the remote branch, and sends yours. The vault must be a Git repository of its own. If a note changed on both sides, both versions are kept.");
+        ui.add_space(12.0);
+        ui.strong("Community plugins in this vault");
         ui.checkbox(&mut plugins.start_with_vault, "Start the plugin window together with the vault");
         ui.checkbox(&mut plugins.full_access, "Give plugins full access");
         ui.weak("Lets plugins run programs and read or change any of your files. Some, such as Git, need this. Only turn it on if you trust every plugin in the vault. Applies when the plugin window is next started.");
@@ -1672,6 +1714,31 @@ mod tests {
         assert!(app(&mut h).graph.is_some());
         press(&mut h, Modifiers::COMMAND, Key::G);
         assert!(app(&mut h).graph.is_none());
+    }
+
+    #[test]
+    fn syncing_from_the_app() {
+        let d = vault();
+        let git = |args: &[&str]| {
+            let done = std::process::Command::new("git").current_dir(d.path()).args(args).output().unwrap();
+            assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+            String::from_utf8(done.stdout).unwrap()
+        };
+        let mut h = start(d.path());
+        command(&mut h, "sync vault");
+        until(&mut h, |w| w.error.is_some());
+        assert!(workspace(&h).error.as_ref().unwrap().contains("not a Git repository"));
+        app(&mut h).workspace.as_mut().unwrap().error = None;
+        git(&["init", "--quiet"]);
+        for (k, v) in [("user.name", "Test"), ("user.email", "test"), ("commit.gpgSign", "false"), ("core.hooksPath", "/dev/null")] {
+            git(&["config", k, v]);
+        }
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
+        h.run_steps(4);
+        type_text(&mut h, "typed just now ");
+        command(&mut h, "sync vault");
+        until(&mut h, |w| w.notice.as_ref().is_some_and(|n| n.contains("Recorded 3 files")) || w.error.is_some());
+        assert!(git(&["show", "HEAD:Projects/Garden.md"]).contains("typed just now "));
     }
 
     #[test]

@@ -60,6 +60,7 @@ pub enum Command {
     FoldAll,
     UnfoldAll,
     Workspaces,
+    Sync,
 }
 
 pub struct Info {
@@ -132,6 +133,7 @@ commands! {
     FoldAll "fold-all" "Fold all sections" "" true;
     UnfoldAll "unfold-all" "Unfold all sections" "" true;
     Workspaces "workspaces" "Open or save a workspace" "" false;
+    Sync "sync" "Sync vault with Git" "" false;
     OpenVault "open-vault" "Open another vault" "" false;
 }
 

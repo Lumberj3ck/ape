@@ -38,6 +38,8 @@ pub struct Plugins {
     pub start_with_vault: bool,
     /// Let plugins run programs and use files outside the vault.
     pub full_access: bool,
+    /// Minutes between automatic syncs with Git. 0 means only when asked.
+    pub sync_minutes: u32,
 }
 
 /// What was open in a vault, to continue there.

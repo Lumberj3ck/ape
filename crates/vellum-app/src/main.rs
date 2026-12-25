@@ -12,6 +12,7 @@ mod plugins;
 mod props;
 mod reader;
 mod settings;
+mod sync;
 mod theme;
 mod ui;
 mod workspace;
