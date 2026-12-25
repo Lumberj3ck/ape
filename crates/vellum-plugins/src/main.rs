@@ -3,6 +3,7 @@
 
 mod files;
 mod programs;
+mod secrets;
 mod servers;
 mod webkit;
 
@@ -41,6 +42,10 @@ struct State {
     check: bool,
     offline: bool,
     with_app: bool,
+    /// Tells this vault from others in storage that they share.
+    id: String,
+    /// Keys and passwords that plugins keep.
+    secrets: PathBuf,
     /// The whole disk, if plugins may use it.
     everything: Option<Files>,
 }
@@ -88,13 +93,15 @@ fn start(vault: &Path, check: bool, offline: bool, debug: bool, full_access: boo
     let token = random.iter().map(|b| format!("{b:02x}")).collect();
     let name = files.root().file_name().map_or("Vault".into(), |n| n.to_string_lossy().into_owned());
     let everything = if full_access { Some(Files::new(Path::new("/")).map_err(|e| e.to_string())?) } else { None };
-    STATE.set(State { files, token, check, offline, with_app, everything }).ok();
-    thread::spawn(read_commands);
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
     let dir = |var: &str, fallback: &str| {
         let base = env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or(home.join(fallback));
         base.join("vellum/plugins").to_string_lossy().into_owned()
     };
+    let id = secrets::vault_id(files.root());
+    let secrets = Path::new(&dir("XDG_DATA_HOME", ".local/share")).with_file_name("secrets").join(format!("{id}.json"));
+    STATE.set(State { files, token, check, offline, with_app, id, secrets, everything }).ok();
+    thread::spawn(read_commands);
     webkit::run(&webkit::Options {
         title: &format!("{name} – Vellum plugins"),
         url: "vellum://app/",
@@ -206,7 +213,7 @@ fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<
     let done = |()| Reply::Json(Value::Null);
     match operation {
         "info" => {
-            let mut info = json!({ "basePath": state.files.root(), "check": state.check, "fullAccess": state.everything.is_some() });
+            let mut info = json!({ "id": state.id, "secrets": secrets::load(&state.secrets)?, "basePath": state.files.root(), "check": state.check, "fullAccess": state.everything.is_some() });
             if state.everything.is_some() {
                 let env: serde_json::Map<_, _> =
                     env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?.into()))).collect();
@@ -228,6 +235,9 @@ fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<
             let full = files.for_trash(&path)?;
             Ok(Reply::Json(webkit::trash(&full.to_string_lossy()).is_ok().into()))
         }
+        // Trying plugins out should not leave anything behind.
+        "secrets" if state.check => Ok(done(())),
+        "secrets" => secrets::save(&state.secrets, body).map(done),
         "request" if state.offline => Err(io::Error::other("web requests are turned off")),
         "request" => http(body),
         "program-start" => programs::start(&serde_json::from_slice(body)?).map(Reply::Json),

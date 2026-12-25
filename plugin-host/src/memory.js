@@ -31,6 +31,7 @@ export function memoryBackend(files) {
     },
   };
   return {
+    id: "memory", async saveSecrets(all) { this.secrets = all; },
     basePath: "/vault", files: data, sync,
     ...Object.fromEntries(Object.entries(sync).map(([name, fn]) => [name, async (...args) => fn(...args)])),
     async entries() { return [...[...folders].filter((p) => p !== "/" && !hidden(p)).map((path) => ({ path, folder: true })), ...[...data.keys()].filter((p) => !hidden(p)).map((path) => ({ path, folder: false, stat: stat(path) }))]; },

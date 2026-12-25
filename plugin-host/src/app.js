@@ -23,8 +23,13 @@ import { nodeModule } from "./node.js";
 const { Component, Events, Keymap, Scope } = base;
 
 export class SecretStorage extends Events {
-  #secrets = new Map();
-  setSecret(id, v) { this.#secrets.set(id, v); this.trigger("change", id); }
+  #secrets; #backend;
+  constructor(backend) { super(); this.#backend = backend; this.#secrets = new Map(Object.entries(backend.secrets ?? {})); }
+  setSecret(id, v) {
+    this.#secrets.set(id, v);
+    this.trigger("change", id);
+    this.#backend.saveSecrets(Object.fromEntries(this.#secrets)).catch((e) => new ui.Notice(`The secret could not be saved: ${e.message}`));
+  }
   getSecret(id) { return this.#secrets.get(id) ?? null; }
   listSecrets() { return [...this.#secrets.keys()]; }
 }
@@ -275,9 +280,10 @@ class CustomCss {
 }
 
 export class App {
-  lastEvent = null; isMobile = false; appId = "vellum";
+  lastEvent = null; isMobile = false; appId = "";
   constructor(backend) {
     this.backend = backend;
+    this.appId = backend.id;
     this.scope = new Scope();
     this.keymap = new Keymap(this.scope);
     this.vault = new vault.Vault(new vault.FileSystemAdapter(backend));
@@ -292,7 +298,7 @@ export class App {
     this.commands = new Commands(this);
     this.setting = new SettingModal(this);
     this.plugins = new Plugins(this);
-    this.secretStorage = new SecretStorage();
+    this.secretStorage = new SecretStorage(backend);
     this.renderContext = new RenderContext(this);
     this.internalPlugins = new InternalPlugins(this);
     this.customCss = new CustomCss(this);
