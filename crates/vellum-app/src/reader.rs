@@ -3,6 +3,8 @@
 use crate::addons::Addons;
 use crate::base;
 use crate::fold;
+use crate::icon;
+use crate::kit::{self, Behind};
 use crate::images::{Images, Picture, is_picture};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, section};
@@ -120,7 +122,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
     let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look, memory: &mut reader.memory, depth: 0, click: None, over: None, whole: false };
     egui::ScrollArea::vertical().id_salt(("reader", &tab.path)).auto_shrink(false).show(ui, |ui| {
         let space = ui.available_width();
-        let width = (space - 32.0).clamp(120.0, look.width);
+        let width = (space - 56.0).clamp(120.0, look.width);
         ui.add_space(16.0);
         ui.horizontal_top(|ui| {
             ui.add_space(((space - width) / 2.0).max(0.0));
@@ -208,11 +210,11 @@ impl Draw<'_> {
         }
         match block {
             Block::Properties(all) => {
-                Frame::new().stroke(Stroke::new(1.0, c.line)).corner_radius(6).inner_margin(10).show(ui, |ui| {
+                Frame::new().inner_margin(Margin { left: 0, right: 0, top: 4, bottom: 10 }).show(ui, |ui| {
                     let widest = (ui.available_width() - 160.0).max(80.0);
-                    egui::Grid::new("properties").num_columns(2).spacing([20.0, 5.0]).show(ui, |ui| {
+                    egui::Grid::new("properties").num_columns(2).spacing([28.0, 7.0]).show(ui, |ui| {
                         for (name, value) in all {
-                            ui.label(RichText::new(name).color(c.dim).size(size - 1.5));
+                            ui.label(RichText::new(name).color(c.muted).size(size - 1.5).line_height(Some(((size - 1.5) * 1.55).round())));
                             let value = document(value);
                             match &value[..] {
                                 [Block::Paragraph(text)] => {
@@ -242,7 +244,7 @@ impl Draw<'_> {
             }
             Block::Quote(blocks) => {
                 let r = Frame::new().inner_margin(Margin { left: 16, ..Margin::ZERO }).show(ui, |ui| self.blocks(ui, blocks)).response.rect;
-                ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(3.0, c.accent));
+                ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, c.accent));
             }
             Block::Callout { kind, title, folded, body } => self.callout(ui, kind, title, *folded, body),
             Block::Code { language, text } if language == "base" => self.base(ui, text, None),
@@ -262,15 +264,16 @@ impl Draw<'_> {
                     }
                     return;
                 }
-                let r = Frame::new().fill(c.code).corner_radius(6).inner_margin(12).show(ui, |ui| {
+                let r = Frame::new().fill(c.code).corner_radius(8).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         ui.add(egui::Label::new(highlight(language, text, self.look)).selectable(self.over.is_none()).extend());
                     });
                 });
                 if ui.rect_contains_pointer(r.response.rect) {
-                    let corner = egui::Rect::from_min_size(r.response.rect.right_top() + vec2(-58.0, 6.0), vec2(52.0, 22.0));
-                    if ui.put(corner, egui::Button::new("Copy").small()).clicked() {
+                    let corner = egui::Rect::from_min_size(r.response.rect.right_top() + vec2(-34.0, 6.0), vec2(28.0, 28.0));
+                    let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(corner));
+                    if kit::button(&mut corner, icon::COPY, "Copy", false).clicked() {
                         ui.ctx().copy_text(text.clone());
                     }
                 }
@@ -279,10 +282,15 @@ impl Draw<'_> {
                 let table = ui.id();
                 egui::ScrollArea::horizontal().show(ui, |ui| {
                     let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-                    let widest = (ui.available_width() / columns.max(1) as f32 - 14.0).max(90.0);
-                    egui::Grid::new("table").striped(true).spacing([14.0, 8.0]).max_col_width(widest).show(ui, |ui| {
+                    let widest = (ui.available_width() / columns.max(1) as f32 - 26.0).max(90.0);
+                    let (mut lefts, mut tops) = (Vec::new(), Vec::new());
+                    let grid = Frame::new().inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| egui::Grid::new("table").spacing([24.0, 13.0]).max_col_width(widest).show(ui, |ui| {
                         for (i, row) in rows.iter().enumerate() {
+                            tops.push(ui.cursor().top());
                             for (n, cell) in row.iter().enumerate() {
+                                if n == lefts.len() {
+                                    lefts.push(ui.cursor().left());
+                                }
                                 let share = match align.get(n) {
                                     Some(Align::Center) => 0.5,
                                     Some(Align::Right) => 1.0,
@@ -323,7 +331,16 @@ impl Draw<'_> {
                             }
                             ui.end_row();
                         }
-                    });
+                    }));
+                    let area = grid.response.rect.shrink(0.5);
+                    let line = Stroke::new(1.0, c.line);
+                    ui.painter().rect_stroke(area, 6.0, line, egui::StrokeKind::Inside);
+                    for x in lefts.iter().skip(1) {
+                        ui.painter().vline(x - 12.0, area.y_range(), line);
+                    }
+                    for y in tops.iter().skip(1) {
+                        ui.painter().hline(area.x_range(), y - 6.5, line);
+                    }
                 });
             }
             Block::Math(tex) => {
@@ -351,6 +368,8 @@ impl Draw<'_> {
             let clickable = item.task.is_some() && self.depth == 0;
             let (rect, response) = ui.allocate_exact_size(line, if clickable { Sense::click() } else { Sense::hover() });
             let painter = ui.painter();
+            // Letters sit a little above the middle of their line.
+            let rect = rect.translate(vec2(0.0, -size * 0.07));
             let middle = egui::pos2(rect.left() + size * 0.6, rect.center().y);
             match (item.task, number) {
                 (Some((done, offset)), _) => {
@@ -392,15 +411,32 @@ impl Draw<'_> {
             "quote" | "cite" => Color32::from_rgb(140, 145, 150),
             _ => Color32::from_rgb(66, 140, 220),
         };
+        let sign = match kind {
+            "tip" | "hint" | "important" => icon::FLAME,
+            "success" | "check" | "done" => icon::CIRCLE_CHECK,
+            "question" | "help" | "faq" => icon::CIRCLE_HELP,
+            "warning" | "caution" | "attention" => icon::TRIANGLE_ALERT,
+            "failure" | "fail" | "missing" | "danger" | "error" => icon::CIRCLE_X,
+            "bug" => icon::BUG,
+            "example" => icon::LIST,
+            "quote" | "cite" => icon::QUOTE,
+            "todo" => icon::SQUARE_CHECK,
+            _ => icon::INFO,
+        };
         let id = ui.id().with("fold");
         let open = folded.is_none_or(|f| f == self.memory.turned.contains(&id));
         let size = self.look.size;
-        let frame = Frame::new().fill(color.gamma_multiply(0.12)).corner_radius(6).inner_margin(Margin::symmetric(14, 10));
-        let r = frame.show(ui, |ui| {
+        let frame = Frame::new().fill(color.gamma_multiply(0.11)).corner_radius(8).inner_margin(Margin::symmetric(16, 12));
+        frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             let head = ui.horizontal_top(|ui| {
+                let sign_at = |ui: &mut Ui, sign, size: f32| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(size + 2.0, (self.look.size * 1.55).round()), Sense::hover());
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, sign, kit::icon_font(size), color);
+                };
+                sign_at(ui, sign, size * 1.1);
                 if folded.is_some() {
-                    ui.label(RichText::new(if open { "⏷" } else { "⏵" }).color(color).size(size));
+                    sign_at(ui, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }, size * 0.9);
                 }
                 let colored = Look { colors: crate::theme::Colors { bright: color, ..self.look.colors }, ..*self.look };
                 let mut inner = Draw { look: &colored, addons: self.addons, memory: self.memory, click: None, ..*self };
@@ -419,8 +455,6 @@ impl Draw<'_> {
                 self.blocks(ui, body);
             }
         });
-        let rect = r.response.rect;
-        ui.painter().vline(rect.left() + 1.5, rect.y_range().shrink(2.0), Stroke::new(3.0, color));
     }
 
     /// Draws a paragraph, with pictures and embedded notes on lines of their own.
@@ -476,6 +510,7 @@ impl Draw<'_> {
                 self.preview(&response, &target);
             }
         }
+        ui.painter().add(kit::boxes(ui, &galley, at, galley.size().x, &self.look.colors));
         if self.over.is_some() {
             ui.painter().galley(at, galley, self.look.colors.text);
             return;
@@ -492,7 +527,7 @@ impl Draw<'_> {
         } else {
             c.text
         };
-        TextFormat {
+        let mut format = TextFormat {
             font_id: if style.code {
                 FontId::monospace(size - 1.5)
             } else if strong || style.strong {
@@ -502,17 +537,16 @@ impl Draw<'_> {
             },
             line_height: Some((size * 1.55).round()),
             color,
-            background: if style.code {
-                c.code
-            } else if style.highlight {
-                c.highlight
-            } else {
-                Color32::TRANSPARENT
-            },
             italics: style.emphasis || style.math,
             strikethrough: if style.strike { Stroke::new(1.0, color) } else { Stroke::NONE },
             ..Default::default()
+        };
+        if style.highlight {
+            kit::behind(&mut format, Behind::Highlight);
+        } else if style.code {
+            kit::behind(&mut format, Behind::Code);
         }
+        format
     }
 
     fn link(&mut self, ui: &mut Ui, text: &str, click: Click) {
@@ -685,7 +719,7 @@ const KEYWORDS: &str = " abstract and as async await begin bool break case catch
 
 /// Colours comments, strings, numbers and common words. It does not know any language in
 /// detail, which keeps it small and quick.
-fn highlight(language: &str, text: &str, look: &Look) -> LayoutJob {
+pub fn highlight(language: &str, text: &str, look: &Look) -> LayoutJob {
     let c = &look.colors;
     let dark = c.panel.r() < 128;
     let pick = |on_dark: u32, on_light: u32| {

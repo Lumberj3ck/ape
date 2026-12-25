@@ -1,7 +1,8 @@
 //! Sections folded away under their heading. A fold is the byte offset of its heading.
 
 use crate::theme::Look;
-use eframe::egui::{self, Color32, Sense, Ui, pos2, vec2};
+use crate::{icon, kit};
+use eframe::egui::{self, Sense, Ui, pos2, vec2};
 use std::ops::Range;
 use vellum_core::Heading;
 
@@ -68,9 +69,8 @@ pub fn arrow(ui: &Ui, line: egui::Rect, folded: bool, id: egui::Id, look: &Look)
     }
     let response = ui.interact(area, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     let color = if response.hovered() { look.colors.text } else { look.colors.dim };
-    let (c, s) = (area.center(), 4.0);
-    let points = if folded { vec![c + vec2(-0.6 * s, -s), c + vec2(0.8 * s, 0.0), c + vec2(-0.6 * s, s)] } else { vec![c + vec2(-s, -0.6 * s), c + vec2(s, -0.6 * s), c + vec2(0.0, 0.8 * s)] };
-    ui.painter().add(egui::Shape::convex_polygon(points, color, egui::Stroke::new(0.0, Color32::TRANSPARENT)));
+    let icon = if folded { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN };
+    ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, icon, kit::icon_font(15.0), color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, if folded { "Unfold section" } else { "Fold section" }));
     response.clicked()
 }

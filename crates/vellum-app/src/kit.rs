@@ -1,0 +1,314 @@
+//! The parts that the window is made of, drawn here so that they look like one thing.
+
+use crate::icon;
+use crate::theme::{Colors, DARK, LIGHT, bold};
+use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextWrapMode, Ui, ViewportCommand, WidgetInfo, WidgetText, WidgetType, pos2, vec2};
+use egui::epaint::text::TextFormat;
+
+/// Height of the strip along the top of the window.
+pub const STRIP: f32 = 40.0;
+pub const ROW: f32 = 27.0;
+const SMALL: f32 = 13.0;
+
+pub fn colors(ui: &Ui) -> Colors {
+    if ui.visuals().dark_mode { DARK } else { LIGHT }
+}
+
+pub fn icon_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+/// An icon that does something. `name` is what it does, also for screen readers.
+pub fn button(ui: &mut Ui, icon: char, name: &str, on: bool) -> Response {
+    sized_button(ui, icon, name, on, 28.0, 17.0)
+}
+
+pub fn small_button(ui: &mut Ui, icon: char, name: &str) -> Response {
+    sized_button(ui, icon, name, false, 22.0, 14.0)
+}
+
+fn sized_button(ui: &mut Ui, icon: char, name: &str, on: bool, space: f32, size: f32) -> Response {
+    let c = colors(ui);
+    let (rect, response) = ui.allocate_exact_size(vec2(space, space), Sense::click());
+    if response.hovered() || on {
+        ui.painter().rect_filled(rect, 6.0, if response.hovered() { c.active } else { c.hover });
+    }
+    let color = if response.hovered() || on { c.bright } else { c.muted };
+    ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, icon_font(size), color);
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, name));
+    response.on_hover_text(name)
+}
+
+/// A line in a list, as wide as the list.
+#[derive(Default)]
+pub struct Row<'a> {
+    pub title: &'a str,
+    pub depth: usize,
+    pub icon: Option<char>,
+    /// Whether what is inside is shown.
+    pub open: Option<bool>,
+    pub right: &'a str,
+    pub selected: bool,
+    /// Leads to something that is not there.
+    pub faint: bool,
+}
+
+impl Row<'_> {
+    pub fn show(self, ui: &mut Ui) -> Response {
+        let c = colors(ui);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, self.selected, self.title));
+        if !ui.is_rect_visible(rect) {
+            return response;
+        }
+        if self.selected || response.hovered() {
+            ui.painter().rect_filled(rect, 5.0, if self.selected { c.active } else { c.hover });
+        }
+        const STEP: f32 = 17.0;
+        for i in 0..self.depth {
+            let x = (rect.left() + 13.0 + STEP * i as f32).round() + 0.5;
+            ui.painter().vline(x, rect.y_range().expand(1.0), Stroke::new(1.0, c.line));
+        }
+        let mut left = rect.left() + 8.0 + STEP * self.depth as f32;
+        let color = if self.faint { c.dim } else if self.selected || response.hovered() { c.bright } else { c.muted };
+        if let Some(open) = self.open {
+            ui.painter().text(pos2(left + 5.0, rect.center().y), Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }, icon_font(13.0), c.dim);
+            left += 16.0;
+        }
+        if let Some(i) = self.icon {
+            ui.painter().text(pos2(left + 7.0, rect.center().y), Align2::CENTER_CENTER, i, icon_font(14.0), c.dim);
+            left += 22.0;
+        }
+        let mut end = rect.right() - 8.0;
+        if !self.right.is_empty() {
+            end = ui.painter().text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, self.right, FontId::proportional(SMALL - 1.5), c.dim).left() - 8.0;
+        }
+        let text = galley(ui, self.title, FontId::proportional(SMALL), color, end - left);
+        ui.painter().galley(pos2(left, rect.center().y - text.size().y / 2.0), text, color);
+        response.on_hover_cursor(CursorIcon::PointingHand)
+    }
+}
+
+/// One line of text, cut off with "…" where it does not fit.
+pub fn galley(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<Galley> {
+    WidgetText::from(egui::RichText::new(text).font(font).color(color)).into_galley(ui, Some(TextWrapMode::Truncate), width.max(0.0), egui::TextStyle::Body)
+}
+
+/// The name of a part of a side panel.
+pub fn section(ui: &mut Ui, title: &str, count: Option<usize>) {
+    let c = colors(ui);
+    ui.add_space(4.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
+    let r = ui.painter().text(rect.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, title, bold(12.0), c.muted);
+    if let Some(n) = count {
+        ui.painter().text(pos2(r.right() + 7.0, rect.center().y), Align2::LEFT_CENTER, n, FontId::proportional(11.5), c.dim);
+    }
+}
+
+/// Something to say where a list would be.
+pub fn empty(ui: &mut Ui, text: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(text).size(12.5).color(colors(ui).dim));
+    });
+}
+
+pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+    let c = colors(ui);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 21.0), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, name));
+    let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let off = if response.hovered() { c.dim } else { c.dim.gamma_multiply(0.6) };
+    ui.painter().rect_filled(rect, 10.5, off.lerp_to_gamma(c.accent, t));
+    let x = egui::lerp(rect.left() + 10.5..=rect.right() - 10.5, t);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 7.5, Color32::WHITE);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A setting: what it is on the left, and what changes it on the right.
+pub fn setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    let c = colors(ui);
+    ui.add_space(9.0);
+    let space = ui.available_rect_before_wrap();
+    let font = |size| FontId::proportional(size);
+    let title = ui.painter().layout(name.to_owned(), font(14.0), c.text, space.width() * 0.62);
+    let about = (!about.is_empty()).then(|| ui.painter().layout(about.to_owned(), font(12.0), c.dim, space.width() * 0.58));
+    let high = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y + 4.0);
+    // What changes it is in the middle of its text, however long that is.
+    let (rect, _) = ui.allocate_exact_size(vec2(space.width(), high.max(28.0)), Sense::hover());
+    let top = pos2(rect.left(), rect.center().y - high / 2.0);
+    let below = top + vec2(0.0, title.size().y + 4.0);
+    ui.painter().galley(top, title, c.text);
+    if let Some(about) = about {
+        ui.painter().galley(below, about, c.dim);
+    }
+    let inner = control(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center))));
+    ui.add_space(9.0);
+    line(ui);
+    inner
+}
+
+pub fn line(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, colors(ui).line));
+}
+
+/// The button that does what a dialog is for.
+pub fn primary(ui: &mut Ui, text: &str) -> Response {
+    let c = colors(ui);
+    let on = if c.accent.r() as u32 + c.accent.g() as u32 + c.accent.b() as u32 > 380 { Color32::from_rgb(18, 28, 25) } else { Color32::WHITE };
+    ui.add(egui::Button::new(egui::RichText::new(text).color(on)).fill(c.accent)).on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// Keys, drawn small and in a box, from right to left before `right`. Returns where it starts.
+pub fn keys(ui: &Ui, right: Pos2, text: &str) -> f32 {
+    let c = colors(ui);
+    let text = galley(ui, text, FontId::proportional(11.5), c.muted, 200.0);
+    let rect = Rect::from_min_max(pos2(right.x - text.size().x - 12.0, right.y - 10.0), pos2(right.x, right.y + 10.0));
+    ui.painter().rect_filled(rect, 4.0, c.active);
+    ui.painter().galley(rect.center() - text.size() / 2.0, text, c.muted);
+    rect.left()
+}
+
+/// The empty part of the top of the window, which moves it.
+pub fn drag_area(ui: &Ui, rect: Rect, id: &str) {
+    let response = ui.interact(rect, ui.id().with(id), Sense::click_and_drag());
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
+    }
+    if response.double_clicked() {
+        maximize(ui.ctx());
+    }
+}
+
+fn maximize(ctx: &egui::Context) {
+    let now = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    ctx.send_viewport_cmd(ViewportCommand::Maximized(!now));
+}
+
+/// Minimize, maximize and close. For a layout from right to left.
+pub fn window_buttons(ui: &mut Ui) {
+    ui.spacing_mut().item_spacing.x = 2.0;
+    if button(ui, icon::X, "Close window", false).clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+    }
+    if sized_button(ui, icon::SQUARE, "Maximize", false, 28.0, 13.0).clicked() {
+        maximize(ui.ctx());
+    }
+    if button(ui, icon::MINUS, "Minimize", false).clicked() {
+        ui.ctx().send_viewport_cmd(ViewportCommand::Minimized(true));
+    }
+}
+
+/// Lets the window be resized at its edges, since it has no frame from the desktop.
+pub fn window_edges(ctx: &egui::Context, c: &Colors) {
+    use egui::ResizeDirection as D;
+    if ctx.input(|i| i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)) {
+        return;
+    }
+    let all = ctx.content_rect();
+    let edge = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("window edge")));
+    edge.rect_stroke(all, 0.0, Stroke::new(1.0, c.line), StrokeKind::Inside);
+    let Some(p) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+    const NEAR: f32 = 5.0;
+    let (left, right, top, bottom) = (p.x < all.left() + NEAR, p.x > all.right() - NEAR, p.y < all.top() + NEAR, p.y > all.bottom() - NEAR);
+    let (direction, cursor) = match (left, right, top, bottom) {
+        (true, _, true, _) => (D::NorthWest, CursorIcon::ResizeNorthWest),
+        (true, _, _, true) => (D::SouthWest, CursorIcon::ResizeSouthWest),
+        (_, true, true, _) => (D::NorthEast, CursorIcon::ResizeNorthEast),
+        (_, true, _, true) => (D::SouthEast, CursorIcon::ResizeSouthEast),
+        (true, ..) => (D::West, CursorIcon::ResizeWest),
+        (_, true, ..) => (D::East, CursorIcon::ResizeEast),
+        (_, _, true, _) => (D::North, CursorIcon::ResizeNorth),
+        (_, _, _, true) => (D::South, CursorIcon::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.primary_pressed()) {
+        ctx.send_viewport_cmd(ViewportCommand::BeginResize(direction));
+    }
+}
+
+/// Marks text that `boxes` draws something behind, since the toolkit's own backgrounds are as
+/// high as the line and have sharp corners. Nothing else uses `expand_bg` without a background.
+pub fn behind(format: &mut TextFormat, what: Behind) {
+    (format.background, format.expand_bg) = (Color32::TRANSPARENT, what as u32 as f32);
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Behind {
+    Code = 1001,
+    Highlight = 1002,
+    /// Lines of code, with a box as wide as the text can be.
+    Block = 1003,
+}
+
+pub fn boxes(ui: &Ui, galley: &Galley, at: Pos2, width: f32, c: &Colors) -> Shape {
+    let kind = |f: &TextFormat| [Behind::Code, Behind::Highlight, Behind::Block].into_iter().find(|b| *b as u32 as f32 == f.expand_bg);
+    let mut sections = galley.job.sections.iter().map(|s| (s.byte_range.end.0, kind(&s.format))).peekable();
+    if !galley.job.sections.iter().any(|s| kind(&s.format).is_some()) {
+        return Shape::Noop;
+    }
+    let mut shapes = Vec::new();
+    let mut byte = 0;
+    let mut block: Option<Rect> = None;
+    let seen = ui.clip_rect();
+    let mut kind_at = |byte: usize| {
+        while sections.next_if(|(end, _)| *end <= byte).is_some() {}
+        sections.peek().and_then(|s| s.1)
+    };
+    let finish = |block: &mut Option<Rect>, shapes: &mut Vec<Shape>| {
+        if let Some(r) = block.take().filter(|r| r.intersects(seen)) {
+            shapes.push(Shape::rect_filled(r.expand2(vec2(10.0, 4.0)), 6.0, c.code));
+        }
+    };
+    for row in &galley.rows {
+        let rect = row.rect().translate(at.to_vec2());
+        if rect.top() > seen.bottom() {
+            break;
+        }
+        let (mut run, mut whole): (Option<(Behind, Rect)>, bool) = (None, false);
+        let flush = |run: &mut Option<(Behind, Rect)>, shapes: &mut Vec<Shape>| {
+            if let Some((what, r)) = run.take() {
+                let color = if what == Behind::Code { c.code } else { c.highlight };
+                shapes.push(Shape::rect_filled(r.expand2(vec2(if what == Behind::Code { 3.0 } else { 1.0 }, 1.5)), CornerRadius::same(4), color));
+            }
+        };
+        for glyph in &row.glyphs {
+            let what = kind_at(byte);
+            byte += glyph.chr.len_utf8();
+            whole |= what == Some(Behind::Block);
+            match what.filter(|w| *w != Behind::Block && rect.bottom() > seen.top()) {
+                Some(what) => {
+                    let base = rect.top() + glyph.pos.y - glyph.font_ascent;
+                    let g = Rect::from_min_size(pos2(rect.left() + glyph.pos.x, base), vec2(glyph.advance_width, glyph.font_height));
+                    match &mut run {
+                        Some((old, r)) if *old == what => *r = r.union(g),
+                        _ => {
+                            flush(&mut run, &mut shapes);
+                            run = Some((what, g));
+                        }
+                    }
+                }
+                None => flush(&mut run, &mut shapes),
+            }
+        }
+        flush(&mut run, &mut shapes);
+        if row.ends_with_newline {
+            whole |= row.glyphs.is_empty() && kind_at(byte) == Some(Behind::Block);
+            byte += 1;
+        }
+        if whole {
+            let r = Rect::from_min_max(pos2(at.x, rect.top()), pos2(at.x + width, rect.bottom()));
+            block = Some(block.map_or(r, |b| b.union(r)));
+        } else {
+            finish(&mut block, &mut shapes);
+        }
+    }
+    finish(&mut block, &mut shapes);
+    Shape::Vec(shapes)
+}

@@ -779,13 +779,13 @@ impl Screen<'_, '_> {
     fn buttons(&mut self, ui: &mut Ui) {
         let place = Rect::from_min_size(self.rect.right_top() + vec2(-118.0, 8.0), vec2(110.0, 24.0));
         let bar = &mut ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::right_to_left(egui::Align::Center)));
-        if bar.button("+").on_hover_text("Zoom in").clicked() {
+        if crate::kit::button(bar, crate::icon::PLUS, "Zoom in", false).clicked() {
             self.canvas.zoom = (self.canvas.zoom * 1.25).min(4.0);
         }
-        if bar.button("Fit").on_hover_text("Show everything").clicked() {
+        if crate::kit::button(bar, crate::icon::SQUARE, "Show everything", false).clicked() {
             self.fit();
         }
-        if bar.button("−").on_hover_text("Zoom out").clicked() {
+        if crate::kit::button(bar, crate::icon::MINUS, "Zoom out", false).clicked() {
             self.canvas.zoom = (self.canvas.zoom * 0.8).max(0.05);
         }
         if self.canvas.model.nodes.is_empty() {

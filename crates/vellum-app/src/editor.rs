@@ -2,6 +2,7 @@
 
 use crate::addons::Addons;
 use crate::fold;
+use crate::kit::{self, Behind};
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, list_marker, plain_spans};
@@ -77,6 +78,7 @@ struct Formula {
 struct Mark {
     at: usize,
     task: Option<(bool, usize)>,
+    quote: bool,
 }
 
 /// Offered while a link or tag is typed.
@@ -141,7 +143,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     let known = parts.as_ref().filter(|_| live).map(|p| p.1.clone()).unwrap_or_default();
 
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
-        let width = (ui.available_width() - 32.0).clamp(120.0, look.width);
+        let width = (ui.available_width() - 56.0).clamp(120.0, look.width);
         let place = |parts: &[Part], shown: &Range<usize>| -> Vec<(Part, f32)> {
             let away = parts.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
             let line = (look.size * 1.55).round();
@@ -196,6 +198,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 styled.galley = Some(Laid { galley: galley.clone(), wrap, scale, fill, pass });
                 galley
             };
+            let under = ui.painter().add(egui::Shape::Noop);
             let mut output = egui::TextEdit::multiline(&mut tab.text)
                 .id(id)
                 .frame(egui::Frame::NONE)
@@ -205,6 +208,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 .hint_text("Start writing…")
                 .layouter(&mut layouter)
                 .show(ui);
+            ui.painter().set(under, kit::boxes(ui, &output.galley, output.galley_pos, width, &look.colors));
             if output.response.changed() {
                 match fresh {
                     Some((note, spans, new)) => {
@@ -381,6 +385,9 @@ fn draw(
     let mut click = None;
     let (mut drawn, mut marks) = (styled.drawn.iter().enumerate().peekable(), styled.marks.iter().peekable());
     let mut formulas = styled.formulas.iter().peekable();
+    // Letters sit a little above the middle of their line.
+    let lift = egui::vec2(0.0, look.size * 0.07);
+    let mut quoted = false;
     let mut start = 0;
     for row in &output.galley.rows {
         let rest = &tab.text[start..];
@@ -412,14 +419,15 @@ fn draw(
             }
         }
         while let Some(mark) = marks.next_if(|m| m.at < end) {
-            if !visible {
+            quoted |= mark.quote;
+            if !visible || mark.quote {
                 continue;
             }
             let x = |at: usize| rect.left() + row.x_offset(tab.text[start..at].chars().count().into());
             match mark.task {
                 Some((done, offset)) => {
                     let (left, right) = (x(mark.at), x((offset + 3).min(end)));
-                    let square = egui::Rect::from_center_size(egui::pos2((left + right) / 2.0, rect.center().y), egui::Vec2::splat(look.size * 0.95));
+                    let square = egui::Rect::from_center_size(egui::pos2((left + right) / 2.0, rect.center().y) - lift, egui::Vec2::splat(look.size * 0.95));
                     reader::checkbox(ui.painter(), square, done, &look.colors);
                     let response = ui.interact(square.expand(2.0), output.response.id.with(offset), Sense::click());
                     if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -428,10 +436,14 @@ fn draw(
                 }
                 None => {
                     let middle = egui::pos2((x(mark.at) + x(mark.at + 1)) / 2.0, rect.center().y);
-                    ui.painter().circle_filled(middle, look.size * 0.16, look.colors.dim);
+                    ui.painter().circle_filled(middle - lift, look.size * 0.16, look.colors.dim);
                 }
             }
         }
+        if quoted && visible {
+            ui.painter().vline(origin.x + 2.0, rect.y_range(), Stroke::new(2.0, look.colors.accent));
+        }
+        quoted &= !row.ends_with_newline;
         start = end;
     }
     click
@@ -577,10 +589,11 @@ fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Re
     let mut chosen = None;
     egui::Area::new(egui::Id::new("suggestions")).order(egui::Order::Foreground).fixed_pos(line.left_bottom() + egui::vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
         egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_width(320.0);
+            ui.set_width(340.0);
+            ui.spacing_mut().item_spacing.y = 1.0;
             for (i, (name, folder)) in s.items.iter().enumerate() {
-                let row = egui::Button::selectable(i == s.selected, name).right_text(egui::RichText::new(folder).weak()).truncate();
-                if ui.add_sized([ui.available_width(), 22.0], row).clicked() {
+                let row = kit::Row { title: name, right: folder, selected: i == s.selected, ..Default::default() };
+                if row.show(ui).clicked() {
                     chosen = Some(i);
                 }
             }
@@ -611,9 +624,22 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
     let tiny = TextFormat { font_id: FontId::new(0.1, FontFamily::Proportional), color: Color32::TRANSPARENT, ..Default::default() };
     // Embeds that are not drawn keep their brackets.
     let mut embed = false;
+    // Whether the last span was in a block of code, and what it is written in.
+    let (mut fenced, mut language) = (false, "");
     let mut drawn = drawn.iter().peekable();
     for span in spans {
-        let normal = format(&span.style, look);
+        let mut normal = format(&span.style, look);
+        let source = &text[span.range.clone()];
+        // The closing fence can be the end of the text.
+        let block = span.style.code && (source.contains('\n') || (fenced && span.style.markup));
+        if block {
+            kit::behind(&mut normal, Behind::Block);
+            if span.style.markup {
+                let name = source.trim_start_matches(['`', '~', ' ', '\t', '\n']);
+                language = name.split([' ', '\n', '{', ',']).next().unwrap_or("").trim();
+            }
+        }
+        fenced = block;
         let mut at = span.range.start;
         while at < span.range.end {
             while drawn.next_if(|(p, _)| p.range.end <= at).is_some() {}
@@ -641,6 +667,15 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                     continue;
                 }
             }
+            if block && !span.style.markup {
+                let colored = reader::highlight(language, &text[at..end], look);
+                for s in &colored.sections {
+                    let part = &colored.text[s.byte_range.start.0..s.byte_range.end.0];
+                    add(&mut job, part, TextFormat { color: s.format.color, ..normal.clone() });
+                }
+                at = end;
+                continue;
+            }
             if !look.live || !span.style.markup {
                 add(&mut job, &text[at..end], normal.clone());
                 at = end;
@@ -655,6 +690,14 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                 let plain = active.start <= at && at <= active.end;
                 let hidden = if whole_line || keep || plain { content.len() } else { hidden_from(content, new_line) };
                 let mark = if new_line && !plain { mark(content) } else { None };
+                if new_line && !plain && content.trim_start().starts_with('>') {
+                    // A line is drawn here instead.
+                    marks.push(Mark { at, task: None, quote: true });
+                    add(&mut job, &piece[..content.len()], TextFormat { color: Color32::TRANSPARENT, ..normal.clone() });
+                    add(&mut job, &piece[content.len()..], normal.clone());
+                    at += piece.len();
+                    continue;
+                }
                 let from = mark.as_ref().map_or(0, |(r, _)| {
                     let r = r.start.min(hidden)..r.end.min(hidden);
                     // A bullet or box is drawn here instead.
@@ -662,7 +705,7 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                     add(&mut job, &piece[r.clone()], TextFormat { color: Color32::TRANSPARENT, ..normal.clone() });
                     r.end
                 });
-                marks.extend(mark.map(|(r, task)| Mark { at: at + r.start, task: task.map(|(done, offset)| (done, at + offset)) }));
+                marks.extend(mark.map(|(r, task)| Mark { at: at + r.start, task: task.map(|(done, offset)| (done, at + offset)), quote: false }));
                 add(&mut job, &piece[from..hidden], normal.clone());
                 add(&mut job, &piece[hidden..content.len()], TextFormat { line_height: normal.line_height, ..tiny.clone() });
                 add(&mut job, &piece[content.len()..], normal.clone());
@@ -722,21 +765,20 @@ fn format(s: &Style, look: &Look) -> TextFormat {
     } else {
         FontId::proportional(size)
     };
-    TextFormat {
+    let mut format = TextFormat {
         line_height: Some((size * 1.55).round()),
         font_id,
         color,
-        background: if s.highlight {
-            c.highlight
-        } else if s.code && !s.markup {
-            c.code
-        } else {
-            Color32::TRANSPARENT
-        },
         italics: s.emphasis,
         strikethrough: if s.strike { Stroke::new(1.0, color) } else { Stroke::NONE },
         ..Default::default()
+    };
+    if s.highlight && !s.markup {
+        kit::behind(&mut format, Behind::Highlight);
+    } else if s.code && !s.markup {
+        kit::behind(&mut format, Behind::Code);
     }
+    format
 }
 
 #[cfg(test)]
@@ -783,7 +825,7 @@ mod tests {
         assert_eq!(job.text, text);
         assert_eq!(job.sections.iter().filter(|s| s.format.line_height == Some(50.0)).count(), 4);
         let at = |t: &str| text.find(t).unwrap();
-        assert_eq!(marks, [Mark { at: at("- [x]"), task: Some((true, at("[x]"))) }, Mark { at: at("* b"), task: None }]);
+        assert_eq!(marks, [Mark { at: at("- [x]"), task: Some((true, at("[x]"))), quote: false }, Mark { at: at("* b"), task: None, quote: false }]);
     }
 
     /// `cargo test --release steps -- --ignored --nocapture`

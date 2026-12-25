@@ -1,6 +1,7 @@
 //! Finding and replacing inside of the active note.
 
 use crate::editor::Editor;
+use crate::{icon, kit};
 use crate::workspace::Tab;
 use eframe::egui::{self, Key, Modifiers, Ui};
 use std::ops::Range;
@@ -36,7 +37,7 @@ impl Find {
         let mut close = false;
         let mut change = None;
         let mut bar = |ui: &mut Ui, this: &mut Find| {
-            let input = ui.add(egui::TextEdit::singleline(&mut this.query).id_salt("find").hint_text("Find in this note").desired_width(220.0));
+            let input = ui.add(egui::TextEdit::singleline(&mut this.query).id_salt("find").hint_text("Find in this note").desired_width(260.0).margin(egui::Margin::symmetric(9, 5)));
             if std::mem::take(&mut this.focus) {
                 input.request_focus();
                 let end = egui::text::CCursor::new(this.query.chars().count());
@@ -51,20 +52,20 @@ impl Find {
             }
             let count = this.found.len();
             ui.weak(if this.query.is_empty() { String::new() } else if count == 0 { "No matches".into() } else { format!("{} of {count}", this.at + 1) });
-            if ui.small_button("⏶").on_hover_text("Previous (Shift+Enter)").clicked() {
+            if kit::button(ui, icon::CHEVRON_UP, "Previous (Shift+Enter)", false).clicked() {
                 step = -1;
             }
-            if ui.small_button("⏷").on_hover_text("Next (Enter)").clicked() {
+            if kit::button(ui, icon::CHEVRON_DOWN, "Next (Enter)", false).clicked() {
                 step = 1;
             }
-            if ui.small_button("×").on_hover_text("Close (Escape)").clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if kit::button(ui, icon::X, "Close (Escape)", false).clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 close = true;
             }
         };
         ui.horizontal(|ui| bar(ui, self));
         if self.replace {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.with).id_salt("replace").hint_text("Replace with").desired_width(220.0));
+                ui.add(egui::TextEdit::singleline(&mut self.with).id_salt("replace").hint_text("Replace with").desired_width(260.0).margin(egui::Margin::symmetric(9, 5)));
                 if ui.button("Replace").clicked() {
                     change = Some(false);
                 }

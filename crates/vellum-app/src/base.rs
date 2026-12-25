@@ -3,6 +3,7 @@
 use crate::images::{Images, Picture, is_picture};
 use crate::reader::{Click, checkbox};
 use crate::theme::{Look, bold};
+use crate::{icon, kit};
 use eframe::egui::{self, Align2, CursorIcon, FontId, Key, Rect, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use jiff::ZonedDateTime;
 use std::collections::HashSet;
@@ -97,7 +98,7 @@ pub fn show(ui: &mut Ui, source: &str, state: &mut State, place: &mut Place) -> 
             }
         }
         ui.weak(if table.total == 1 { "1 result".to_owned() } else { format!("{} results", table.total) });
-        ui.add(egui::TextEdit::singleline(only).hint_text("Filter").desired_width(120.0));
+        ui.add(egui::TextEdit::singleline(only).hint_text("Filter").desired_width(130.0).margin(egui::Margin::symmetric(8, 5)));
         ui.menu_button("Copy", |ui| {
             for (name, csv) in [("As Markdown table", false), ("As CSV", true)] {
                 if ui.button(name).clicked() {
@@ -253,8 +254,10 @@ impl Draw<'_, '_> {
         let c = self.place.look.colors;
         let group = &self.table.groups[g];
         let title = name(group.value.as_ref(), self.place.index);
-        let sign = if closed.contains(&title) { "⏵" } else { "⏷" };
-        ui.painter().text(rect.left_center() + vec2(2.0, 2.0), Align2::LEFT_CENTER, format!("{sign} {title}   {}", group.rows.len()), bold(self.place.look.size), c.bright);
+        let sign = if closed.contains(&title) { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN };
+        ui.painter().text(rect.left_center() + vec2(9.0, 2.0), Align2::CENTER_CENTER, sign, kit::icon_font(15.0), c.dim);
+        let shown = ui.painter().text(rect.left_center() + vec2(22.0, 2.0), Align2::LEFT_CENTER, &title, bold(self.place.look.size), c.bright);
+        ui.painter().text(shown.right_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, group.rows.len(), self.font(), c.dim);
         let response = ui.interact(rect, ui.id().with(("group", g)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if response.clicked() && !closed.remove(&title) {
             closed.insert(title);
@@ -267,8 +270,11 @@ impl Draw<'_, '_> {
             let column = &self.table.columns[i];
             let set = &self.base.views[self.view].sort;
             let now = self.sort.as_ref().or(set.first()).filter(|s| s.0.trim_start_matches("note.") == column.property.trim_start_matches("note."));
-            let arrow = now.map_or("", |s| if s.1 { " ⏷" } else { " ⏶" });
-            ui.painter().with_clip_rect(cell.intersect(ui.clip_rect())).text(cell.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("{}{arrow}", column.title), bold(self.place.look.size - 1.0), c.dim);
+            let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
+            let title = painter.text(cell.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, &column.title, bold(self.place.look.size - 1.0), c.muted);
+            if let Some(s) = now {
+                painter.text(title.right_center() + vec2(11.0, 0.0), Align2::CENTER_CENTER, if s.1 { icon::CHEVRON_DOWN } else { icon::CHEVRON_UP }, kit::icon_font(13.0), c.muted);
+            }
             let response = ui.interact(cell, ui.id().with(("head", rect.top() as i32, i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
             if response.clicked() {
                 *self.sort = match &*self.sort {

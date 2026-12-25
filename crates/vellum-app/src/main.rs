@@ -6,7 +6,9 @@ mod editor;
 mod find;
 mod fold;
 mod graph;
+mod icon;
 mod images;
+mod kit;
 mod math;
 mod plugins;
 mod props;
@@ -54,7 +56,9 @@ fn main() -> ExitCode {
             .with_title("Vellum")
             .with_app_id("vellum")
             .with_inner_size([1200.0, 800.0])
-            .with_min_inner_size([480.0, 320.0]),
+            .with_min_inner_size([480.0, 320.0])
+            // The strip with the tabs is the top of the window.
+            .with_decorations(false),
         ..Default::default()
     };
     let result = eframe::run_native(
