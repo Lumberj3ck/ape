@@ -17,6 +17,7 @@ pub const PANEL_LEFT: char = '\u{e12a}';
 pub const PANEL_RIGHT: char = '\u{e431}';
 pub const X: char = '\u{e1b2}';
 pub const PLUS: char = '\u{e13d}';
+pub const CHEVRON_LEFT: char = '\u{e06e}';
 pub const CHEVRON_RIGHT: char = '\u{e06f}';
 pub const CHEVRON_DOWN: char = '\u{e06d}';
 pub const CHEVRON_UP: char = '\u{e070}';

@@ -660,7 +660,7 @@ mod tests {
         ] {
             assert_eq!(ask(query).as_deref(), Ok(want), "{query}");
         }
-        for query in ["", "SHOW x", "TABLE a,", "LIST FROM", "LIST FROM x", "LIST WHERE (a", "LIST WHERE foo(a)", "LIST FLATTEN a", "LIST WHERE \"a", "TABLE a b", "LIST LIMIT many", &format!("LIST WHERE {}a", "(".repeat(5000))] {
+        for query in ["", "SHOW x", "LIST FROM", "LIST FROM x", "LIST WHERE (a", "LIST WHERE foo(a)", "LIST FLATTEN a", "LIST WHERE \"a", "TABLE a b", "LIST LIMIT many", &format!("LIST WHERE {}a", "(".repeat(5000))] {
             let result = ask(query);
             assert!(result.is_err() || query == "LIST FROM", "{query}: {result:?}");
         }

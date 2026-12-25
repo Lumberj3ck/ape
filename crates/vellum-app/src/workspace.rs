@@ -146,6 +146,18 @@ impl Tab {
         let line = self.line(at);
         let text = &self.text[line.clone()];
         let marker = list_marker(text);
+        // With dates and repeated tasks there is more to do.
+        let today = jiff::ZonedDateTime::now().date();
+        if !marker.is_empty() && let Some(new) = vellum_core::tasks::check(text, today) && new.len() != text.len() {
+            // Keep the cursor on the same text; what repeats comes in above it.
+            let added = new.rfind('\n').map_or(0, |i| i + 1);
+            let at = match self.cursor {
+                at if at < line.start => at,
+                at if at <= line.end => (at + added).min(line.start + new.len()),
+                at => (at + new.len()) - line.len(),
+            };
+            return self.replace(line, &new, at..at);
+        }
         let after = &text[marker.end..];
         let (range, new) = match after.as_bytes() {
             [b'[', state, b']', ..] => (marker.end + 1..marker.end + 2, if *state == b' ' { "x" } else { " " }),
@@ -248,6 +260,22 @@ pub fn list_marker(line: &str) -> Range<usize> {
         _ => return start..start,
     };
     if rest[len..].starts_with([' ', '\t']) { start..start + len + 1 } else { start..start }
+}
+
+/// How the notes of days are called.
+#[derive(Clone, Default)]
+pub struct DailyNames {
+    format: String,
+    folder: Option<String>,
+    template: Option<String>,
+}
+
+impl DailyNames {
+    /// Without `.md`.
+    pub fn path(&self, day: &jiff::ZonedDateTime) -> String {
+        let name = dates::format(day, &self.format);
+        self.folder.as_ref().map_or(name.clone(), |f| format!("{f}/{name}"))
+    }
 }
 
 #[derive(Default)]
@@ -754,20 +782,24 @@ impl Workspace {
         }
     }
 
-    /// Opens the note for today, creating it from its template if needed.
+    /// The path of the daily note of a day, without its ending, and its template.
+    pub fn daily_names(&self) -> std::io::Result<DailyNames> {
+        let settings = self.vault_settings("daily-notes.json")?;
+        let get = |name: &str| settings[name].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let folder = get("folder").map(|f| f.trim_matches('/').to_owned()).filter(|f| !f.is_empty());
+        Ok(DailyNames { format: get("format").unwrap_or_else(|| "YYYY-MM-DD".into()), folder, template: get("template") })
+    }
+
+    /// Opens the note for a day, creating it from its template if needed.
     pub fn daily_note(&mut self, now: &jiff::ZonedDateTime) {
-        let settings = match self.vault_settings("daily-notes.json") {
-            Ok(s) => s,
+        let names = match self.daily_names() {
+            Ok(n) => n,
             Err(e) => return self.error = Some(format!("Could not read the daily note settings: {e}")),
         };
-        let get = |name: &str| settings[name].as_str().map(str::trim).filter(|s| !s.is_empty());
-        let mut path = dates::format(now, get("format").unwrap_or("YYYY-MM-DD"));
-        if let Some(folder) = get("folder").map(|f| f.trim_matches('/')).filter(|f| !f.is_empty()) {
-            path = format!("{folder}/{path}");
-        }
+        let path = names.path(now);
         let exists = self.root.join(format!("{path}.md")).exists();
         self.create(&path);
-        if let (false, Some(template), None) = (exists, get("template"), &self.error) {
+        if let (false, Some(template), None) = (exists, names.template.as_deref(), &self.error) {
             self.insert_template(template, now);
         }
     }
@@ -853,6 +885,40 @@ impl Workspace {
             }
         }
         all.into_values().collect()
+    }
+
+    /// Checks or unchecks a task in any note, if it still says the same.
+    pub fn check_task(&mut self, path: &str, at: usize, raw: &str) {
+        self.error = None;
+        let place = |text: &str| {
+            let fits = |i: usize| text.get(i..).is_some_and(|t| t.starts_with('[') && t.get(3..).and_then(|t| t.lines().next()).is_some_and(|l| l.trim() == raw));
+            // It may have moved since the vault was read.
+            fits(at).then_some(at).or_else(|| text.match_indices('[').map(|(i, _)| i).filter(|i| fits(*i)).min_by_key(|i| i.abs_diff(at)))
+        };
+        let changed = format!("The task in {path} has changed since this list was made");
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) {
+            match place(&tab.text) {
+                Some(at) => tab.toggle_task(at),
+                None => self.error = Some(changed),
+            }
+            return;
+        }
+        let file = self.root.join(path);
+        let result = load(&file).map_err(SaveError::from).and_then(|(text, stamp)| {
+            let Some(at) = place(&text) else { return Ok(false) };
+            let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+            let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+            let Some(new) = vellum_core::tasks::check(&text[start..end], jiff::ZonedDateTime::now().date()) else { return Ok(false) };
+            save(&file, &format!("{}{new}{}", &text[..start], &text[end..]), Some(stamp)).map(|_| true)
+        });
+        match result {
+            Ok(true) => self.scan(),
+            Ok(false) => {
+                self.error = Some(changed);
+                self.scan();
+            }
+            Err(e) => self.error = Some(format!("Could not change {path}: {e}")),
+        }
     }
 
     /// Changes a property of a note, or takes it away.

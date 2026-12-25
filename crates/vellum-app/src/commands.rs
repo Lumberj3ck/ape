@@ -61,6 +61,12 @@ pub enum Command {
     UnfoldAll,
     Workspaces,
     Sync,
+    NewTable,
+    AddColumn,
+    RemoveColumn,
+    RemoveRow,
+    SortTable,
+    Calendar,
 }
 
 pub struct Info {
@@ -134,6 +140,12 @@ commands! {
     UnfoldAll "unfold-all" "Unfold all sections" "" true;
     Workspaces "workspaces" "Open or save a workspace" "" false;
     Sync "sync" "Sync vault with Git" "" false;
+    Calendar "calendar" "Show calendar" "" false;
+    NewTable "new-table" "Insert table" "" true;
+    AddColumn "add-column" "Add column to table" "" true;
+    RemoveColumn "remove-column" "Remove column from table" "" true;
+    RemoveRow "remove-row" "Remove row from table" "" true;
+    SortTable "sort-table" "Sort table by current column" "" true;
     OpenVault "open-vault" "Open another vault" "" false;
 }
 

@@ -13,12 +13,15 @@ use crate::props::{self, Form};
 use crate::reader::{self, Click, Reader};
 use crate::settings::{data_folder, OpenTab, Session, Settings, Theme, save_session, sessions, write};
 use crate::theme::{self, Look};
-use crate::workspace::{RowKind, Workspace, has_view};
+use crate::tables::{self, Table};
+use crate::workspace::{DailyNames, RowKind, Workspace, has_view};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
-use jiff::ZonedDateTime;
+use jiff::civil::Date;
+use jiff::{ToSpan, ZonedDateTime};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+use vellum_core::tasks::{Task, When};
 use vellum_core::{Index, fuzzy, link_to, vault_id};
 
 pub struct App {
@@ -69,6 +72,7 @@ enum Side {
     Files,
     Tags,
     Bookmarks,
+    Calendar,
 }
 
 /// Contents of the side panel, gathered again only after a change.
@@ -77,6 +81,12 @@ struct Lists {
     index: Option<Arc<Index>>,
     tags: Vec<(String, usize)>,
     bookmarks: Vec<(String, String)>,
+    /// How daily notes are called.
+    daily: DailyNames,
+    /// The first day of the month that the calendar shows, if it is not this one.
+    month: Option<Date>,
+    /// Tasks that are due soon, with the day they were gathered on.
+    due: Option<(Date, Vec<Task>)>,
     /// The note and version counted, with its words and characters.
     count: (String, u64, usize, usize),
 }
@@ -127,6 +137,7 @@ enum Action {
     NewIn(String),
     Toggle(String),
     Scan,
+    Day(ZonedDateTime),
     Activate(usize),
     Close(usize),
     Reload(usize),
@@ -395,7 +406,7 @@ impl App {
                 kit::drag_area(ui, strip, "drag files");
                 ui.allocate_ui_with_layout(strip.size(), egui::Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
-                    for (side, icon, name) in [(Side::Files, icon::FOLDER, "Files"), (Side::Tags, icon::TAGS, "Tags"), (Side::Bookmarks, icon::BOOKMARK, "Bookmarks")] {
+                    for (side, icon, name) in [(Side::Files, icon::FOLDER, "Files"), (Side::Tags, icon::TAGS, "Tags"), (Side::Bookmarks, icon::BOOKMARK, "Bookmarks"), (Side::Calendar, icon::CALENDAR, "Calendar")] {
                         if kit::button(ui, icon, name, self.side == side).clicked() {
                             self.side = side;
                         }
@@ -410,6 +421,7 @@ impl App {
                     Side::Files => files(ui, w, &mut actions),
                     Side::Tags => tags(ui, &self.lists, &mut actions),
                     Side::Bookmarks => bookmarks(ui, &self.lists, w, &mut actions),
+                    Side::Calendar => calendar(ui, &mut self.lists, w, &mut actions),
                 }
             });
         }
@@ -582,6 +594,11 @@ impl App {
                     w.set_property(&path, &name, value.as_ref());
                     return;
                 }
+                Click::TaskIn(path, at, raw) => {
+                    w.check_task(&path, at, &raw);
+                    return;
+                }
+                Click::At(path, at) => return self.apply(ctx, Action::Open(path, Some(at))),
                 Click::Task(at) => {
                     if let Some(tab) = w.tabs.get_mut(w.active) {
                         tab.toggle_task(at);
@@ -605,6 +622,10 @@ impl App {
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
             Action::Restore(file) => w.restore(&file),
             Action::Scan => w.scan(),
+            Action::Day(day) => {
+                self.graph = None;
+                return w.daily_note(&day);
+            }
             Action::OpenLayout(name) => {
                 if w.save_all() && let Some(saved) = self.session.saved.get(&name).cloned() {
                     self.session = Session { saved: std::mem::take(&mut self.session.saved), ..saved };
@@ -832,6 +853,26 @@ impl App {
                 }
                 return;
             }
+            Command::NewTable | Command::AddColumn | Command::RemoveColumn | Command::RemoveRow | Command::SortTable => {
+                let tab = &mut w.tabs[active];
+                if tab.reading || tab.is_plain() || self.graph.is_some() {
+                    return;
+                }
+                self.focus_editor = true;
+                match (command, Table::at(tab)) {
+                    (Command::NewTable, _) => tables::insert(tab),
+                    (Command::AddColumn, Some(t)) => t.add_column(tab),
+                    (Command::RemoveColumn, Some(t)) => t.remove_column(tab),
+                    (Command::RemoveRow, Some(t)) => t.remove_row(tab),
+                    (_, Some(t)) => t.sort(tab),
+                    (_, None) => w.notice = Some("Put the cursor into a table first".into()),
+                }
+                return;
+            }
+            Command::Calendar => {
+                (self.left, self.side) = (true, Side::Calendar);
+                return;
+            }
             Command::LeftPanel => return self.left = !self.left,
             Command::RightPanel => return self.right = !self.right,
             Command::LivePreview => Action::Settings(Settings { live_preview: !self.settings.live_preview, ..self.settings.clone() }),
@@ -908,6 +949,8 @@ impl Lists {
             self.index = Some(w.index.clone());
             self.tags = w.tags();
             self.bookmarks = w.bookmarks();
+            self.daily = w.daily_names().unwrap_or_default();
+            self.due = None;
         }
         if let Some(tab) = w.tab().filter(|t| t.version != self.count.1 || t.path != self.count.0) {
             self.count = (tab.path.clone(), tab.version, tab.text.split_whitespace().count(), tab.text.chars().count());
@@ -1105,6 +1148,109 @@ fn bookmarks(ui: &mut Ui, lists: &Lists, w: &Workspace, actions: &mut Vec<Action
     });
 }
 
+/// A month with a dot for every day that has a note, and what is to be done soon.
+fn calendar(ui: &mut Ui, lists: &mut Lists, w: &Workspace, actions: &mut Vec<Action>) {
+    let c = kit::colors(ui);
+    let now = ZonedDateTime::now();
+    let today = now.date();
+    let first = lists.month.unwrap_or(today).first_of_month();
+    ui.horizontal(|ui| {
+        ui.set_width(ui.available_width());
+        ui.add_space(8.0);
+        ui.label(RichText::new(first.strftime("%B").to_string()).font(theme::bold(15.0)).color(c.bright));
+        ui.label(RichText::new(first.year().to_string()).size(15.0).color(c.dim));
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let mut turn = |ui: &mut Ui, icon, name, months: i64| {
+                if kit::small_button(ui, icon, name).clicked() {
+                    lists.month = first.checked_add(months.months()).ok();
+                }
+            };
+            turn(ui, icon::CHEVRON_RIGHT, "Next month", 1);
+            turn(ui, icon::CHEVRON_LEFT, "Previous month", -1);
+            if first != today.first_of_month() && kit::small_button(ui, icon::CALENDAR, "This month").clicked() {
+                lists.month = None;
+            }
+        });
+    });
+    ui.add_space(4.0);
+    let wide = ui.available_width() / 7.0;
+    let begin = first.checked_sub(i64::from(first.weekday().to_monday_zero_offset()).days()).unwrap_or(first);
+    let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::hover());
+    let cell = |row: egui::Rect, n: i64| egui::Rect::from_min_size(egui::pos2(row.left() + wide * n as f32, row.top()), egui::vec2(wide, row.height()));
+    for (n, name) in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].iter().enumerate() {
+        ui.painter().text(cell(row, n as i64).center(), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(11.0), c.dim);
+    }
+    for week in 0..6 {
+        let day = |n: i64| begin.checked_add((week * 7 + n).days()).ok();
+        if week > 3 && day(0).is_none_or(|d| d.month() != first.month()) {
+            break;
+        }
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::hover());
+        for n in 0..7 {
+            let Some(date) = day(n) else { continue };
+            let Ok(time) = date.at(12, 0, 0, 0).to_zoned_datetime(now.time_zone().clone()) else { continue };
+            let path = format!("{}.md", lists.daily.path(&time));
+            let there = w.index.find(&path).is_some();
+            let area = cell(row, n).shrink(1.0);
+            let response = ui.interact(area, ui.id().with(("day", week, n)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let open = w.tab().is_some_and(|t| t.path == path);
+            if open || response.hovered() {
+                ui.painter().rect_filled(area, 6.0, if open { c.active } else { c.hover });
+            }
+            let color = if date == today { c.accent } else if date.month() == first.month() { c.text } else { c.dim.gamma_multiply(0.7) };
+            let font = if date == today { theme::bold(13.0) } else { egui::FontId::proportional(13.0) };
+            ui.painter().text(area.center() - egui::vec2(0.0, 2.0), egui::Align2::CENTER_CENTER, date.day(), font, color);
+            if there {
+                ui.painter().circle_filled(area.center_bottom() - egui::vec2(0.0, 5.0), 2.0, c.accent);
+            }
+            response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, there, date.strftime("%-d %B %Y").to_string()));
+            if response.on_hover_text(if there { "Open this day's note" } else { "Create a note for this day" }).clicked() {
+                actions.push(Action::Day(time));
+            }
+        }
+    }
+    if lists.due.as_ref().is_none_or(|d| d.0 != today) {
+        let until = today.checked_add(7.days()).unwrap_or(today);
+        let mut all = vellum_core::tasks::all(&w.index);
+        all.retain(|t| !t.done && t.date(When::Due).is_some_and(|d| d <= until));
+        all.sort_by_key(|t| t.date(When::Due));
+        for t in &mut all {
+            // As the text of a heading, which is without Markdown.
+            if let Some(h) = vellum_core::parse(&format!("# {}", t.text)).headings.pop() {
+                t.text = h.text;
+            }
+        }
+        lists.due = Some((today, all));
+    }
+    let due = &lists.due.as_ref().unwrap().1;
+    ui.add_space(12.0);
+    kit::section(ui, "Tasks for the next days", Some(due.len()));
+    if due.is_empty() {
+        kit::empty(ui, "Nothing is due. Add “📅 2026-03-14” to a task to see it here.");
+    }
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::ROW, due.len(), |ui, rows| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for (i, t) in due[rows.clone()].iter().enumerate() {
+            ui.push_id(rows.start + i, |ui| {
+                let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), kit::ROW), Sense::hover());
+                let square = egui::Rect::from_center_size(row.left_center() + egui::vec2(16.0, 0.0), egui::Vec2::splat(14.0));
+                let check = ui.interact(square.expand(4.0), ui.id().with("check"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                crate::reader::checkbox(ui.painter(), square, false, &c);
+                let entry = &w.index.entries[t.entry];
+                if check.clicked() {
+                    actions.push(Action::Click(Click::TaskIn(entry.path.clone(), t.offset, t.raw.clone())));
+                }
+                let mut rest = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(egui::pos2(row.left() + 26.0, row.top()), row.max)));
+                let (day, _) = crate::query::near(t.date(When::Due).unwrap(), today, false, &c);
+                if (Row { title: &t.text, right: &day, ..Row::default() }).show(&mut rest).on_hover_text(&entry.path).clicked() {
+                    actions.push(Action::Open(entry.path.clone(), Some(t.offset)));
+                }
+            });
+        }
+    });
+}
+
 fn context(ui: &mut Ui, w: &Workspace, form: &mut Form, look: &Look, actions: &mut Vec<Action>) {
     let Some(tab) = w.tab() else { return };
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -1257,7 +1403,7 @@ fn view_header(ui: &mut Ui, tab: &crate::workspace::Tab, i: usize, active: bool,
         let groups: [&[(&str, Command)]; 4] = [
             &[("Find…", Command::Find), ("Find and replace…", Command::Replace), ("Fold all sections", Command::FoldAll), ("Unfold all sections", Command::UnfoldAll)],
             &[(if split { "Close split" } else { "Show two notes side by side" }, Command::Split), ("Show local graph", Command::LocalGraph), ("Bookmark", Command::Bookmark), ("Copy link", Command::CopyLink)],
-            &[("Rename or move…", Command::Rename), ("Make a copy", Command::Duplicate), ("Insert template…", Command::Template), ("Earlier versions…", Command::Versions), ("Export as PDF…", Command::Pdf)],
+            &[("Rename or move…", Command::Rename), ("Make a copy", Command::Duplicate), ("Insert template…", Command::Template), ("Insert table", Command::NewTable), ("Earlier versions…", Command::Versions), ("Export as PDF…", Command::Pdf)],
             &[("Open in default program", Command::OpenOutside), ("Move to trash…", Command::Trash)],
         ];
         for (n, group) in groups.iter().enumerate() {
@@ -2209,6 +2355,115 @@ mod tests {
         until(&mut h, |w| !w.is_loading());
         click(&mut h, from, 1);
         assert_eq!(workspace(&h).tab().unwrap().path, "Persuasion.md");
+    }
+
+    #[test]
+    fn tables_are_edited_with_keys() {
+        let d = vault();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().create_with("T", "|a|b|\n|-|-:|\n|long|2|\n\nend");
+        h.run_steps(3);
+        let text = |h: &Test| workspace(h).tab().unwrap().text.clone();
+        let chosen = |h: &Test| { let t = workspace(h).tab().unwrap(); t.text[t.selection.clone()].to_owned() };
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].select = Some(1..1);
+        h.run_steps(3);
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        assert_eq!(text(&h), "| a    |   b |\n| ---- | --: |\n| long |   2 |\n\nend");
+        h.run_steps(2);
+        assert_eq!(chosen(&h), "b");
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        h.run_steps(2);
+        assert_eq!(chosen(&h), "long");
+        type_text(&mut h, "x|y");
+        press(&mut h, Modifiers::SHIFT, Key::Tab);
+        h.run_steps(2);
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.run_steps(2);
+        type_text(&mut h, "new");
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        h.run_steps(2);
+        assert!(text(&h).contains("| new") && text(&h).ends_with("|\n\nend"), "{}", text(&h));
+        command(&mut h, "add column to");
+        command(&mut h, "remove row from");
+        assert!(!text(&h).contains("new"));
+        let before = workspace(&h).tab().unwrap().text.lines().next().unwrap().matches('|').count();
+        command(&mut h, "remove column from");
+        assert_eq!(text(&h).lines().next().unwrap().matches('|').count(), before - 1);
+        // Enter in an empty last row leaves the table.
+        for _ in 0..4 {
+            press(&mut h, Modifiers::NONE, Key::Enter);
+            h.run_steps(2);
+            if !text(&h)[..workspace(&h).tab().unwrap().cursor].trim_end_matches(' ').rsplit('\n').next().unwrap().starts_with('|') {
+                type_text(&mut h, "after");
+                assert!(text(&h).contains("|\n\nafter"), "{}", text(&h));
+                return;
+            }
+        }
+        panic!("Enter never left the table: {}", text(&h));
+    }
+
+    #[test]
+    fn tasks_are_checked_from_lists() {
+        let d = vault();
+        let today = ZonedDateTime::now().date();
+        let next = today.checked_add(1.days()).unwrap();
+        fs::write(d.path().join("Chores.md"), format!("- [ ] Water plants 🔁 every day 📅 {today}\n- [ ] Sweep\n")).unwrap();
+        fs::write(d.path().join("Lists.md"), "```tasks\nnot done\nfilename includes chores\n```\n\n```dataview\nTABLE length(file.outlinks) AS Links FROM \"Projects\"\n```\n\n```dataview\nLIST FLATTEN x\n```\n").unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Lists.md", None);
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("This query cannot be answered: FLATTEN").is_some());
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Sweep").is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Water plants").click();
+        h.run_steps(3);
+        until(&mut h, |w| !w.is_loading());
+        let day = format!("- [ ] Water plants 🔁 every day 📅 {next}\n- [x] Water plants 🔁 every day 📅 {today} ✅ {today}\n- [ ] Sweep\n");
+        assert_eq!(fs::read_to_string(d.path().join("Chores.md")).unwrap(), day);
+        // The one for tomorrow is there now, also next to the calendar.
+        command(&mut h, "show calendar");
+        h.run_steps(3);
+        assert_eq!(h.query_all_by_label("Water plants").count(), 2);
+        h.get_by_label(&today.strftime("%-d %B %Y").to_string()).click();
+        h.run_steps(4);
+        assert!(d.path().join(format!("{today}.md")).exists());
+        // What changed in the meantime is left alone.
+        fs::write(d.path().join("Chores.md"), "- [ ] Something else\n").unwrap();
+        app(&mut h).workspace.as_mut().unwrap().check_task("Chores.md", 2, "Sweep");
+        assert!(workspace(&h).error.is_some());
+        assert_eq!(fs::read_to_string(d.path().join("Chores.md")).unwrap(), "- [ ] Something else\n");
+    }
+
+    /// Pictures of the features that came from plugins, in the folder `VELLUM_SHOTS`.
+    #[test]
+    #[ignore = "writes pictures"]
+    fn screenshots_of_queries() {
+        let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
+        let d = tempfile::Builder::new().prefix("Notes").rand_bytes(0).tempdir_in(tempfile::tempdir().unwrap().keep()).unwrap();
+        let today = ZonedDateTime::now().date();
+        let day = |n: i64| today.checked_add(n.days()).unwrap();
+        fs::create_dir(d.path().join("Books")).unwrap();
+        for (name, rating, author) in [("Dune", 9, "Herbert"), ("Emma", 7, "Austen"), ("Persuasion", 8, "Austen")] {
+            fs::write(d.path().join(format!("Books/{name}.md")), format!("---\nrating: {rating}\nauthor: \"[[{author}]]\"\n---\n")).unwrap();
+        }
+        fs::write(d.path().join("Garden.md"), format!("- [ ] Water the **beans** 🔁 every 2 days 📅 {today}\n- [ ] Order compost ⏫ 📅 {}\n- [ ] Plan the [[Beds]] 📅 {}\n- [x] Buy seeds ✅ {today}\n", day(-1), day(3))).unwrap();
+        for n in [-9, -6, -5, -2, -1] {
+            fs::write(d.path().join(format!("{}.md", day(n))), "").unwrap();
+        }
+        fs::write(d.path().join("Today.md"), "# Dashboard\n\n```tasks\nnot done\n```\n\n## Books\n\n```dataview\nTABLE author, rating FROM \"Books\" SORT rating DESC\n```\n").unwrap();
+        let mut h = start_at(d.path(), [1200.0, 760.0], 1.5);
+        app(&mut h).workspace.as_mut().unwrap().open("Today.md", None);
+        command(&mut h, "show calendar");
+        for (name, light) in [("queries.png", false), ("queries-light.png", true)] {
+            if light {
+                command(&mut h, "light dark");
+            }
+            h.run_steps(5);
+            h.render().unwrap().save(out.join(name)).unwrap();
+        }
+        press(&mut h, Modifiers::COMMAND, Key::P);
+        h.run_steps(3);
+        h.render().unwrap().save(out.join("palette.png")).unwrap();
     }
 
     #[test]

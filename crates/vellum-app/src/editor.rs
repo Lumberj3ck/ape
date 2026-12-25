@@ -4,6 +4,7 @@ use crate::addons::Addons;
 use crate::fold;
 use crate::kit::{self, Behind};
 use crate::reader::{self, Click, Env, Memory, Pointer};
+use crate::tables::{self, Table};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, list_marker, plain_spans};
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -456,7 +457,7 @@ fn draw(
 fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> {
     let wanted = |b: &Block| match b {
         Block::Table { .. } | Block::Callout { .. } | Block::Math(_) | Block::Properties(_) | Block::Rule => true,
-        Block::Code { language, .. } => language == "base" || addons.draws(language),
+        Block::Code { language, .. } => matches!(language.as_str(), "base" | "tasks" | "dataview") || addons.draws(language),
         Block::Paragraph(text) => !text.is_empty() && text.iter().all(|t| matches!(t, Inline::Embed { .. } | Inline::Break)),
         _ => false,
     };
@@ -490,11 +491,30 @@ fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>) {
             return;
         }
     }
-    if !tab.selection.is_empty() || tab.cursor > tab.text.len() {
+    if tab.cursor > tab.text.len() {
         return;
     }
     let line = tab.line(tab.cursor);
     let text = tab.text[line.clone()].to_owned();
+    if text.trim_start().starts_with('|') && !tab.is_plain() {
+        let pressed = ui.input(|i| {
+            let shift = i.modifiers == Modifiers::SHIFT;
+            if !shift && !i.modifiers.is_none() {
+                None
+            } else if i.key_pressed(Key::Tab) {
+                Some((Key::Tab, i.modifiers, if shift { tables::Move::Previous } else { tables::Move::Next }))
+            } else {
+                (i.key_pressed(Key::Enter) && !shift).then_some((Key::Enter, i.modifiers, tables::Move::Down))
+            }
+        });
+        if let Some((key, modifiers, to)) = pressed && let Some(table) = Table::at(tab) {
+            ui.input_mut(|i| i.consume_key(modifiers, key));
+            return table.go(tab, to);
+        }
+    }
+    if !tab.selection.is_empty() {
+        return;
+    }
     let marker = list_marker(&text);
     if marker.is_empty() || tab.cursor < line.start + marker.end {
         return;
@@ -633,6 +653,11 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
     let mut drawn = drawn.iter().peekable();
     for span in spans {
         let mut normal = format(&span.style, look);
+        // Columns only line up if every letter is as wide as the others.
+        let row = !span.style.code && text[text[..span.range.start].rfind('\n').map_or(0, |i| i + 1)..].trim_start_matches([' ', '\t']).starts_with('|');
+        if row {
+            normal.font_id = FontId::monospace(look.size - 1.5);
+        }
         let source = &text[span.range.clone()];
         // The closing fence can be the end of the text.
         let block = span.style.code && (source.contains('\n') || (fenced && span.style.markup));

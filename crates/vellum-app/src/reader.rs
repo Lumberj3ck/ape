@@ -5,6 +5,7 @@ use crate::base;
 use crate::fold;
 use crate::icon;
 use crate::kit::{self, Behind};
+use crate::query;
 use crate::images::{Images, Picture, is_picture};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, section};
@@ -16,7 +17,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use vellum_core::{Align, Block, Index, Inline, Item, Look as Style, Target, Value, document, parse};
+use vellum_core::{Align, Block, Index, Inline, Item, Look as Style, Shown, Target, Value, document, parse};
 
 /// Notes inside notes inside notes.
 const DEPTH: usize = 4;
@@ -49,6 +50,7 @@ pub struct Memory {
     /// How wide the content of table cells is.
     cells: HashMap<egui::Id, f32>,
     bases: HashMap<egui::Id, base::State>,
+    queries: HashMap<egui::Id, query::State>,
 }
 
 /// The mouse, for blocks that lie on something else that handles it.
@@ -91,6 +93,10 @@ pub enum Click {
     File(String, String),
     /// The byte offset of a checkbox.
     Task(usize),
+    /// A task in any note: its path, where it is, and what it says.
+    TaskIn(String, usize, String),
+    /// A place in a file.
+    At(String, usize),
     /// A property of a note gets another value, or goes away.
     Set(String, String, Option<Value>),
 }
@@ -99,7 +105,7 @@ pub enum Click {
 pub fn base(ui: &mut Ui, tab: &Tab, reader: &mut Reader, env: &mut Env) -> Option<Click> {
     let memory = &mut reader.memory;
     let state = memory.bases.entry(egui::Id::new(("base", &tab.path))).or_default();
-    let mut place = base::Place { root: env.root, index: env.index, look: env.look, images: &mut memory.images, this: env.index.find(&tab.path), name: None, embedded: false };
+    let mut place = base::Place { root: env.root, index: env.index, look: env.look, images: &mut memory.images, this: env.index.find(&tab.path), name: None, embedded: false, plain: false };
     Frame::new().inner_margin(12).show(ui, |ui| ui.push_id(&tab.path, |ui| base::show(ui, &tab.text, state, &mut place)).inner).inner
 }
 
@@ -247,7 +253,8 @@ impl Draw<'_> {
                 ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(2.0, c.accent));
             }
             Block::Callout { kind, title, folded, body } => self.callout(ui, kind, title, *folded, body),
-            Block::Code { language, text } if language == "base" => self.base(ui, text, None),
+            Block::Code { language, text } if language == "base" => self.base(ui, text, None, false),
+            Block::Code { language, text } if matches!(language.as_str(), "tasks" | "dataview") => self.query(ui, language, text),
             Block::Code { language, text } => {
                 // An add-on's answer can hold a block for another one, but not without end.
                 if self.depth < DEPTH && let Some(drawn) = self.addons.block(language, text, self.root, self.index) {
@@ -570,11 +577,47 @@ impl Draw<'_> {
         });
     }
 
-    fn base(&mut self, ui: &mut Ui, source: &str, name: Option<&str>) {
+    fn query(&mut self, ui: &mut Ui, language: &str, source: &str) {
+        let id = ui.id().with("query");
+        let mut state = self.memory.queries.remove(&id).unwrap_or_default();
+        state.update(language, source, self.index, self.from);
+        let mut whole = state.whole;
+        match state.result() {
+            Some(Ok(Shown::Files(base))) => self.base(ui, base, None, true),
+            Some(Ok(Shown::Tasks(answer))) => {
+                let (index, look) = (self.index.clone(), self.look);
+                let chosen = query::tasks(ui, answer, &mut whole, &index, look, |ui, t| {
+                    for block in document(&t.text) {
+                        if let Block::Paragraph(text) = block { self.text(ui, &text, look.size, false) }
+                    }
+                });
+                let path = |entry: usize| index.entries[entry].path.clone();
+                match chosen {
+                    Some(query::Chosen::Check(t)) => self.click = Some(Click::TaskIn(path(t.entry), t.offset, t.raw)),
+                    Some(query::Chosen::Open(t)) => self.click = Some(Click::At(path(t.entry), t.offset)),
+                    None => {}
+                }
+            }
+            Some(Err(e)) => {
+                Frame::new().fill(self.look.colors.code).corner_radius(8).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(format!("This query cannot be answered: {e}")).color(ui.visuals().warn_fg_color));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(source.trim_end()).monospace().color(self.look.colors.muted));
+                });
+            }
+            None => {}
+        }
+        state.whole = whole;
+        self.memory.queries.insert(id, state);
+    }
+
+    fn base(&mut self, ui: &mut Ui, source: &str, name: Option<&str>, plain: bool) {
         let id = ui.id().with("base");
         let mut state = self.memory.bases.remove(&id).unwrap_or_default();
-        let mut place = base::Place { root: self.root, index: self.index, look: self.look, images: &mut self.memory.images, this: self.from, name, embedded: true };
-        let click = Frame::new().stroke(Stroke::new(1.0, self.look.colors.line)).corner_radius(6).inner_margin(10).show(ui, |ui| {
+        let mut place = base::Place { root: self.root, index: self.index, look: self.look, images: &mut self.memory.images, this: self.from, name, embedded: true, plain };
+        let frame = if plain { Frame::new() } else { Frame::new().stroke(Stroke::new(1.0, self.look.colors.line)).corner_radius(8).inner_margin(12) };
+        let click = frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             base::show(ui, source, &mut state, &mut place)
         }).inner;
@@ -607,7 +650,7 @@ impl Draw<'_> {
                     self.memory.embeds.insert(key.clone(), (version, blocks));
                 }
                 match self.memory.embeds[&key].1.clone().as_deref().map(Vec::as_slice) {
-                    Some([Block::Code { text, .. }]) => self.base(ui, text, part),
+                    Some([Block::Code { text, .. }]) => self.base(ui, text, part, false),
                     _ => self.link(ui, &entry.path, Click::Vault(target.to_owned())),
                 }
                 return;

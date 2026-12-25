@@ -56,6 +56,8 @@ pub struct Place<'a> {
     pub name: Option<&'a str>,
     /// Whether it is a part of a note.
     pub embedded: bool,
+    /// Without anything to choose, for a query that says it all.
+    pub plain: bool,
 }
 
 /// A card on its way to another column: the note, and the column it came from.
@@ -90,6 +92,7 @@ pub fn show(ui: &mut Ui, source: &str, state: &mut State, place: &mut Place) -> 
         }
     };
     let (index, look) = (place.index, place.look);
+    if !place.plain {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
         for (i, v) in base.views.iter().enumerate() {
@@ -109,6 +112,7 @@ pub fn show(ui: &mut Ui, source: &str, state: &mut State, place: &mut Place) -> 
         });
     });
     ui.add_space(6.0);
+    }
     let kind = base.views[*current].kind.as_str();
     let mut draw = Draw { place, table, widths, sort, base, view: *current, editing, click: None };
     let line = (look.size * 1.9).round();
