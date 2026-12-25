@@ -39,6 +39,7 @@ pub enum Command {
     OpenInPlugins,
     OpenOutside,
     OpenVault,
+    Split,
 }
 
 pub struct Info {
@@ -90,6 +91,7 @@ commands! {
     Plugins "plugins" "Open plugin window" "Ctrl+Shift+P" false;
     OpenInPlugins "open-in-plugins" "Open current note in plugin window" "" true;
     OpenOutside "open-outside" "Open current note in default program" "" true;
+    Split "split" "Show two notes side by side" "Ctrl+Backslash" true;
     OpenVault "open-vault" "Open another vault" "" false;
 }
 

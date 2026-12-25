@@ -29,7 +29,7 @@ struct Suggestions {
 }
 
 /// Returns whether a link was Ctrl-clicked.
-pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, index: &Index, look: &Look, focus: bool) -> bool {
+pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, index: &Index, look: &Look, active: bool, focus: bool) -> bool {
     let Editor { styled, suggestions } = state;
     let id = egui::Id::new(("editor", &tab.path));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -37,16 +37,16 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, index: &Index, look:
         keys(ui, tab, suggestions);
     }
     // The lines being edited show their Markdown.
-    let active = if focused || !look.live { tab.line(tab.selection.start.min(tab.text.len())).start..tab.line(tab.selection.end.min(tab.text.len())).end } else { usize::MAX..usize::MAX };
-    let key = (id, tab.version, active.clone(), (look.colors.text, look.size.to_bits(), look.live));
+    let shown = if focused || !look.live { tab.line(tab.selection.start.min(tab.text.len())).start..tab.line(tab.selection.end.min(tab.text.len())).end } else { usize::MAX..usize::MAX };
+    let key = (id, tab.version, shown.clone(), (look.colors.text, look.size.to_bits(), look.live));
     if styled.as_ref().is_none_or(|(k, _)| *k != key) {
-        *styled = Some((key, style(&tab.text, &tab.spans, &active, look)));
+        *styled = Some((key, style(&tab.text, &tab.spans, &shown, look)));
     }
     let job = &mut styled.as_mut().unwrap().1;
     let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
         // The text differs while an edit made this frame is being applied.
         if job.text != text.as_str() {
-            *job = style(text.as_str(), &spans(text.as_str()), &active, look);
+            *job = style(text.as_str(), &spans(text.as_str()), &shown, look);
         }
         let mut job = job.clone();
         job.wrap.max_width = width;
@@ -90,9 +90,12 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, index: &Index, look:
                 (tab.cursor, tab.selection) = (end, start..end);
                 let line = output.galley.pos_from_cursor(cursor(end)).translate(output.galley_pos.to_vec2());
                 ui.scroll_to_rect(line, centre.then_some(egui::Align::Center));
-                output.response.request_focus();
+                // The other note of a split may be drawn for the first time, and must not take over.
+                if active {
+                    output.response.request_focus();
+                }
                 ui.ctx().request_repaint();
-            } else if focus {
+            } else if active && focus {
                 output.response.request_focus();
             }
             if output.response.has_focus() {

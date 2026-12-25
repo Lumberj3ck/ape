@@ -1,5 +1,6 @@
 //! The reading view: a note as it is meant to look.
 
+use crate::addons::Addons;
 use crate::images::{Images, Picture, is_picture};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, section};
@@ -10,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 use vellum_core::{Block, Index, Inline, Item, Look as Style, Target, document, parse};
 
 /// Notes inside notes inside notes.
@@ -44,7 +46,7 @@ pub enum Click {
     Task(usize),
 }
 
-pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, root: &Path, index: &Index, look: &Look) -> Option<Click> {
+pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, addons: &mut Addons, root: &Path, index: &Arc<Index>, look: &Look) -> Option<Click> {
     if reader.shown.as_ref().is_none_or(|(p, v, _)| *p != tab.path || *v != tab.version) {
         reader.shown = Some((tab.path.clone(), tab.version, Rc::new(document(&tab.text))));
         reader.heights.clear();
@@ -54,7 +56,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, root: &Path, index:
         // The last heading at or before the place asked for.
         blocks.iter().rposition(|b| matches!(b, Block::Heading { offset, .. } if *offset <= at)).unwrap_or(0)
     });
-    let mut draw = Draw { root, index, from: index.find(&tab.path), look, memory: &mut reader.memory, depth: 0, click: None };
+    let mut draw = Draw { addons, root, index, from: index.find(&tab.path), look, memory: &mut reader.memory, depth: 0, click: None };
     egui::ScrollArea::vertical().id_salt(("reader", &tab.path)).auto_shrink(false).show(ui, |ui| {
         let space = ui.available_width();
         let width = (space - 32.0).clamp(120.0, look.width);
@@ -89,8 +91,9 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, root: &Path, index:
 }
 
 struct Draw<'a> {
+    addons: &'a mut Addons,
     root: &'a Path,
-    index: &'a Index,
+    index: &'a Arc<Index>,
     /// The note being drawn, which links are relative to.
     from: Option<usize>,
     look: &'a Look,
@@ -155,6 +158,21 @@ impl Draw<'_> {
             }
             Block::Callout { kind, title, folded, body } => self.callout(ui, kind, title, *folded, body),
             Block::Code { language, text } => {
+                // An add-on's answer can hold a block for another one, but not without end.
+                if self.depth < DEPTH && let Some(drawn) = self.addons.block(language, text, self.root, self.index) {
+                    match drawn {
+                        Ok(blocks) => {
+                            let mut inner = Draw { depth: self.depth + 1, addons: self.addons, memory: self.memory, click: None, ..*self };
+                            inner.blocks(ui, &blocks);
+                            let click = inner.click;
+                            self.click = self.click.take().or(click);
+                        }
+                        Err(e) => {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                        }
+                    }
+                    return;
+                }
                 let r = Frame::new().fill(c.code).corner_radius(6).inner_margin(12).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::horizontal().show(ui, |ui| {
@@ -269,7 +287,7 @@ impl Draw<'_> {
                     ui.label(RichText::new(if open { "⏷" } else { "⏵" }).color(color).size(size));
                 }
                 let colored = Look { colors: crate::theme::Colors { bright: color, ..self.look.colors }, ..*self.look };
-                let mut inner = Draw { look: &colored, memory: self.memory, click: None, ..*self };
+                let mut inner = Draw { look: &colored, addons: self.addons, memory: self.memory, click: None, ..*self };
                 inner.text(ui, title, size, true);
                 let click = inner.click;
                 self.click = self.click.take().or(click);
@@ -433,7 +451,7 @@ impl Draw<'_> {
         let r = Frame::new().inner_margin(Margin { left: 16, top: 4, bottom: 4, right: 0 }).show(ui, |ui| {
             ui.set_width(ui.available_width());
             link(ui, self, &if let Some(p) = part { format!("{} › {}", entry.name(), p.trim_start_matches('^')) } else { entry.name().to_owned() }, Click::Vault(target.clone()));
-            let mut inner = Draw { from: Some(found), depth: self.depth + 1, memory: self.memory, click: None, ..*self };
+            let mut inner = Draw { from: Some(found), depth: self.depth + 1, addons: self.addons, memory: self.memory, click: None, ..*self };
             match blocks {
                 Some(blocks) => inner.blocks(ui, &blocks),
                 None => {

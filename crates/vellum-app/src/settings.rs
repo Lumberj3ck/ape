@@ -29,9 +29,11 @@ pub struct Settings {
     pub plugins: BTreeMap<PathBuf, Plugins>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Plugins {
+    /// Vellum add-ons that are on, with what they were allowed to do when turned on.
+    pub addons: BTreeMap<String, Vec<String>>,
     /// Start the plugin window together with the vault.
     pub start_with_vault: bool,
     /// Let plugins run programs and use files outside the vault.

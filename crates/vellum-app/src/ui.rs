@@ -1,3 +1,4 @@
+use crate::addons::Addons;
 use crate::commands::{self, COMMANDS, Command};
 use crate::editor::{self, Editor};
 use crate::graph::Graph;
@@ -23,8 +24,11 @@ pub struct App {
     bindings: Vec<(Modifiers, Key, Command)>,
     overlay: Option<Overlay>,
     dialog: Option<Dialog>,
-    editor: Editor,
-    reader: Reader,
+    /// One for each side of the window.
+    editors: [Editor; 2],
+    readers: [Reader; 2],
+    split: Option<Split>,
+    addons: Addons,
     graph: Option<Graph>,
     side: Side,
     left: bool,
@@ -35,6 +39,15 @@ pub struct App {
     was_focused: bool,
     vault_input: String,
     vault_error: Option<String>,
+}
+
+/// A second note next to the active one.
+struct Split {
+    path: String,
+    /// Which side the active note is on.
+    active: usize,
+    /// The active note in the last frame.
+    was: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -98,6 +111,7 @@ enum Action {
     Folder(String),
     Template(String),
     PluginCommand(String),
+    AddonCommand(String),
     Vault(PathBuf),
     Settings(Settings),
     Dismiss,
@@ -121,8 +135,10 @@ impl App {
             settings_file,
             overlay: None,
             dialog: None,
-            editor: Editor::default(),
-            reader: Reader::default(),
+            editors: Default::default(),
+            readers: Default::default(),
+            split: None,
+            addons: Addons::default(),
             graph: None,
             side: Side::Files,
             left: true,
@@ -156,7 +172,8 @@ impl App {
                 self.workspace = Some(w);
                 self.vault_error = None;
                 (self.graph, self.host, self.lists) = (None, None, Lists::default());
-                (self.reader, self.editor) = Default::default();
+                (self.readers, self.editors, self.split) = Default::default();
+                self.addons = self.find_addons();
                 if start && self.measure_from.is_none() {
                     self.plugins(|_| Ok(()));
                 }
@@ -168,6 +185,30 @@ impl App {
                 }
             }
         }
+    }
+
+    fn find_addons(&self) -> Addons {
+        let Some(w) = &self.workspace else { return Addons::default() };
+        let granted = self.settings.plugins.get(&w.root).map(|p| p.addons.clone()).unwrap_or_default();
+        Addons::find(&w.root, &granted)
+    }
+
+    /// Finds the second note of a split, and gives up the split once it is closed.
+    fn second(&mut self) -> Option<usize> {
+        let w = self.workspace.as_ref()?;
+        let split = self.split.as_mut()?;
+        let active = w.tab()?.path.clone();
+        if split.path == active {
+            // The second note became the active one: the sides stay, the roles change.
+            split.path = std::mem::replace(&mut split.was, active.clone());
+            split.active = 1 - split.active;
+        }
+        split.was = active;
+        let second = w.tabs.iter().position(|t| t.path == split.path && t.path != split.was);
+        if second.is_none() {
+            self.split = None;
+        }
+        second
     }
 
     /// Starts the plugin window if needed, then uses it.
@@ -204,6 +245,8 @@ impl App {
         }
         self.was_focused = focused;
         self.lists.update(w);
+        let second = self.second();
+        let Some(w) = &mut self.workspace else { return };
 
         let mut actions = Vec::new();
         if self.dialog.is_none() {
@@ -245,18 +288,36 @@ impl App {
                 }
                 return;
             }
-            let active = w.active;
-            if let Some(tab) = w.tabs.get_mut(active) {
-                if tab.reading {
-                    if let Some(click) = reader::show(ui, tab, &mut self.reader, &w.root, &w.index, &look) {
-                        actions.push(Action::Click(click));
-                    }
-                    return;
-                }
+            if !w.tabs.is_empty() {
                 let focus = std::mem::take(&mut self.focus_editor) && self.overlay.is_none() && self.dialog.is_none();
-                if editor::show(ui, tab, &mut self.editor, &w.index, &look, focus) {
-                    actions.push(Action::Run(Command::Follow));
+                let mut shown = vec![w.active];
+                if let (Some(second), Some(split)) = (second, &self.split) {
+                    shown.insert(1 - split.active, second);
                 }
+                let (readers, editors, addons) = (&mut self.readers, &mut self.editors, &mut self.addons);
+                ui.columns(shown.len(), |columns| {
+                    for (side, (&i, ui)) in shown.iter().zip(columns).enumerate() {
+                        let active = i == w.active;
+                        // Clicking a note makes it the active one before it handles the click.
+                        if !active && ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
+                            actions.push(Action::Activate(i));
+                        }
+                        let tab = &mut w.tabs[i];
+                        if shown.len() > 1 {
+                            ui.vertical_centered(|ui| ui.label(if active { RichText::new(tab.title()).strong() } else { RichText::new(tab.title()).weak() }));
+                        }
+                        if tab.reading {
+                            if let Some(click) = reader::show(ui, tab, &mut readers[side], addons, &w.root, &w.index, &look) {
+                                // Links are relative to the note they are in.
+                                actions.push(Action::Activate(i));
+                                actions.push(Action::Click(click));
+                            }
+                        } else if editor::show(ui, tab, &mut editors[side], &w.index, &look, active, focus) {
+                            actions.push(Action::Activate(i));
+                            actions.push(Action::Run(Command::Follow));
+                        }
+                    }
+                });
             } else {
                 ui.centered_and_justified(|ui| {
                     ui.weak("Ctrl+O  open a note\n\nCtrl+N  new note\n\nCtrl+P  all commands");
@@ -264,10 +325,10 @@ impl App {
             }
         });
         if let Some(overlay) = &mut self.overlay {
-            overlay.show(&ctx, w, &self.settings, self.host.as_ref(), &mut actions);
+            overlay.show(&ctx, w, &self.settings, self.host.as_ref(), &self.addons, &mut actions);
         }
         if let Some(dialog) = &mut self.dialog {
-            dialog.show(&ctx, w, &self.settings, &mut self.vault_input, &mut actions);
+            dialog.show(&ctx, w, &self.settings, &self.addons, &mut self.vault_input, &mut actions);
         }
         for action in actions {
             self.apply(&ctx, action);
@@ -350,6 +411,11 @@ impl App {
             Action::Trash(path) => w.trash(&path),
             Action::Folder(name) => w.create_folder(&name),
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
+            Action::AddonCommand(id) => {
+                if let Err(e) = self.addons.run_command(&id, w) {
+                    w.error = Some(format!("The add-on could not do that. {e}"));
+                }
+            }
             Action::PluginCommand(id) => self.plugins(|h| h.run(&id)),
             Action::Vault(path) => {
                 if w.save_all() {
@@ -368,6 +434,7 @@ impl App {
         self.settings = settings;
         self.bindings = commands::bindings(&self.settings);
         theme::apply(ctx, self.settings.theme);
+        self.addons = self.find_addons();
         let Some(w) = &mut self.workspace else { return };
         w.open_reading = self.settings.open_in_reading_view;
         if let Some(Err(e)) = self.settings_file.as_ref().map(|f| self.settings.save(f)) {
@@ -390,6 +457,17 @@ impl App {
             Command::Switcher => overlay(OverlayKind::Switcher),
             Command::Search => overlay(OverlayKind::Search),
             Command::Template => overlay(OverlayKind::Template),
+            Command::Split => {
+                self.graph = None;
+                // The note moves to another column, which has no keyboard focus yet.
+                self.focus_editor = true;
+                self.split = match self.split {
+                    Some(_) => None,
+                    None if count > 1 => Some(Split { path: w.tabs[if active > 0 { active - 1 } else { 1 }].path.clone(), active: 0, was: path }),
+                    None => return w.notice = Some("Open another note first, to show next to this one".into()),
+                };
+                return;
+            }
             Command::Settings => Action::Dialog(Dialog::Settings { filter: String::new(), capture: None }),
             Command::OpenVault => Action::Dialog(Dialog::Vault),
             Command::NewFolder => Action::Dialog(Dialog::Folder { name: String::new(), started: false }),
@@ -778,7 +856,7 @@ fn messages(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
 }
 
 impl Dialog {
-    fn show(&mut self, ctx: &egui::Context, w: &Workspace, settings: &Settings, vault: &mut String, actions: &mut Vec<Action>) {
+    fn show(&mut self, ctx: &egui::Context, w: &Workspace, settings: &Settings, addons: &Addons, vault: &mut String, actions: &mut Vec<Action>) {
         // Escape belongs to the field that waits for keys.
         let capturing = matches!(self, Dialog::Settings { capture: Some(_), .. });
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
@@ -829,7 +907,7 @@ impl Dialog {
                     ui.add(egui::TextEdit::singleline(vault).desired_width(f32::INFINITY)).request_focus();
                     answer(ui, "Open", Action::Vault(PathBuf::from(vault.trim())));
                 }
-                Dialog::Settings { filter, capture } => settings_page(ui, w, settings, filter, capture, actions),
+                Dialog::Settings { filter, capture } => settings_page(ui, w, settings, addons, filter, capture, actions),
             }
         });
         if !capturing && modal.should_close() {
@@ -849,7 +927,7 @@ fn input(ui: &mut Ui, text: &mut String, started: &mut bool, select: std::ops::R
     }
 }
 
-fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, filter: &mut String, capture: &mut Option<&'static str>, actions: &mut Vec<Action>) {
+fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, addons: &Addons, filter: &mut String, capture: &mut Option<&'static str>, actions: &mut Vec<Action>) {
     let mut new = old.clone();
     ui.set_width(560.0);
     let height = (ui.ctx().content_rect().height() - 120.0).clamp(160.0, 640.0);
@@ -869,15 +947,42 @@ fn settings_page(ui: &mut Ui, w: &Workspace, old: &Settings, filter: &mut String
         ui.checkbox(&mut new.open_in_reading_view, "Open notes in the reading view");
         ui.add_space(12.0);
         ui.strong("Community plugins in this vault");
-        let mut plugins = new.plugins.get(&w.root).copied().unwrap_or_default();
+        let mut plugins = new.plugins.get(&w.root).cloned().unwrap_or_default();
         ui.checkbox(&mut plugins.start_with_vault, "Start the plugin window together with the vault");
         ui.checkbox(&mut plugins.full_access, "Give plugins full access");
         ui.weak("Lets plugins run programs and read or change any of your files. Some, such as Git, need this. Only turn it on if you trust every plugin in the vault. Applies when the plugin window is next started.");
-        if plugins != new.plugins.get(&w.root).copied().unwrap_or_default() {
-            new.plugins.insert(w.root.clone(), plugins);
-        }
         if ui.button("Browse, install and set up plugins").clicked() {
             actions.push(Action::PluginCommand("vellum:plugin-settings".into()));
+        }
+        ui.add_space(12.0);
+        ui.strong("Vellum add-ons in this vault");
+        if addons.all.is_empty() && addons.broken.is_empty() {
+            ui.weak("None. They go in .vellum/addons, and run without the plugin window.");
+        }
+        for a in &addons.all {
+            let m = &a.manifest;
+            let may = |p: &str| m.permissions.iter().any(|x| x == p);
+            let rights = match (may("read"), may("write")) {
+                (true, true) => "can read all notes and create new ones",
+                (true, false) => "can read all notes",
+                (false, true) => "can read the open note and create new ones",
+                (false, false) => "can read and change the open note only",
+            };
+            let mut on = a.on;
+            if ui.checkbox(&mut on, format!("{} {}", m.name, m.version)).changed() {
+                if on {
+                    plugins.addons.insert(m.id.clone(), m.permissions.clone());
+                } else {
+                    plugins.addons.remove(&m.id);
+                }
+            }
+            ui.weak(format!("When you use it, it {rights}."));
+        }
+        for (name, why) in &addons.broken {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("{name} cannot be used: {why}"));
+        }
+        if plugins != new.plugins.get(&w.root).cloned().unwrap_or_default() {
+            new.plugins.insert(w.root.clone(), plugins);
         }
         ui.add_space(12.0);
         ui.strong("Keys");
@@ -952,7 +1057,7 @@ struct Item {
 }
 
 impl Overlay {
-    fn show(&mut self, ctx: &egui::Context, w: &mut Workspace, settings: &Settings, host: Option<&Host>, actions: &mut Vec<Action>) {
+    fn show(&mut self, ctx: &egui::Context, w: &mut Workspace, settings: &Settings, host: Option<&Host>, addons: &Addons, actions: &mut Vec<Action>) {
         let (up, down, enter, create) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -983,7 +1088,7 @@ impl Overlay {
                         w.search(self.query.clone());
                     }
                 }
-                let mut items = self.items(w, settings, host);
+                let mut items = self.items(w, settings, host, addons);
                 if down {
                     self.selected += 1;
                 }
@@ -1030,7 +1135,7 @@ impl Overlay {
             });
     }
 
-    fn items(&self, w: &Workspace, settings: &Settings, host: Option<&Host>) -> Vec<Item> {
+    fn items(&self, w: &Workspace, settings: &Settings, host: Option<&Host>, addons: &Addons) -> Vec<Item> {
         let words = self.query.to_lowercase();
         let folder = |path: &str| path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_owned());
         match &self.kind {
@@ -1038,7 +1143,8 @@ impl Overlay {
                 let ours = COMMANDS.iter().filter(|c| c.command != Command::Palette && (!c.note || w.tab().is_some()) && matches(c.name, &words));
                 let ours = ours.map(|c| Item { title: c.name.to_owned(), detail: c.keys(settings).to_owned(), action: Action::Run(c.command) });
                 let theirs = host.filter(|h| !h.ended()).map(Host::commands).unwrap_or_default().into_iter().filter(|c| matches(&c.1, &words));
-                ours.chain(theirs.map(|(id, title)| Item { title, detail: "Plugin".into(), action: Action::PluginCommand(id) })).collect()
+                let own = addons.commands().filter(|c| matches(&c.1, &words)).map(|(id, title)| Item { title, detail: "Add-on".into(), action: Action::AddonCommand(id) });
+                ours.chain(own).chain(theirs.map(|(id, title)| Item { title, detail: "Plugin".into(), action: Action::PluginCommand(id) })).collect()
             }
             OverlayKind::Switcher => fuzzy(&w.index, self.query.trim(), 50)
                 .into_iter()
@@ -1315,6 +1421,34 @@ mod tests {
         assert!(app(&mut h).graph.is_some());
     }
 
+    #[test]
+    fn two_notes_side_by_side() {
+        let d = vault();
+        let mut h = start(d.path());
+        for p in ["Welcome.md", "Projects/Garden.md"] {
+            app(&mut h).workspace.as_mut().unwrap().open(p, None);
+        }
+        h.run_steps(4);
+        press(&mut h, Modifiers::COMMAND, Key::Backslash);
+        type_text(&mut h, "right? ");
+        let sides = |h: &mut Test| app(h).split.as_ref().map(|s| (s.path.clone(), s.active));
+        assert_eq!(sides(&mut h), Some(("Welcome.md".into(), 0)));
+        assert!(workspace(&h).tabs[1].text.starts_with("right? tomatoes"));
+        // A click in the other half goes there, and the notes stay where they are.
+        let at = egui::pos2(800.0, 300.0);
+        h.hover_at(at);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        type_text(&mut h, "#here");
+        assert_eq!(sides(&mut h), Some(("Projects/Garden.md".into(), 1)));
+        assert!(workspace(&h).tabs[0].text.contains("#here") && !workspace(&h).tabs[1].text.contains("#here"));
+        press(&mut h, Modifiers::COMMAND, Key::W);
+        assert_eq!((sides(&mut h), workspace(&h).tabs.len()), (None, 1));
+    }
+
     /// `VELLUM_SHOTS=dir cargo test screenshots -- --ignored` renders the window to PNG files.
     #[test]
     #[ignore = "writes images for a person to look at"]
@@ -1352,6 +1486,9 @@ mod tests {
             h.run_steps(1);
         }
         h.render().unwrap().save(out.join("reading.png")).unwrap();
+        press(&mut h, Modifiers::COMMAND, Key::Backslash);
+        h.render().unwrap().save(out.join("split.png")).unwrap();
+        press(&mut h, Modifiers::COMMAND, Key::Backslash);
         command(&mut h, "light dark");
         h.run_steps(3);
         h.render().unwrap().save(out.join("reading-light.png")).unwrap();
