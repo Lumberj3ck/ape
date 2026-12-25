@@ -626,7 +626,7 @@ impl Workspace {
             Err(e) => return self.error = Some(format!("Could not read the template {path}: {e}")),
         };
         let Some(tab) = self.tabs.get_mut(self.active) else { return };
-        let text = fill_template(&template, &tab.title().to_owned(), &|f| dates::format(now, f));
+        let text = fill_template(&template, tab.title(), &|f| dates::format(now, f));
         let at = tab.selection.clone();
         let end = at.start + text.len();
         tab.replace(at, &text, end..end);

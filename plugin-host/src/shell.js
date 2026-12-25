@@ -1,5 +1,6 @@
 // The window around the plugin workspace: file list, command palette and start-up.
 import { nativeBackend } from "./native.js";
+import { debounce } from "./base.js";
 import { FuzzySuggestModal, Notice, setIcon } from "./ui.js";
 import { Switcher } from "./app.js";
 
@@ -36,13 +37,41 @@ window.vellumShell = async (token) => {
     app.scope.register(["Mod"], key, () => { fn(); return false; });
   }
 
-  window.vellumOpen = async (path) => {
+  /** What the native app asks for is done one after the other: a command may need the note just opened. */
+  let last = Promise.resolve();
+  const inOrder = (fn) => (...args) => { last = last.then(() => fn(...args)).catch((e) => { console.error(e); new Notice(String(e?.message ?? e)); }); };
+  window.vellumOpen = inOrder(async (path) => {
     await app.vault.reconcile(path);
     const file = app.vault.getFileByPath(path);
     if (file) await workspace.getLeaf().openFile(file);
+  });
+  let loaded;
+  const loading = new Promise((resolve) => { loaded = resolve; });
+  window.vellumRun = inOrder(async (id) => {
+    if (id === "vellum:plugin-settings") { app.setting.open(); app.setting.openTabById("community-plugins"); return; }
+    await loading;
+    const command = app.commands.findCommand(id);
+    if (!command || !app.commands.executeCommand(command)) new Notice(`${command?.name ?? id} cannot be used here`);
+  });
+  /** Saves everything, lets plugins finish, then lets the window close. */
+  window.vellumClose = async () => {
+    try {
+      const views = [], waiting = [];
+      workspace.iterateAllLeaves((l) => { views.push(l.view); });
+      await Promise.all(views.map((v) => v.save?.()));
+      const add = (p) => { waiting.push(Promise.resolve(p).catch((e) => console.error(e))); };
+      workspace.trigger("quit", { add: (fn) => add(Promise.resolve().then(fn)), addPromise: add, isEmpty: () => !waiting.length, promise: () => Promise.all(waiting) });
+      await Promise.race([Promise.all(waiting), sleep(3000)]);
+      await backend.tell("quit");
+    } catch (e) {
+      console.error(e);
+      new Notice(`Not everything could be saved: ${e?.message ?? e}. Close the window again to lose those changes.`, 0);
+      await backend.tell("stay");
+    }
   };
   const first = app.vault.getMarkdownFiles().sort((a, b) => b.stat.mtime - a.stat.mtime)[0];
   if (first) await workspace.getLeaf().openFile(first);
+  await backend.tell("ready");
 
   for (const p of await backend.plugins()) {
     const started = performance.now();
@@ -59,7 +88,12 @@ window.vellumShell = async (token) => {
     }
   }
   await workspace.setReady();
+  loaded();
   if (backend.check) { await sleep(500); return backend.report(report); }
+
+  const tellCommands = debounce(() => backend.tell("commands", Object.values(app.commands.commands).map(({ id, name }) => ({ id, name }))), 200);
+  app.commands.onChange = tellCommands;
+  tellCommands();
 
   let syncing = false;
   const sync = async () => { if (syncing) return; syncing = true; try { await syncWithDisk(app); } catch (e) { console.error(e); } finally { syncing = false; } };

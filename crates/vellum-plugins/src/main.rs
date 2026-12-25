@@ -8,7 +8,7 @@ mod webkit;
 
 use files::Files;
 use serde_json::{Value, json};
-use std::io::{BufRead, Read};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::OnceLock;
@@ -16,7 +16,7 @@ use std::{env, io, thread};
 use webkit::{Request, Response};
 
 const HELP: &str = "\
-Usage: vellum-plugins [--check] [--offline] [--debug] [--full-access] VAULT
+Usage: vellum-plugins [--check] [--offline] [--debug] [--full-access] [--with-app] VAULT
 
 Opens VAULT with the community plugins that are turned on in it.
 
@@ -27,9 +27,12 @@ Opens VAULT with the community plugins that are turned on in it.
              Let plugins run programs, open local servers and use files outside the
              vault. Some plugins, such as Git, need this. Only use it with plugins
              that you trust: they can then do anything that you can.
+  --with-app Print the plugins' commands as JSON, and close when standard input does
 
 While running, reads JSON commands from standard input, one per line:
-  {\"open\": \"Folder/Note.md\"}";
+  {\"open\": \"Folder/Note.md\"}  Show a file
+  {\"run\": \"plugin:command\"}   Run a command
+  {\"present\": true}            Bring the window forward";
 
 struct State {
     files: Files,
@@ -37,15 +40,19 @@ struct State {
     token: String,
     check: bool,
     offline: bool,
+    with_app: bool,
     /// The whole disk, if plugins may use it.
     everything: Option<Files>,
 }
 static STATE: OnceLock<State> = OnceLock::new();
 
 fn main() -> ExitCode {
-    let (mut check, mut offline, mut debug, mut full_access, mut vault) = (false, false, false, false, None);
+    let (mut check, mut offline, mut debug, mut full_access, mut with_app, mut vault) = (false, false, false, false, false, None);
+    let mut options = true;
     for arg in env::args_os().skip(1) {
-        match arg.to_str() {
+        match arg.to_str().filter(|_| options) {
+            Some("--") => options = false,
+            Some("--with-app") => with_app = true,
             Some("-h" | "--help") => {
                 println!("{HELP}");
                 return ExitCode::SUCCESS;
@@ -65,7 +72,7 @@ fn main() -> ExitCode {
         eprintln!("{HELP}");
         return ExitCode::FAILURE;
     };
-    match start(&vault, check, offline, debug, full_access) {
+    match start(&vault, check, offline, debug, full_access, with_app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("vellum-plugins: {e}");
@@ -74,14 +81,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn start(vault: &Path, check: bool, offline: bool, debug: bool, full_access: bool) -> Result<(), String> {
+fn start(vault: &Path, check: bool, offline: bool, debug: bool, full_access: bool, with_app: bool) -> Result<(), String> {
     let files = Files::new(vault).map_err(|e| format!("could not open {}: {e}", vault.display()))?;
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).map_err(|e| e.to_string())?;
     let token = random.iter().map(|b| format!("{b:02x}")).collect();
     let name = files.root().file_name().map_or("Vault".into(), |n| n.to_string_lossy().into_owned());
     let everything = if full_access { Some(Files::new(Path::new("/")).map_err(|e| e.to_string())?) } else { None };
-    STATE.set(State { files, token, check, offline, everything }).ok();
+    STATE.set(State { files, token, check, offline, with_app, everything }).ok();
     thread::spawn(read_commands);
     let home = PathBuf::from(env::var_os("HOME").ok_or("HOME is not set")?);
     let dir = |var: &str, fallback: &str| {
@@ -100,11 +107,17 @@ fn start(vault: &Path, check: bool, offline: bool, debug: bool, full_access: boo
 
 fn read_commands() {
     for line in io::stdin().lock().lines().map_while(Result::ok) {
-        if let Ok(command) = serde_json::from_str::<Value>(&line)
-            && let Some(path) = command["open"].as_str()
-        {
-            webkit::evaluate(format!("vellumOpen({})", Value::from(path)), true);
+        let Ok(command) = serde_json::from_str::<Value>(&line) else { continue };
+        if let Some(path) = command["open"].as_str() {
+            webkit::when_ready(format!("vellumOpen({})", Value::from(path)), true);
+        } else if let Some(id) = command["run"].as_str() {
+            webkit::when_ready(format!("vellumRun({})", Value::from(id)), true);
+        } else if command["present"] == true {
+            webkit::when_ready("undefined".into(), true);
         }
+    }
+    if STATE.get().is_some_and(|s| s.with_app) {
+        webkit::close();
     }
 }
 
@@ -233,6 +246,21 @@ fn call(state: &State, operation: &str, query: &str, body: &[u8]) -> io::Result<
             Ok(done(()))
         }
         "open" => open_external(&arg("url")).map(done),
+        "ready" | "stay" | "quit" => {
+            match operation {
+                "ready" => webkit::ready(),
+                "stay" => webkit::stay(),
+                _ => webkit::quit(),
+            }
+            Ok(done(()))
+        }
+        "commands" => {
+            if state.with_app {
+                // The app may have ended; then there is nobody to tell.
+                let _ = writeln!(io::stdout(), "{}", json!({ "commands": serde_json::from_slice::<Value>(body)? }));
+            }
+            Ok(done(()))
+        }
         "report" => {
             println!("{}", String::from_utf8_lossy(body));
             webkit::quit();

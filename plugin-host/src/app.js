@@ -1,3 +1,4 @@
+import { CommunityTab } from "./community.js";
 import * as cmState from "@codemirror/state";
 import * as cmView from "@codemirror/view";
 import * as cmLanguage from "@codemirror/language";
@@ -44,8 +45,10 @@ class ViewRegistry extends Events {
 class Commands {
   commands = {}; editorCommands = {};
   constructor(app) { this.app = app; }
-  addCommand(c) { this.commands[c.id] = c; if (c.editorCallback || c.editorCheckCallback) this.editorCommands[c.id] = c; }
-  removeCommand(id) { delete this.commands[id]; delete this.editorCommands[id]; }
+  /** Set by the window, to tell the native app. */
+  onChange = () => {};
+  addCommand(c) { this.onChange(); this.commands[c.id] = c; if (c.editorCallback || c.editorCheckCallback) this.editorCommands[c.id] = c; }
+  removeCommand(id) { this.onChange(); delete this.commands[id]; delete this.editorCommands[id]; }
   findCommand(id) { return this.commands[id]; }
   listCommands() { return Object.values(this.commands).filter((c) => this.#call(c, true)); }
   executeCommandById(id) { const c = this.commands[id]; return c ? this.executeCommand(c) : false; }
@@ -71,7 +74,7 @@ class SettingModal extends ui.Modal {
   closeActiveTab() { const tab = this.activeTab; this.activeTab = null; tab?.hide(); tab?.containerEl.detach(); tab?.containerEl.empty(); }
   onOpen() {
     this.tabHeadersEl.empty();
-    for (const t of this.pluginTabs) this.tabHeadersEl.createDiv({ cls: "vertical-tab-nav-item", text: t.name }).addEventListener("click", () => this.openTab(t));
+    for (const t of [...this.settingTabs, ...this.pluginTabs]) this.tabHeadersEl.createDiv({ cls: "vertical-tab-nav-item", text: t.name }).addEventListener("click", () => this.openTab(t));
   }
   onClose() { this.closeActiveTab(); }
 }
@@ -281,6 +284,7 @@ export class App {
   openWithDefaultApp() { return Promise.reject(new Error("Not available yet")); }
   showInFolder() {}
   async start() {
+    this.setting.settingTabs.push(new CommunityTab(this));
     this.vault.loadEntries(await this.backend.entries());
     await this.metadataCache.indexAll();
     document.body.addClass("is-linux", "is-focused");

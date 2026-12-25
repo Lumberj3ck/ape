@@ -262,3 +262,62 @@ test("Enter continues lists and ends empty ones", async () => {
     return [one, editor.getValue()];`);
   assert.deepEqual(r, ["- [x] a\n- [ ] \n9. b\n10. ", "- [x] a\n\n9. b\n10. "]);
 });
+
+test("typing survives changes made elsewhere", async () => {
+  const r = await inApp({ "A.md": "one\ntwo\nthree\n", "B.md": "one\n" }, `
+    const leaf = app.workspace.getLeaf(), out = {};
+    await leaf.openFile(file("A.md"));
+    const { view } = leaf, type = (t) => view.editor.setValue(t);
+    // Different places: both changes stay.
+    type("one!\\ntwo\\nthree\\n");
+    await app.vault.modify(file("A.md"), "one\\ntwo\\nthree\\nfour\\n");
+    await sleep(50);
+    out.merged = view.getViewData();
+    await view.save();
+    out.saved = await read("A.md");
+    // The same event again must not undo anything.
+    type("typed");
+    app.vault.trigger("modify", file("A.md"));
+    await sleep(50);
+    out.kept = view.getViewData();
+    await view.save();
+    // The same place: the file wins and the typed text gets a file of its own.
+    await leaf.openFile(file("B.md"));
+    type("mine\\n");
+    await app.vault.modify(file("B.md"), "theirs\\n");
+    await sleep(50);
+    out.shown = view.getViewData();
+    out.copy = await read("B (my version).md");
+    out.b = await read("B.md");
+    return out;`);
+  assert.deepEqual(r, { merged: "one!\ntwo\nthree\nfour\n", saved: "one!\ntwo\nthree\nfour\n", kept: "typed", shown: "theirs\n", copy: "mine\n", b: "theirs\n" });
+});
+
+test("community plugins can be installed, updated and refused", async () => {
+  const r = await inApp({ ".obsidian/plugins/old/manifest.json": "{\"id\":\"old\",\"name\":\"Old\",\"version\":\"1.0.0\"}", ".obsidian/plugins/old/main.js": "module.exports=class extends require('obsidian').Plugin{}" }, `
+    const raw = "https://raw.githubusercontent.com/", gh = "https://github.com/";
+    const manifest = (id, version, min) => JSON.stringify({ id, name: id, version, minAppVersion: min ?? "1.0.0" });
+    const main = "module.exports=class extends require('obsidian').Plugin{onload(){window.ran=(window.ran??0)+1}}";
+    const web = {
+      [raw + "obsidianmd/obsidian-releases/HEAD/community-plugins.json"]: JSON.stringify([
+        { id: "good", name: "Good one", author: "a", description: "d", repo: "u/good" }, { id: "../bad", name: "Bad path", author: "a", description: "d", repo: "u/bad" }, { id: "liar", name: "Liar", author: "a", description: "d", repo: "u/liar" }]),
+      [raw + "u/good/HEAD/manifest.json"]: manifest("good", "3.0.0", "99.0.0"), [raw + "u/good/HEAD/versions.json"]: JSON.stringify({ "3.0.0": "99.0.0", "1.9.0": "1.0.0", "1.10.0": "1.0.0" }),
+      [gh + "u/good/releases/download/1.10.0/manifest.json"]: manifest("good", "1.10.0"), [gh + "u/good/releases/download/1.10.0/main.js"]: main,
+      [raw + "u/liar/HEAD/manifest.json"]: manifest("good", "1.0.0"),
+    };
+    app.backend.request = async ({ url }) => ({ status: url in web ? 200 : 404, headers: {}, body: new TextEncoder().encode(web[url] ?? "").buffer });
+    app.setting.open();
+    const tab = app.setting.openTabById("community-plugins");
+    await sleep(50);
+    const search = async (q) => { const i = tab.containerEl.querySelector("input[type=search]"); i.value = q; i.dispatchEvent(new Event("input")); await sleep(50); };
+    const button = (text) => [...tab.containerEl.querySelectorAll("button")].find((b) => b.textContent === text);
+    const out = { first: tab.containerEl.textContent.includes("Old") };
+    for (const q of ["bad", "liar", "good"]) { await search(q); button("Install and turn on").click(); await sleep(150); }
+    out.ran = window.ran; out.enabled = JSON.parse(await app.vault.adapter.read(".obsidian/community-plugins.json"));
+    out.version = JSON.parse(await app.vault.adapter.read(".obsidian/plugins/good/manifest.json")).version;
+    out.folders = (await app.vault.adapter.list(".obsidian/plugins")).folders.sort();
+    out.notices = [...document.querySelectorAll(".notice")].map((n) => n.textContent);
+    return out;`);
+  assert.deepEqual(r.notices, ["This plugin's name or address is not valid", "The plugin calls itself “good”, not “liar”", "Good one is on"]);
+  assert.deepEqual({ ...r, notices: 0 }, { first: true, ran: 1, enabled: ["good"], version: "1.10.0", folders: [".obsidian/plugins/good", ".obsidian/plugins/old"], notices: 0 });
+});

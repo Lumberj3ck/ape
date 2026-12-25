@@ -4,7 +4,9 @@
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::{null, null_mut};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
 
 type Ptr = *mut c_void;
 
@@ -158,6 +160,7 @@ pub fn run(o: &Options) -> Result<(), String> {
         (g.gtk_window_set_default_size)(window, 1200, 800);
         (g.gtk_container_add)(window, view);
         (g.g_signal_connect_data)(window, c"destroy".as_ptr(), g.gtk_main_quit as *const c_void, null_mut(), null(), 0);
+        (g.g_signal_connect_data)(window, c"delete-event".as_ptr(), on_close as *const c_void, null_mut(), null(), 0);
         (g.webkit_web_view_load_uri)(view, cstring(o.url).as_ptr());
         WINDOW.set(Window { window, view }).ok();
         (g.gtk_widget_show_all)(window);
@@ -174,6 +177,57 @@ struct Window {
 unsafe impl Send for Window {}
 unsafe impl Sync for Window {}
 static WINDOW: OnceLock<Window> = OnceLock::new();
+
+/// How long the page may take to save before the window closes anyway.
+const LAST_WORDS: Duration = Duration::from_secs(8);
+static CLOSING: AtomicBool = AtomicBool::new(false);
+static STAYED: AtomicBool = AtomicBool::new(false);
+static READY: Mutex<Option<Vec<(String, bool)>>> = Mutex::new(Some(Vec::new()));
+
+unsafe extern "C" fn on_close(_window: Ptr, _event: Ptr, _data: Ptr) -> c_int {
+    // Asked a second time, or before there is anything to save: close at once.
+    if CLOSING.load(Ordering::SeqCst) || STAYED.load(Ordering::SeqCst) || READY.lock().unwrap().is_some() {
+        return 0;
+    }
+    close();
+    1
+}
+
+/// Lets the page save, then closes the window.
+pub fn close() {
+    if READY.lock().unwrap().is_some() {
+        return quit();
+    }
+    CLOSING.store(true, Ordering::SeqCst);
+    evaluate("vellumClose()".into(), false);
+    std::thread::spawn(|| {
+        std::thread::sleep(LAST_WORDS);
+        if CLOSING.load(Ordering::SeqCst) {
+            quit();
+        }
+    });
+}
+
+/// The page could not save, so its window stays.
+pub fn stay() {
+    // The next attempt closes it, which is what the page has told the user.
+    STAYED.store(true, Ordering::SeqCst);
+    CLOSING.store(false, Ordering::SeqCst);
+}
+
+/// Runs a script once the page is ready for it, which can be now.
+pub fn when_ready(script: String, present: bool) {
+    match &mut *READY.lock().unwrap() {
+        Some(waiting) => waiting.push((script, present)),
+        None => evaluate(script, present),
+    }
+}
+
+pub fn ready() {
+    for (script, present) in READY.lock().unwrap().take().into_iter().flatten() {
+        evaluate(script, present);
+    }
+}
 
 /// Runs a function on the GTK thread.
 fn on_main(f: impl FnOnce() + Send + 'static) {

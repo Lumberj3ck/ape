@@ -17,17 +17,19 @@ const DEPTH: usize = 4;
 
 #[derive(Default)]
 pub struct Reader {
-    shown: Option<(String, u64, Rc<Vec<Block>>)>,
+    shown: Option<(String, u64, Shared)>,
     /// Heights of blocks at a width, so that those out of sight need no layout.
     heights: HashMap<usize, (f32, f32)>,
     memory: Memory,
 }
 
+type Shared = Rc<Vec<Block>>;
+
 /// What stays while blocks are drawn.
 #[derive(Default)]
 struct Memory {
     images: Images,
-    embeds: HashMap<String, (i64, Option<Rc<Vec<Block>>>)>,
+    embeds: HashMap<String, (i64, Option<Shared>)>,
     /// Callouts that were opened or closed.
     turned: HashSet<egui::Id>,
 }

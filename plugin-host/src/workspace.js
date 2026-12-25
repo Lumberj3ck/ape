@@ -7,7 +7,7 @@ import { openSearchPanel, search } from "@codemirror/search";
 import { Component, Events, Scope, debounce } from "./base.js";
 import { hypermd } from "./hypermd.js";
 import { continueList, highlighting, livePreview, refreshBlocks } from "./live.js";
-import { setIcon, setTooltip, Menu } from "./ui.js";
+import { setIcon, setTooltip, Menu, Notice } from "./ui.js";
 import { MarkdownRenderer, resolveSubpath } from "./markdown.js";
 import { TFile } from "./vault.js";
 
@@ -198,23 +198,51 @@ export class FileView extends ItemView {
   canAcceptExtension() { return false; }
 }
 export class EditableFileView extends FileView {}
+/** Two sets of changes to the same text, or `null` when they touch the same place. */
+export function merge(base, mine, theirs) {
+  const change = (text) => {
+    const most = Math.min(base.length, text.length);
+    let start = 0, end = 0;
+    while (start < most && base[start] === text[start]) start++;
+    while (end < most - start && base[base.length - 1 - end] === text[text.length - 1 - end]) end++;
+    return { start, end: base.length - end, text: text.slice(start, text.length - end) };
+  };
+  const [first, second] = [change(mine), change(theirs)].sort((a, b) => a.start - b.start || a.end - b.end);
+  if (first.end >= second.start) return null;
+  return base.slice(0, first.start) + first.text + base.slice(first.end, second.start) + second.text + base.slice(second.end);
+}
+
 export class TextFileView extends EditableFileView {
   data = "";
   lastSavedData = null;
   requestSave = debounce(() => this.save(), 2000);
   onload() {
     super.onload();
-    this.registerEvent(this.app.vault.on("modify", async (f) => {
-      if (f !== this.file || this.saving) return;
-      const text = await this.app.vault.cachedRead(f);
-      if (text !== this.getViewData()) { this.data = this.lastSavedData = text; this.setViewData(text, false); }
-    }));
+    this.registerEvent(this.app.vault.on("modify", (f) => (f === this.file && !this.saving ? this.#takeIn() : undefined)));
+  }
+  /** Shows what the file now holds, without losing what was typed since the last save. */
+  async #takeIn() {
+    const { file } = this, text = await this.app.vault.cachedRead(file);
+    if (file !== this.file || text === this.lastSavedData) return;
+    const mine = this.getViewData(), base = this.lastSavedData;
+    const result = mine === base || mine === text ? text : file.extension === "md" ? merge(base, mine, text) : null;
+    this.data = this.lastSavedData = text;
+    if (mine !== (result ?? text)) this.setViewData(result ?? text, false);
+    if (result === null) {
+      const stem = file.path.slice(0, -file.extension.length - 1), path = this.app.vault.getAvailablePath(`${stem} (my version)`, file.extension);
+      await this.app.vault.create(path, mine);
+      new Notice(`${file.name} was also changed elsewhere. Your version was kept as ${path}.`, 0);
+    } else if (result !== text) this.requestSave();
   }
   async onLoadFile(f) { this.data = this.lastSavedData = await this.app.vault.read(f); this.setViewData(this.data, true); }
   async onUnloadFile() { this.requestSave.cancel(); await this.save(true); }
   async save(clear) {
     const file = this.file;
     if (file && !file.deleted) {
+      if (this.getViewData() !== this.lastSavedData) {
+        const disk = await this.app.vault.adapter.stat(file.path);
+        if (disk && (disk.mtime !== file.stat.mtime || disk.size !== file.stat.size)) { await this.app.vault.reconcile(file.path); await this.#takeIn(); }
+      }
       const text = this.getViewData();
       if (text !== this.lastSavedData) {
         this.saving = true;

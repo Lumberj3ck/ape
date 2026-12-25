@@ -59,6 +59,7 @@ export async function nativeBackend(token) {
       return { ...head, body: bytes.buffer };
     },
     openExternal: (url) => call("open", { url }).then(() => {}),
+    tell: (what, data = null) => call(what, {}, JSON.stringify(data)).then(() => {}),
     report: (data) => call("report", {}, JSON.stringify(data)),
   };
   if (!info.fullAccess) return backend;
