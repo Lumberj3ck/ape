@@ -90,7 +90,7 @@ function make(name, backend) {
     case "console": return console;
     case "module": return { createRequire: () => (n) => window.require(n), builtinModules: EMPTY };
     case "crypto": return partly(name, cryptoModule);
-    case "stream": return Object.assign(stream, { default: stream });
+    case "stream": return Object.assign(stream, { default: stream, EventEmitter });
     case "async_hooks": return { AsyncLocalStorage: class { #v; run(v, fn, ...a) { const old = this.#v; this.#v = v; try { return fn(...a); } finally { this.#v = old; } } getStore() { return this.#v; } enterWith(v) { this.#v = v; } exit(fn, ...a) { return this.run(undefined, fn, ...a); } }, AsyncResource: class { runInAsyncScope(fn, self, ...a) { return fn.apply(self, a); } } };
     case "timers/promises": return { setTimeout: (ms, v) => sleep(ms).then(() => v), setImmediate: (v) => sleep(0).then(() => v) };
     case "fs": case "original-fs": return makeFs(backend);

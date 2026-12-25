@@ -113,6 +113,8 @@ export class Plugin extends Component {
   registerView(type, make) { this.app.viewRegistry.registerView(type, make); this.register(() => { this.app.workspace.detachLeavesOfType(type); this.app.viewRegistry.unregisterView(type); }); }
   registerExtensions(list, type) { this.app.viewRegistry.registerExtensions(list, type); this.register(() => this.app.viewRegistry.unregisterExtensions(list)); }
   registerHoverLinkSource(id, info) { this.app.workspace.registerHoverLinkSource(id, info); this.register(() => this.app.workspace.unregisterHoverLinkSource(id)); }
+  /** For the editor Obsidian had before version 1; there are none of those to change. */
+  registerCodeMirror() {}
   registerPropertyType() {}
   registerCliHandler() {}
   registerBasesView() { return false; }
@@ -144,9 +146,9 @@ obsidianModule.Plugin = callable(Plugin);
 
 const language = { ...cmLanguage, tokenClassNodeProp, lineClassNodeProp };
 
-class Plugins {
+class Plugins extends Events {
   plugins = {}; manifests = {}; enabledPlugins = new Set();
-  constructor(app) { this.app = app; }
+  constructor(app) { super(); this.app = app; }
   getPlugin(id) { return this.plugins[id] ?? null; }
   isEnabled() { return true; }
   getPluginFolder() { return `${this.app.vault.configDir}/plugins`; }
@@ -214,6 +216,7 @@ class InternalPlugins extends Events {
       const instance = Object.assign(new Events(), { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false, getBookmarks: () => [], getRecentFiles: () => [], apiList: async () => null, syncStatus: "", openGlobalSearch() {}, getGlobalSearchQuery: () => "", revealInFolder() {} });
       this.plugins[id] = { id, enabled: false, instance, views: {}, commands: {}, _loaded: false, manager: this, async load() {}, async enable() {}, disable() {}, loadData: async () => null, saveData: async () => {}, addChild: (c) => c, register() {}, on: () => null };
     }
+    for (const p of Object.values(this.plugins)) p.instance.plugin = p;
     const files = this.plugins["file-explorer"];
     files.enabled = files._loaded = true;
     files.views["file-explorer"] = (leaf) => new FileExplorerView(leaf);
@@ -242,6 +245,7 @@ export class App {
     this.dom = { appContainerEl: createDiv("app-container") };
     this.workspace = new workspace.Workspace(this);
     this.statusBar = { containerEl: createDiv("status-bar") };
+    this.dom.statusBarEl = this.statusBar.containerEl;
     this.dom.appContainerEl.append(this.workspace.containerEl, this.statusBar.containerEl);
     this.commands = new Commands(this);
     this.setting = new SettingModal(this);
@@ -293,3 +297,4 @@ export class App {
     document.body.appendChild(this.dom.appContainerEl);
   }
 }
+obsidianModule.App = App;

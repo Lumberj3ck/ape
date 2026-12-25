@@ -33,9 +33,12 @@ export async function openPage(files) {
   const { sessionId } = await send("Target.attachToTarget", { targetId, flatten: true });
   const cdp = (method, params) => send(method, params, sessionId);
   const errors = [];
+  let paused, stage = "";
   const loaded = new Promise((r) => listeners.set(sessionId, ({ method, params }) => {
     if (method === "Page.loadEventFired") r();
     if (method === "Runtime.exceptionThrown") errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+    if (method === "Runtime.consoleAPICalled" && params.args[0]?.value === "stage") stage = params.args[1].value;
+    if (method === "Debugger.paused") paused?.(params.callFrames);
     if (method === "Fetch.requestPaused") {
       const file = params.request.url.startsWith(PAGE) ? files[params.request.url.slice(PAGE.length)] : null;
       (file ? cdp("Fetch.fulfillRequest", { requestId: params.requestId, responseCode: 200, responseHeaders: [{ name: "Content-Type", value: file[0] + "; charset=utf-8" }, { name: "Content-Security-Policy", value: CSP }], body: Buffer.from(file[1]).toString("base64") })
@@ -54,6 +57,12 @@ export async function openPage(files) {
       const r = await cdp("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression });
       if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description ?? r.exceptionDetails.text);
       return r.result.value;
+    },
+    /** What a page that no longer answers is doing. */
+    async stuck() {
+      const frames = new Promise((r) => { paused = r; setTimeout(r, 20000, []); });
+      cdp("Debugger.enable").then(() => cdp("Debugger.pause")).catch(() => {});
+      return `during: ${stage}\n` + (await frames).slice(0, 12).map((f) => `at ${f.functionName || "?"} (${f.url}:${f.location.lineNumber + 1}:${f.location.columnNumber + 1})`).join("\n");
     },
     close() { listeners.delete(sessionId); send("Target.disposeBrowserContext", { browserContextId }).catch(() => {}); },
   };

@@ -222,4 +222,4 @@ export function renderMatches(el, text, matches, offset = 0) {
   }
   el.appendText(text.slice(at));
 }
-export const renderResults = (el, text, result, offset) => renderMatches(el, text, result.matches, offset);
+export const renderResults = (el, text, result, offset) => renderMatches(el, text, result?.matches ?? null, offset);

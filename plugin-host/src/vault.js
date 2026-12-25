@@ -48,7 +48,7 @@ export class FileSystemAdapter {
     all.set(old); all.set(new Uint8Array(data), old.length);
     return this.writeBinary(p, all.buffer);
   }
-  async process(p, fn) { const text = fn(await this.read(p)); await this.write(p, text); return text; }
+  async process(p, fn) { const old = await this.read(p), text = fn(old); if (text !== old) await this.write(p, text); return text; }
   async mkdir(p) { await this.backend.mkdir(normalizePath(p)); await this.vault?.reconcile(normalizePath(p)); }
   async remove(p) { await this.backend.remove(normalizePath(p), false); await this.vault?.reconcile(normalizePath(p)); }
   async rmdir(p, recursive) { await this.backend.remove(normalizePath(p), recursive); await this.vault?.reconcile(normalizePath(p)); }
@@ -125,6 +125,7 @@ export class Vault extends Events {
   getResourcePath(f) { return this.adapter.getResourcePath(f.path) + "?" + f.stat.mtime; }
   getConfig(key) { return this.config[key] ?? { readableLineLength: true, livePreview: true, useTab: true, tabSize: 4, useMarkdownLinks: false, newLinkFormat: "shortest", attachmentFolderPath: "/", showLineNumber: false, theme: "obsidian", baseFontSize: 16, mobileToolbarCommands: [], spellcheck: true, defaultViewMode: "source", foldHeading: true, foldIndent: true, vimMode: false, showInlineTitle: true, alwaysUpdateLinks: true, trashOption: "system", newFileLocation: "root", userIgnoreFilters: [] }[key]; }
   setConfig(key, v) { this.config[key] = v; this.trigger("config-changed", key); }
+  exists(path) { return this.adapter.exists(path); }
   getAvailablePath(stem, ext) {
     const at = (n) => (n ? `${stem} ${n}` : stem) + (ext ? `.${ext}` : "");
     let n = 0;
@@ -292,6 +293,13 @@ export class FileManager {
   constructor(app) { this.app = app; }
   getNewFileParent(source) { return this.app.vault.getAbstractFileByPath(source ?? "")?.parent ?? this.app.vault.getRoot(); }
   async createNewNote({ name = "Untitled", folder, content = "" } = {}) { return this.createNewMarkdownFile(folder ?? this.app.vault.getRoot(), name, content); }
+  async createAndOpenMarkdownFile(path, newLeaf = false) {
+    const stem = path.replace(/\.md$/, ""), at = stem.lastIndexOf("/");
+    if (at > 0 && !this.app.vault.getAbstractFileByPath(stem.slice(0, at))) await this.app.vault.createFolder(stem.slice(0, at));
+    const file = await this.app.vault.create(await this.#free(stem, "md"), "");
+    await this.app.workspace.getLeaf(newLeaf).openFile(file);
+    return file;
+  }
   async createNewMarkdownFile(folder, name = "Untitled", content = "") { return this.app.vault.create(await this.#free(folder.getParentPrefix() + name.replace(/\.md$/, ""), "md"), content); }
   async #free(stem, ext) {
     let path = `${stem}.${ext}`;

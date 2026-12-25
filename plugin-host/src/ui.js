@@ -399,7 +399,9 @@ class SuggestList {
     el.addEventListener("mousedown", (e) => e.preventDefault());
   }
   get values() { return this.items; }
+  addMessage(text) { return this.containerEl.createDiv({ cls: "suggestion-empty", text }); }
   setSuggestions(items) {
+    items ??= [];
     this.items = items;
     this.containerEl.empty();
     this.suggestions = items.map((v) => { const el = this.containerEl.createDiv("suggestion-item"); this.owner.renderSuggestion(v, el); return el; });
@@ -542,7 +544,7 @@ export class EditorSuggest extends PopoverSuggest {
   }
 }
 
-export class MenuSeparator {}
+export class MenuSeparator { dom = createDiv("menu-separator"); }
 export class MenuItem {
   constructor(menu) {
     this.menu = menu;
@@ -575,6 +577,31 @@ export class Menu extends Component {
   items = [];
   #hide = [];
   dom = createDiv("menu");
+  selected = -1;
+  scope = new Scope();
+  constructor() {
+    super();
+    for (const [key, fn] of [["ArrowUp", (e) => this.onArrowUp(e)], ["ArrowDown", (e) => this.onArrowDown(e)], ["ArrowLeft", (e) => this.onArrowLeft(e)], ["ArrowRight", (e) => this.onArrowRight(e)], ["Enter", (e) => this.onEnter(e)], ["Escape", () => { this.hide(); return false; }]]) this.scope.register([], key, fn);
+  }
+  select(n) {
+    this.items[this.selected]?.dom?.removeClass("selected");
+    this.selected = n;
+    this.items[n]?.dom?.addClass("selected");
+    this.items[n]?.dom?.scrollIntoView({ block: "nearest" });
+  }
+  #move(by) {
+    const can = (i) => i instanceof MenuItem && !i.disabled && i.dom.isConnected, count = this.items.length;
+    for (let step = 1; step <= count; step++) {
+      const n = (((this.selected < 0 && by < 0 ? 0 : this.selected) + by * step) % count + count) % count;
+      if (can(this.items[n])) { this.select(n); break; }
+    }
+    return false;
+  }
+  onArrowUp() { return this.#move(-1); }
+  onArrowDown() { return this.#move(1); }
+  onArrowLeft() { return false; }
+  onArrowRight() { return false; }
+  onEnter() { this.items[this.selected]?.dom?.click(); return false; }
   addItem(fn) { const i = new MenuItem(this); this.items.push(i); fn(i); return this; }
   addSeparator() { this.items.push(new MenuSeparator()); return this; }
   addSections() { return this; }
@@ -588,11 +615,13 @@ export class Menu extends Component {
     const sections = [...new Set(this.items.map((i) => i.section ?? ""))];
     sections.forEach((s, n) => {
       if (n) this.dom.createDiv("menu-separator");
-      for (const i of this.items.filter((i) => (i.section ?? "") === s)) i.dom ? this.dom.appendChild(i.dom) : this.dom.createDiv("menu-separator");
+      for (const i of this.items.filter((i) => (i.section ?? "") === s)) this.dom.appendChild(i.dom);
     });
     document.body.appendChild(this.dom);
     place(this.dom, { left: x, right: x, top: y, bottom: y });
     this.load();
+    window.app?.keymap?.pushScope(this.scope);
+    this.register(() => window.app?.keymap?.popScope(this.scope));
     const outside = (e) => { if (!this.dom.contains(e.target) && !e.target.closest?.(".menu")) this.hide(); };
     setTimeout(() => window.addEventListener("mousedown", outside, true));
     this.register(() => window.removeEventListener("mousedown", outside, true));

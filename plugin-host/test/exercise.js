@@ -17,10 +17,11 @@ window.exercise = async (manifest, code, css) => {
   window.addEventListener("unhandledrejection", (e) => { note(e.reason); e.preventDefault(); });
   Object.assign(window, { alert() {}, confirm: () => false, prompt: () => null, open: () => null, print() {} });
   const result = { id: manifest.id, loaded: false, errors, commands: 0, views: 0, settings: null };
-  const step = async (name, fn, ms = 4000) => { stage = name; try { await within(ms, fn(), name); await sleep(30); } catch (e) { note(e); } };
+  const step = async (name, fn, ms = 4000) => { console.debug("stage", stage = name); try { await within(ms, fn(), name); await sleep(30); } catch (e) { note(e); } };
 
   const app = await vellumStart(memoryBackend(FILES));
   await app.workspace.getLeaf().openFile(app.vault.getFileByPath("Welcome.md"));
+  await app.workspace.getLeftLeaf().setViewState({ type: "file-explorer" });
   await app.workspace.setReady();
   const before = new Set(Object.keys(app.viewRegistry.viewByType));
 

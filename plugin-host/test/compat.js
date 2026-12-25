@@ -24,7 +24,7 @@ async function run(id) {
     if (page.errors.length) return { id, loaded: false, errors: page.errors.map((message) => ({ stage: "runtime", message })) };
     const meta = { name: id, version: "1.0.0", minAppVersion: "1.0.0", author: "", description: "", ...JSON.parse(manifest ?? "{}"), id };
     const call = page.evaluate(`(async () => exercise(${JSON.stringify(meta)}, await (await fetch("plugin.js")).text(), await (await fetch("styles.css")).text()))()`);
-    return (await Promise.race([call, new Promise((yes) => setTimeout(yes, 45000, null))])) ?? { id, loaded: false, errors: [{ stage: "hang", message: "The page stopped responding" }] };
+    return (await Promise.race([call, new Promise((yes) => setTimeout(yes, 45000, null))])) ?? { id, loaded: false, errors: [{ stage: "hang", message: "The page stopped responding", stack: await page.stuck() }] };
   } finally { page.close(); }
 }
 

@@ -348,6 +348,8 @@ class EmbeddableMarkdownEditor extends Component {
   resetSyntaxHighlighting() { this.updateOptions(); }
   updateBottomPadding() {}
   onMenu() {}
+  /** The name the editor had in early versions of the API. */
+  get cmEditor() { return this.editor; }
   toggleSource() { this.setSource(!this.sourceMode); }
   setSource(v) { if (v === this.sourceMode) return; this.sourceMode = v; this.editorEl.toggleClass("is-live-preview", !v); if (this.#built) this.set(this.get(), true); }
   triggerClickableToken(token, newLeaf) { return this.app.workspace.openLinkText(token.text, this.file?.path ?? "", newLeaf); }
@@ -636,10 +638,11 @@ export class Workspace extends Events {
   }
   #walk(item, fn) { if (item instanceof WorkspaceLeaf) return fn(item); for (const c of [...(item.children ?? [])]) if (this.#walk(c, fn)) return true; }
   iterateRootLeaves(fn) { this.#walk(this.rootSplit, (l) => { fn(l); }); }
+  iterateCodeMirrors() {}
+  leftSidebarToggleButtonEl = createDiv({ cls: "sidebar-toggle-button mod-left" }); rightSidebarToggleButtonEl = createDiv({ cls: "sidebar-toggle-button mod-right" });
   iterateAllLeaves(fn) { for (const s of [this.rootSplit, this.leftSplit, this.rightSplit]) this.#walk(s, (l) => { fn(l); }); }
   iterateLeaves(a, b) { const [fn, item] = typeof a === "function" ? [a, b] : [b, a]; return !!this.#walk(item, fn); }
   /** For CodeMirror 5 editors, of which there are none. */
-  iterateCodeMirrors() {}
   getLeavesOfType(type) { const r = []; this.iterateAllLeaves((l) => { if (l.view.getViewType() === type) r.push(l); }); return r; }
   detachLeavesOfType(type) { for (const l of this.getLeavesOfType(type)) l.detach(); }
   getLeafById(id) { let r = null; this.iterateAllLeaves((l) => { if (l.id === id) r = l; }); return r; }
