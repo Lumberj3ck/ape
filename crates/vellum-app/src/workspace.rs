@@ -123,6 +123,19 @@ impl Tab {
     }
 }
 
+/// Returns freed memory to the system. A scan needs a lot for a short time, which the allocator
+/// would otherwise keep.
+fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(keep: usize) -> std::ffi::c_int;
+        }
+        // SAFETY: glibc allows this at any time and from any thread.
+        unsafe { malloc_trim(0) };
+    }
+}
+
 pub fn is_canvas(path: &str) -> bool {
     path.ends_with(".canvas")
 }
@@ -279,6 +292,8 @@ impl Workspace {
                 }
                 Err(e) => Err(format!("Could not read the vault: {e}")),
             }));
+            drop(previous);
+            give_back_memory();
         });
     }
 
