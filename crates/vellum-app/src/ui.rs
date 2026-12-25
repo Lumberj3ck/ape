@@ -2194,7 +2194,7 @@ mod tests {
         h.get_by_label("Board").click();
         h.run_steps(4);
         // Austen's column comes first, with Emma on top.
-        let (from, to) = (h.get_by_label("Austen   2").rect(), h.get_by_label("Herbert   1").rect());
+        let (from, to) = (h.get_by_label("Austen").rect(), h.get_by_label("Herbert").rect());
         let (from, to) = (from.left_bottom() + egui::vec2(60.0, 60.0), to.left_bottom() + egui::vec2(60.0, 200.0));
         h.drag_at(from);
         h.run_steps(2);

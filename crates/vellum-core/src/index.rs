@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
 /// Bump whenever `Entry`, `Note` or the parser's output changes.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 3;
 
 /// Entries per independently decodable block of the cache.
 const CACHE_BLOCK: usize = 512;

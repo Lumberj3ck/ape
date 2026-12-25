@@ -69,7 +69,15 @@ impl<'a> Row<'a> {
     fn note(&self, entry: usize, name: &str) -> Val {
         let all = self.properties(entry);
         let found = all.iter().find(|p| p.0 == name).or_else(|| all.iter().find(|p| p.0.to_lowercase() == name.to_lowercase()));
-        found.map_or(Val::Null, |p| Val::read(&p.1, self.index, entry, self.now.time_zone()))
+        let read = |v: &crate::Value| Val::read(v, self.index, entry, self.now.time_zone());
+        if let Some(p) = found {
+            return read(&p.1);
+        }
+        // What is written in the text counts too, and more than once makes a list.
+        let plain = |n: &str| n.to_lowercase().replace(' ', "-");
+        let fields = self.index.entries[entry].note.as_ref().map_or(&[][..], |n| &n.fields);
+        let mut inside: Vec<Val> = if fields.is_empty() { Vec::new() } else { fields.iter().filter(|f| plain(&f.0) == plain(name)).map(|f| read(&f.1)).collect() };
+        if inside.len() > 1 { Val::List(inside) } else { inside.pop().unwrap_or(Val::Null) }
     }
 
     fn of_file(&self, i: usize, name: &str) -> Result {

@@ -16,6 +16,9 @@ pub struct Note {
     pub tasks_open: u32,
     pub tasks_done: u32,
     pub properties: Vec<(String, Value)>,
+    /// Written in the text as `name:: value`.
+    pub fields: Vec<(String, Value)>,
+    pub tasks: Vec<crate::tasks::Item>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,8 +119,11 @@ pub fn parse(src: &str) -> Note {
                     h.text.push_str(&code);
                 }
             }
-            Event::TaskListMarker(true) => note.tasks_done += 1,
-            Event::TaskListMarker(false) => note.tasks_open += 1,
+            Event::TaskListMarker(done) => {
+                if done { note.tasks_done += 1 } else { note.tasks_open += 1 }
+                let line = body[range.end..].lines().next().unwrap_or("");
+                note.tasks.push(crate::tasks::Item { done, text: line.trim().to_owned(), offset: (body_start + range.start) as u32 });
+            }
             _ => {}
         }
     }
@@ -163,14 +169,47 @@ fn has_scheme(dest: &str) -> bool {
 fn flush(body: &str, run: Option<Range<usize>>, note: &mut Note) {
     let Some(run) = run else { return };
     let text = &body[run.clone()];
-    for tag in tag_ranges(body, run) {
+    for tag in tag_ranges(body, run.clone()) {
         push_tag(note, &body[tag.start + 1..tag.end]);
+    }
+    if text.contains("::") {
+        inline_fields(body, run, note);
     }
     if let Some((head, id)) = text.trim_end().rsplit_once('^') {
         let starts_word = head.is_empty() || head.ends_with(char::is_whitespace);
         let valid = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
         if starts_word && valid {
             note.blocks.push(id.to_owned());
+        }
+    }
+}
+
+/// Finds `name:: value` at the start of a line, and `[name:: value]` anywhere.
+fn inline_fields(body: &str, run: Range<usize>, note: &mut Note) {
+    let mut from = run.start;
+    while let Some(at) = body[from..run.end].find("::").map(|i| from + i) {
+        from = at + 2;
+        let start = body[..at].rfind('\n').map_or(0, |i| i + 1);
+        let end = body[at..].find('\n').map_or(body.len(), |i| at + i);
+        let bracket = body[start..at].rfind(['[', '(', ']', ')']).map(|i| start + i).filter(|i| matches!(body.as_bytes()[*i], b'[' | b'('));
+        let (name, value) = match bracket {
+            Some(open) => {
+                let (own, close) = if body.as_bytes()[open] == b'[' { ('[', ']') } else { ('(', ')') };
+                let mut depth = 1;
+                let len = body[from..end].find(|c| {
+                    depth += i32::from(c == own) - i32::from(c == close);
+                    depth == 0
+                });
+                let Some(len) = len else { continue };
+                (&body[open + 1..at], &body[from..from + len])
+            }
+            None => (&body[start..at], &body[from..end]),
+        };
+        let name = name.trim_start_matches(|c: char| c.is_whitespace() || "-*+>_~".contains(c)).trim_end_matches(['*', '_', '~', ' ']);
+        let fits = !name.is_empty() && name.len() <= 60 && name.chars().all(|c| c.is_alphanumeric() || " _-/".contains(c) || !c.is_ascii());
+        if fits {
+            let value = value.trim().trim_start_matches(['*', '_']).trim();
+            note.fields.push((name.to_owned(), Value::typed(value, &Value::Null)));
         }
     }
 }
