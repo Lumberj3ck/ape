@@ -144,7 +144,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     let known = parts.as_ref().filter(|_| live).map(|p| p.1.clone()).unwrap_or_default();
 
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
-        let width = (ui.available_width() - 56.0).clamp(120.0, look.width);
+        let width = (ui.available_width() - if kit::phone(ui) { 44.0 } else { 56.0 }).clamp(120.0, look.width);
         let place = |parts: &[Part], shown: &Range<usize>| -> Vec<(Part, f32)> {
             let away = parts.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
             let line = (look.size * 1.55).round();
@@ -253,7 +253,8 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 let line = output.galley.pos_from_cursor(cursor(end)).translate(output.galley_pos.to_vec2());
                 ui.scroll_to_rect(line, centre.then_some(egui::Align::Center));
                 // The other note of a split may be drawn for the first time, and must not take over.
-                if active {
+                // On a phone, that would open the keyboard for someone who only reads.
+                if active && (focus || !kit::phone(ui)) {
                     output.response.request_focus();
                 }
                 ui.ctx().request_repaint();

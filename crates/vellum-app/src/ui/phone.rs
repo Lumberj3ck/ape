@@ -1,0 +1,837 @@
+//! The app on a phone: its layout, and what it says to and hears from the system around it.
+//!
+//! Everything goes through messages, so that all of it but the few lines that pass them on can be
+//! tried on a computer.
+
+use super::*;
+use crate::touch::{self, Swipe, Touch, Touches};
+use eframe::egui::text::{CCursor, CCursorRange};
+use eframe::egui::epaint::MarginF32;
+use eframe::egui::output::OutputEvent;
+use eframe::egui::{Event, Id, OutputCommand, RawInput, Rect, pos2, vec2};
+use std::collections::VecDeque;
+use std::sync::mpsc::Receiver;
+
+/// What the system says.
+#[derive(Clone, Debug)]
+pub enum Message {
+    Touch(Touch),
+    /// The edges that the system draws on, in points, and whether a keyboard is one of them.
+    Edges { left: f32, right: f32, top: f32, bottom: f32, keyboard: bool },
+    Edit(Edit),
+    Key(Key, Modifiers),
+    Back,
+    Paste(String),
+    /// An address starting with `vellum://`.
+    Link(String),
+    /// Text and files that another app shares.
+    Share(String),
+    ShareFile(PathBuf),
+    Dark(bool),
+    /// Whether folders of other apps can be read now.
+    Access(bool),
+    Pause,
+    Resume,
+}
+
+/// What the app wants from the system.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Field(Field),
+    Keyboard(bool),
+    Copy(String),
+    Paste,
+    Open(String),
+    OpenFile(PathBuf),
+    /// How the edges are drawn.
+    Dark(bool),
+    /// To show the app that was there before.
+    Leave,
+    Access,
+}
+
+/// A change by the keyboard: characters are counted from the start and the end of the old
+/// selection, and the new selection from the end of the new text.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Edit {
+    pub before: i32,
+    pub after: i32,
+    pub text: String,
+    pub select: (i32, i32),
+}
+
+/// The text around the cursor, which keyboards need for their suggestions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Field {
+    pub text: String,
+    /// The selection, counted in UTF-16 as Java does.
+    pub from: usize,
+    pub to: usize,
+    pub secret: bool,
+    /// Whether it can have more than one line.
+    pub lines: bool,
+    /// How many edits were applied so far, so that the other side can tell what is outdated.
+    pub edits: u32,
+}
+
+/// How much of a long note the keyboard gets to know, on either side of the cursor.
+const AROUND: usize = 1500;
+
+#[derive(Default)]
+struct Typing {
+    edits: VecDeque<Edit>,
+    /// The part of an edit that needs the text to be there.
+    select: Option<(i32, i32)>,
+    applied: u32,
+    /// The text in the field with the focus, and the characters before and after what is sent.
+    text: String,
+    field: Option<Id>,
+    cut: (usize, usize),
+    sent: Option<Field>,
+}
+
+fn key_event(key: Key, modifiers: Modifiers) -> Event {
+    Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+
+fn selection(ctx: &egui::Context, id: Id) -> Option<std::ops::Range<usize>> {
+    let range = egui::TextEdit::load_state(ctx, id)?.cursor.char_range()?;
+    let (a, b) = (range.primary.index.0, range.secondary.index.0);
+    Some(a.min(b)..a.max(b))
+}
+
+fn select(ctx: &egui::Context, id: Id, from: usize, to: usize) {
+    if let Some(mut state) = egui::TextEdit::load_state(ctx, id) {
+        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(from), CCursor::new(to))));
+        state.store(ctx, id);
+    }
+}
+
+fn moved(at: usize, by: i32) -> usize {
+    at.saturating_add_signed(by as isize)
+}
+
+impl Typing {
+    /// Turns the next edit into input. They come one by one, since each one is about the text
+    /// that the one before made.
+    fn before(&mut self, ctx: &egui::Context, tab: Option<&mut crate::workspace::Tab>) {
+        let Some(id) = ctx.memory(|m| m.focused()) else {
+            // There is nothing left to type into.
+            self.applied += self.edits.len() as u32;
+            self.edits.clear();
+            self.select = None;
+            return;
+        };
+        let Some(old) = selection(ctx, id) else { return };
+        let choose = |from: usize, to: usize| {
+            select(ctx, id, from, to);
+            // The editor looks at these before the toolkit does.
+            if let Some(tab) = tab.filter(|t| editor_id(&t.path) == id) {
+                let byte = |at: usize| tab.text.char_indices().nth(at).map_or(tab.text.len(), |c| c.0);
+                (tab.selection, tab.cursor) = (byte(from)..byte(to), byte(to));
+            }
+        };
+        if let Some((from, to)) = self.select.take() {
+            choose(moved(old.start, from), moved(old.start, to));
+        } else if let Some(edit) = self.edits.pop_front() {
+            self.applied += 1;
+            let (from, to) = (moved(old.start, edit.before), moved(old.end, edit.after));
+            let nothing = edit.text.is_empty() && from >= to;
+            if nothing {
+                choose(moved(from, edit.select.0), moved(from, edit.select.1));
+            } else {
+                if (from..to) != old {
+                    choose(from, to);
+                }
+                self.select = Some(edit.select).filter(|s| *s != (0, 0));
+                let event = match edit.text.as_str() {
+                    "" => key_event(Key::Backspace, Modifiers::NONE),
+                    "\n" => key_event(Key::Enter, Modifiers::NONE),
+                    t if t.contains('\n') => Event::Paste(edit.text),
+                    _ => Event::Text(edit.text),
+                };
+                ctx.input_mut(|i| i.events.push(event));
+            }
+        }
+        if !self.edits.is_empty() || self.select.is_some() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// What the keyboard should know now, if that changed.
+    fn after(&mut self, ctx: &egui::Context, tab: Option<&crate::workspace::Tab>) -> Option<Field> {
+        let id = ctx.memory(|m| m.focused()).filter(|id| egui::TextEdit::load_state(ctx, *id).is_some());
+        if id != self.field {
+            (self.field, self.cut, self.sent) = (id, (0, 0), None);
+            self.text.clear();
+        }
+        let id = id?;
+        let note = tab.filter(|t| editor_id(&t.path) == id);
+        if note.is_none() {
+            ctx.output(|o| {
+                for e in &o.events {
+                    if let OutputEvent::FocusGained(i) | OutputEvent::ValueChanged(i) | OutputEvent::TextSelectionChanged(i) = e
+                        && let Some(text) = &i.current_text_value
+                    {
+                        self.text.clone_from(text);
+                    }
+                }
+            });
+        }
+        if !self.edits.is_empty() || self.select.is_some() {
+            return None;
+        }
+        let text = note.map_or(&self.text, |t| &t.text);
+        let count = text.chars().count();
+        let at = selection(ctx, id).unwrap_or(count..count);
+        let at = at.start.min(count)..at.end.min(count);
+        // It stays the same part of the text for as long as possible, since keyboards start anew
+        // when it changes.
+        let (start, end) = (self.cut.0, count.saturating_sub(self.cut.1));
+        let fits = |edge: bool, room: usize| edge || (200..AROUND * 3).contains(&room);
+        if start > at.start || at.end > end || !fits(start == 0 && at.start < AROUND * 3, at.start - start.min(at.start)) || !fits(end == count && count - at.end < AROUND * 3, end.max(at.end) - at.end) {
+            self.cut = (at.start.saturating_sub(AROUND), count.saturating_sub(at.end + AROUND));
+        }
+        let (start, end) = (self.cut.0, count - self.cut.1);
+        let part: String = text.chars().skip(start).take(end - start).collect();
+        let units = |chars: usize| part.chars().take(chars).map(char::len_utf16).sum();
+        let field = Field {
+            from: units(at.start - start),
+            to: units(at.end - start),
+            secret: ctx.data(|d| d.get_temp::<Id>(Id::new("secret field"))) == Some(id),
+            lines: note.is_some(),
+            edits: self.applied,
+            text: part,
+        };
+        (self.sent.as_ref() != Some(&field)).then(|| {
+            self.sent = Some(field.clone());
+            field
+        })
+    }
+}
+
+fn editor_id(path: &str) -> Id {
+    Id::new(("editor", path))
+}
+
+/// Tells the keyboard not to learn what is typed here.
+pub fn secret(ui: &Ui, field: &egui::Response) {
+    if field.has_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(Id::new("secret field"), field.id));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Drawer {
+    Left,
+    Right,
+}
+
+pub struct Phone {
+    inbox: Receiver<Message>,
+    ask: Box<dyn FnMut(Ask)>,
+    /// Holds the vaults.
+    pub home: PathBuf,
+    /// Messages for the app rather than the toolkit.
+    news: Vec<Message>,
+    touches: Touches,
+    typing: Typing,
+    /// Keys to press in the next frame.
+    keys: Vec<Event>,
+    pub(super) drawer: Option<Drawer>,
+    /// Whether the keyboard was asked for, and whether it is there.
+    keyboard: (bool, bool),
+    /// When the last text field lost the focus.
+    idle: Option<f64>,
+    dark: Option<bool>,
+    system_dark: Option<bool>,
+    edges: MarginF32,
+    /// Vaults of other apps, once they can be looked for.
+    found: Option<Vec<PathBuf>>,
+    link: String,
+}
+
+impl Phone {
+    pub fn new(home: PathBuf, inbox: Receiver<Message>, ask: impl FnMut(Ask) + 'static) -> Phone {
+        Phone {
+            inbox,
+            ask: Box::new(ask),
+            home,
+            news: Vec::new(),
+            touches: Touches::default(),
+            typing: Typing::default(),
+            keys: Vec::new(),
+            drawer: None,
+            keyboard: (false, false),
+            idle: None,
+            dark: None,
+            system_dark: None,
+            edges: MarginF32::ZERO,
+            found: None,
+            link: String::new(),
+        }
+    }
+
+    pub fn ask(&mut self, what: Ask) {
+        (self.ask)(what);
+    }
+
+    /// Adds what the system said to the input of a frame.
+    pub fn input(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
+        let mut touches = Vec::new();
+        for message in self.inbox.try_iter() {
+            match message {
+                Message::Touch(t) => touches.push(t),
+                Message::Edges { left, right, top, bottom, keyboard } => {
+                    self.edges = MarginF32 { left, right, top, bottom };
+                    if self.keyboard == (true, true) && !keyboard {
+                        // Closed by the user, who wants to read.
+                        self.keyboard.0 = false;
+                        ctx.memory_mut(|m| {
+                            if let Some(id) = m.focused() {
+                                m.surrender_focus(id);
+                            }
+                        });
+                    }
+                    self.keyboard.1 = keyboard;
+                }
+                Message::Edit(edit) => self.typing.edits.push_back(edit),
+                Message::Key(key, modifiers) => {
+                    raw.modifiers = modifiers;
+                    raw.events.push(key_event(key, modifiers));
+                }
+                Message::Paste(text) => raw.events.push(Event::Paste(text)),
+                Message::Dark(dark) => self.system_dark = Some(dark),
+                other => self.news.push(other),
+            }
+        }
+        raw.safe_area_insets = Some(egui::SafeAreaInsets(self.edges));
+        raw.system_theme = self.system_dark.map(|d| if d { egui::Theme::Dark } else { egui::Theme::Light });
+        self.touches.apply(ctx, raw, &touches);
+    }
+
+    /// Passes on what a frame led to.
+    fn output(&mut self, ctx: &egui::Context, tab: Option<&crate::workspace::Tab>) {
+        for command in ctx.output(|o| o.commands.clone()) {
+            match command {
+                OutputCommand::CopyText(text) => self.ask(Ask::Copy(text)),
+                OutputCommand::OpenUrl(url) => self.ask(Ask::Open(url.url)),
+                _ => {}
+            }
+        }
+        let field = self.typing.after(ctx, tab);
+        let typing = self.typing.field.is_some();
+        if let Some(field) = field {
+            self.ask(Ask::Field(field));
+        }
+        // Pressing a button takes the focus away for a moment.
+        let now = ctx.input(|i| i.time);
+        self.idle = if typing { None } else { self.idle.or(Some(now)) };
+        let gone = self.idle.is_some_and(|since| now - since > 0.25);
+        if typing && !self.keyboard.0 {
+            self.keyboard.0 = true;
+            self.ask(Ask::Keyboard(true));
+        } else if self.keyboard.0 && gone {
+            self.keyboard.0 = false;
+            self.ask(Ask::Keyboard(false));
+        } else if self.keyboard.0 && !typing {
+            ctx.request_repaint_after(Duration::from_millis(260));
+        }
+        let dark = ctx.theme() == egui::Theme::Dark;
+        if self.dark.replace(dark) != Some(dark) {
+            self.ask(Ask::Dark(dark));
+        }
+    }
+}
+
+/// Folders with notes that Obsidian and others made.
+fn vaults_in(places: &[PathBuf]) -> Vec<PathBuf> {
+    let folders = |p: &PathBuf| -> Vec<PathBuf> { std::fs::read_dir(p).map_or(Vec::new(), |d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()) };
+    let mut all: Vec<PathBuf> = places.iter().flat_map(folders).filter(|p| p.join(".obsidian").is_dir()).collect();
+    all.sort();
+    all.dedup();
+    all
+}
+
+impl App {
+    /// Call before the first frame.
+    pub fn on_phone(&mut self, ctx: &egui::Context, phone: Phone) {
+        self.phone = Some(phone);
+        theme::for_fingers(ctx);
+        // It would start behind the keyboard, which opens for a note that is only to be read.
+        self.focus_editor = false;
+    }
+
+    /// Opens a vault among those of the app, and makes it if it is not there.
+    fn open_own(&mut self, ctx: &egui::Context, name: &str) {
+        let Some(phone) = &self.phone else { return };
+        let name: String = name.rsplit('/').find(|p| !p.is_empty()).unwrap_or("Notes").chars().filter(|c| !matches!(c, '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control()).collect();
+        let name = name.trim_matches(['.', ' ']);
+        let path = phone.home.join(if name.is_empty() { "Notes" } else { name });
+        match std::fs::create_dir_all(&path) {
+            Ok(()) => self.open_vault(ctx, &path),
+            Err(e) => self.vault_error = Some(format!("Could not make {}: {e}", path.display())),
+        }
+        self.focus_editor = false;
+    }
+
+    /// Fills in how to sync from a link that another device shows. The user has yet to confirm it.
+    fn use_link(&mut self, ctx: &egui::Context, link: &str) -> bool {
+        let Some((config, _)) = vellum_sync::Config::from_link(link) else { return false };
+        if self.workspace.is_none() {
+            self.open_own(ctx, &config.folder);
+        }
+        let Some(w) = &self.workspace else { return false };
+        self.bucket = bucket::Form::new(None, &w.root);
+        self.bucket.read_link(link);
+        (self.overlay, self.dialog) = (None, Some(Dialog::Settings { page: Page::Sync, filter: String::new(), capture: None }));
+        true
+    }
+
+    /// What the system said since the last frame. Returns whether to go on.
+    pub(super) fn news(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let Some(phone) = &mut self.phone else { return };
+        let news = std::mem::take(&mut phone.news);
+        let keys = std::mem::take(&mut phone.keys);
+        ctx.input_mut(|i| i.events.extend(keys));
+        phone.typing.before(ctx, self.workspace.as_mut().and_then(|w| w.tabs.get_mut(w.active)));
+        if let Some(swipe) = phone.touches.swiped() {
+            phone.drawer = match (phone.drawer, swipe) {
+                (None, Swipe::Right) => Some(Drawer::Left),
+                (None, Swipe::Left) => Some(Drawer::Right),
+                (Some(Drawer::Left), Swipe::Left) | (Some(Drawer::Right), Swipe::Right) => None,
+                (now, _) => now,
+            };
+        }
+        for message in news {
+            match message {
+                Message::Link(link) if link.starts_with("vellum://sync") => {
+                    if !self.use_link(ctx, &link) {
+                        self.say("That link is damaged. Show it again on the other device.");
+                    }
+                }
+                Message::Access(true) => {
+                    let shared = PathBuf::from("/storage/emulated/0");
+                    self.phone.as_mut().unwrap().found = Some(vaults_in(&[shared.clone(), shared.join("Documents"), shared.join("Obsidian")]));
+                }
+                Message::Access(false) => self.say("Without that, only vaults of this app can be opened."),
+                // The rest is about notes, so it waits until there are some.
+                other if self.workspace.is_none() => self.phone.as_mut().unwrap().news.push(other),
+                Message::Link(link) => match link.trim_start_matches("vellum://") {
+                    "new" => actions.push(Action::Run(Command::NewNote)),
+                    "today" => actions.push(Action::Run(Command::DailyNote)),
+                    "capture" => actions.push(Action::Run(Command::Capture)),
+                    "search" => actions.push(Action::Run(Command::Switcher)),
+                    _ => self.say("This link leads nowhere here"),
+                },
+                Message::Share(text) => actions.push(Action::Dialog(Dialog::Capture { text, task: false })),
+                Message::ShareFile(file) => {
+                    let w = self.workspace.as_mut().unwrap();
+                    if w.tab().is_none_or(|t| t.is_plain()) {
+                        w.daily_note(&ZonedDateTime::now());
+                    }
+                    w.attach(&file);
+                    // It was only put there for this.
+                    let _ = std::fs::remove_file(&file);
+                }
+                Message::Back => self.back(actions),
+                Message::Pause => {
+                    self.keep_session();
+                    if self.place.as_ref().is_some_and(|p| !p.by_hand) {
+                        self.start_sync(false, false);
+                    } else if let Some(w) = &mut self.workspace {
+                        w.save_all();
+                    }
+                }
+                Message::Resume => {
+                    if let Some(w) = &mut self.workspace {
+                        w.scan();
+                    }
+                    if self.sync.age().is_none_or(|a| a > Duration::from_secs(15)) {
+                        // Another device may have been used in the meantime.
+                        self.synced.1 = Instant::now().checked_sub(Duration::from_secs(60)).or(self.synced.1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn say(&mut self, text: &str) {
+        match &mut self.workspace {
+            Some(w) => w.notice = Some(text.into()),
+            None => self.vault_error = Some(text.into()),
+        }
+    }
+
+    /// The system's back button: closes what is on top, then goes back through the notes.
+    fn back(&mut self, actions: &mut Vec<Action>) {
+        let phone = self.phone.as_mut().unwrap();
+        if self.overlay.is_some() || self.dialog.is_some() {
+            actions.push(Action::Dismiss);
+        } else if phone.drawer.take().is_some() {
+        } else if self.graph.is_some() {
+            self.graph = None;
+        } else if self.find.shown {
+            self.find.shown = false;
+        } else {
+            let w = self.workspace.as_mut().unwrap();
+            let was = (w.active, w.tab().map(|t| t.path.clone()));
+            w.travel(true);
+            if was == (w.active, w.tab().map(|t| t.path.clone())) {
+                phone.ask(Ask::Leave);
+            }
+        }
+    }
+
+    pub(super) fn end_phone(&mut self, ctx: &egui::Context) {
+        if let Some(phone) = &mut self.phone {
+            phone.output(ctx, self.workspace.as_ref().and_then(|w| w.tab()));
+        }
+    }
+
+    /// One thing at a time: the note, with everything else on top of it when asked for.
+    pub(super) fn phone_layout(&mut self, ui: &mut Ui, look: &Look, actions: &mut Vec<Action>) {
+        let ctx = ui.ctx().clone();
+        let c = look.colors;
+        let screen = ctx.content_rect();
+        let covered = self.overlay.is_some() || self.dialog.is_some();
+        let drawer = self.phone.as_ref().unwrap().drawer;
+        let (graph, canvas) = (self.graph.is_some(), self.workspace.as_ref().and_then(|w| w.tab()).is_some_and(|t| t.is_canvas()));
+        touch::begin(&ctx, Some(screen).filter(|_| !covered && (drawer.is_some() || !graph && !canvas)));
+        // Behind the edges as well, up to the end of the screen.
+        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, c.side);
+        // The toolkit leaves the edges to the app.
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(screen));
+        let bar = |id: &'static str, top: bool| (if top { egui::Panel::top(id) } else { egui::Panel::bottom(id) }).exact_size(50.0).resizable(false).frame(egui::Frame::new().fill(c.side).inner_margin(egui::Margin::symmetric(4, 0)));
+        bar("phone top", true).show(ui, |ui| self.top_bar(ui, actions));
+        let typing = self.phone.as_ref().unwrap().keyboard.0;
+        let editing = self.workspace.as_ref().and_then(|w| w.tab()).is_some_and(|t| ctx.memory(|m| m.has_focus(editor_id(&t.path))) || self.focus_editor && !t.reading);
+        if editing && !covered && !graph {
+            bar("phone keys", false).show(ui, |ui| self.toolbar(ui, actions));
+        } else if !typing && !covered {
+            bar("phone bottom", false).show(ui, |ui| self.bottom_bar(ui, actions));
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(c.panel)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if !covered && drawer.is_none() {
+                if graph || canvas {
+                    touch::direct(ui, ui.max_rect());
+                } else {
+                    touch::edit(&ctx, ui.max_rect());
+                }
+            }
+            if let Some(w) = &self.workspace {
+                messages(ui, w, actions);
+            }
+            self.notes(ui, look, None, actions);
+        });
+        if typing && !editing {
+            self.paste_button(&ctx);
+        }
+        self.drawer(&ctx, screen, look, actions);
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let c = kit::colors(ui);
+        let w = self.workspace.as_ref().unwrap();
+        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if kit::button(ui, icon::MENU, "Files and more", false).clicked() {
+                self.phone.as_mut().unwrap().drawer = Some(Drawer::Left);
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                if let Some(tab) = w.tab().filter(|_| self.graph.is_none()) {
+                    let active = w.active;
+                    more_menu(ui, false, true, &mut |command| actions.extend([Action::Activate(active), Action::Run(command)]));
+                    if !tab.is_canvas() {
+                        let (icon, name) = if tab.reading { (icon::SQUARE_PEN, "Edit") } else { (icon::BOOK_OPEN, "Read") };
+                        if kit::button(ui, icon, name, false).clicked() {
+                            actions.push(Action::Run(Command::Reading));
+                        }
+                    }
+                }
+                if self.place.is_some() {
+                    let failed = matches!(self.sync.last, Some(Err(_)));
+                    let button = kit::button(ui, if failed { icon::TRIANGLE_ALERT } else { icon::REFRESH_CW }, if failed { "Not synced" } else { "Sync" }, self.sync.is_running());
+                    if button.clicked() {
+                        actions.push(Action::Run(Command::Sync));
+                    }
+                }
+                let title = if self.graph.is_some() { "Graph" } else { w.tab().map_or("", |t| t.title()) };
+                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+                let dirty = w.tab().is_some_and(|t| t.dirty);
+                let text = kit::galley(ui, title, theme::bold(16.0), c.bright, rect.width() - 24.0);
+                ui.painter().galley(pos2(rect.left() + 6.0, rect.center().y - text.size().y / 2.0), text.clone(), c.bright);
+                if dirty {
+                    ui.painter().circle_filled(pos2(rect.left() + 16.0 + text.size().x, rect.center().y), 3.0, c.dim);
+                }
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Go to another note than {title}")));
+                if response.clicked() {
+                    actions.push(Action::Run(Command::Switcher));
+                }
+            });
+        });
+        let edge = ui.max_rect().expand2(vec2(4.0, 0.0));
+        ui.painter().hline(edge.x_range(), edge.bottom(), egui::Stroke::new(1.0, c.line));
+    }
+
+    fn bottom_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let c = kit::colors(ui);
+        let w = self.workspace.as_ref().unwrap();
+        let items = [
+            (icon::SEARCH, "Go to note", Command::Switcher),
+            (icon::CALENDAR_DAYS, "Today's note", Command::DailyNote),
+            (icon::PLUS, "New note", Command::NewNote),
+            (icon::TERMINAL, "All commands", Command::Palette),
+        ];
+        let space = ui.max_rect();
+        let wide = space.width() / 5.0;
+        for n in 0..5 {
+            let place = Rect::from_center_size(pos2(space.left() + wide * (n as f32 + 0.5), space.center().y), vec2(42.0, 42.0));
+            let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(place).id_salt(n));
+            if let Some((icon, name, command)) = items.get(n) {
+                if kit::button(ui, *icon, name, false).clicked() {
+                    actions.push(Action::Run(*command));
+                }
+                continue;
+            }
+            let (rect, response) = ui.allocate_exact_size(place.size(), Sense::click());
+            let square = Rect::from_center_size(rect.center(), egui::Vec2::splat(20.0));
+            ui.painter().rect_stroke(square, 5.0, egui::Stroke::new(1.6, c.muted), egui::StrokeKind::Middle);
+            ui.painter().text(square.center(), egui::Align2::CENTER_CENTER, w.tabs.len(), theme::bold(12.0), c.muted);
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open notes"));
+            egui::Popup::menu(&response).show(|ui| {
+                ui.set_width(260.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (i, tab) in w.tabs.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let row = ui.allocate_ui(vec2(218.0, kit::row(ui)), |ui| (Row { title: tab.title(), selected: i == w.active, ..Row::default() }).show(ui)).inner;
+                            if row.clicked() {
+                                actions.push(Action::Activate(i));
+                                ui.close();
+                            }
+                            if kit::button(ui, icon::X, &format!("Close {}", tab.title()), false).clicked() {
+                                actions.push(Action::Close(i));
+                            }
+                        });
+                    }
+                    if w.tabs.is_empty() {
+                        kit::empty(ui, "No note is open");
+                    }
+                });
+            });
+        }
+        let edge = space.expand2(vec2(4.0, 0.0));
+        ui.painter().hline(edge.x_range(), edge.top(), egui::Stroke::new(1.0, c.line));
+    }
+
+    /// What keyboards of phones lack, above the keyboard.
+    fn toolbar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let c = kit::colors(ui);
+        let selected = self.workspace.as_ref().and_then(|w| w.tab()).is_some_and(|t| !t.selection.is_empty());
+        let phone = self.phone.as_mut().unwrap();
+        let mut pressed = false;
+        let mut hide = false;
+        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            hide = kit::button(ui, icon::KEYBOARD_OFF, "Hide keyboard", false).clicked();
+            let rect = ui.available_rect_before_wrap();
+            touch::wide(ui, rect);
+            ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                egui::ScrollArea::horizontal().id_salt("keys").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let mut key = |ui: &mut Ui, icon, name: &str, event: Event| {
+                        if kit::button(ui, icon, name, false).clicked() {
+                            phone.keys.push(event);
+                            pressed = true;
+                        }
+                    };
+                    if selected {
+                        key(ui, icon::SCISSORS, "Cut", Event::Cut);
+                        key(ui, icon::COPY, "Copy", Event::Copy);
+                    }
+                    let mut paste = kit::button(ui, icon::PASTE, "Paste", false).clicked();
+                    key(ui, icon::UNDO, "Undo", key_event(Key::Z, Modifiers::COMMAND));
+                    key(ui, icon::REDO, "Redo", key_event(Key::Z, Modifiers::COMMAND | Modifiers::SHIFT));
+                    let mut run = |ui: &mut Ui, icon, name: &str, command| {
+                        if kit::button(ui, icon, name, false).clicked() {
+                            actions.push(Action::Run(command));
+                        }
+                    };
+                    run(ui, icon::BRACKETS, "Link", Command::InsertLink);
+                    run(ui, icon::SQUARE_CHECK, "Checkbox", Command::ToggleTask);
+                    key(ui, icon::HASH, "Tag", Event::Text("#".into()));
+                    key(ui, icon::INDENT, "Indent", key_event(Key::Tab, Modifiers::NONE));
+                    key(ui, icon::OUTDENT, "Unindent", key_event(Key::Tab, Modifiers::SHIFT));
+                    run(ui, icon::BOLD, "Bold", Command::Bold);
+                    run(ui, icon::ITALIC, "Italic", Command::Italic);
+                    run(ui, icon::HIGHLIGHTER, "Highlight", Command::Highlight);
+                    run(ui, icon::HEADING, "Heading", Command::Heading);
+                    run(ui, icon::ARROW_UP, "Move line up", Command::LineUp);
+                    run(ui, icon::ARROW_DOWN, "Move line down", Command::LineDown);
+                    run(ui, icon::TABLE, "Table", Command::NewTable);
+                    if std::mem::take(&mut paste) {
+                        phone.ask(Ask::Paste);
+                        pressed = true;
+                    }
+                });
+            });
+        });
+        let edge = ui.max_rect().expand2(vec2(4.0, 0.0));
+        ui.painter().hline(edge.x_range(), edge.top(), egui::Stroke::new(1.0, c.line));
+        self.focus_editor |= pressed;
+        if hide {
+            self.focus_editor = false;
+            ui.memory_mut(|m| m.focused().inspect(|id| m.surrender_focus(*id)));
+        }
+    }
+
+    /// For fields that are not notes, such as those for keys.
+    fn paste_button(&mut self, ctx: &egui::Context) {
+        let focused = ctx.memory(|m| m.focused());
+        egui::Area::new("paste".into()).anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0]).order(egui::Order::Tooltip).show(ctx, |ui| {
+            if ui.button("Paste").clicked() {
+                if let Some(id) = focused {
+                    ctx.memory_mut(|m| m.request_focus(id));
+                }
+                self.phone.as_mut().unwrap().ask(Ask::Paste);
+            }
+        });
+    }
+
+    fn drawer(&mut self, ctx: &egui::Context, screen: Rect, look: &Look, actions: &mut Vec<Action>) {
+        let c = look.colors;
+        let phone = self.phone.as_mut().unwrap();
+        let open = phone.drawer;
+        for side in [Drawer::Left, Drawer::Right] {
+            let part = ctx.animate_bool_with_time(Id::new(("drawer", side == Drawer::Left)), open == Some(side), 0.16);
+            if part == 0.0 {
+                continue;
+            }
+            let whole = ctx.viewport_rect();
+            let wide = (screen.width() * 0.84).min(340.0);
+            let left = if side == Drawer::Left { screen.left() - wide * (1.0 - part) } else { screen.right() - wide * part };
+            let area = |id: &'static str| egui::Area::new(Id::new(id)).order(egui::Order::Middle).constrain(false);
+            let behind = area("drawer shade").fixed_pos(whole.min).show(ctx, |ui| {
+                let (rect, response) = ui.allocate_exact_size(whole.size(), Sense::click());
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha((110.0 * part) as u8));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Close sidebar"));
+                response.clicked()
+            });
+            if behind.inner {
+                self.phone.as_mut().unwrap().drawer = None;
+            }
+            let rect = Rect::from_min_size(pos2(left, screen.top()), vec2(wide, screen.height()));
+            let shown = area("drawer").fixed_pos(rect.min).show(ctx, |ui| {
+                ui.set_min_size(rect.size());
+                let edge = if side == Drawer::Left { Rect::from_min_max(pos2(whole.left(), whole.top()), pos2(rect.right(), whole.bottom())) } else { Rect::from_min_max(pos2(rect.left(), whole.top()), whole.max) };
+                ui.painter().rect_filled(edge, 0.0, c.side);
+                let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(8.0, 0.0))));
+                ui.set_clip_rect(rect);
+                let before = actions.len();
+                if side == Drawer::Left {
+                    self.side_panel(&mut ui, actions);
+                } else if let Some(w) = &self.workspace {
+                    ui.add_space(8.0);
+                    context(&mut ui, w, &mut self.form, look, actions);
+                }
+                // What was chosen is under it.
+                actions[before..].iter().any(|a| !matches!(a, Action::Toggle(_) | Action::Scan | Action::Click(Click::TaskIn(..) | Click::Set(..))))
+            });
+            ctx.move_to_top(shown.response.layer_id);
+            if shown.inner {
+                self.phone.as_mut().unwrap().drawer = None;
+            }
+        }
+    }
+
+    /// How to get to notes on a phone that has none yet.
+    pub(super) fn phone_welcome(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let c = kit::colors(ui);
+        self.news(&ctx, &mut Vec::new());
+        touch::begin(&ctx, None);
+        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, c.side);
+        if self.workspace.is_some() {
+            return ctx.request_repaint();
+        }
+        let mut open = None;
+        let phone = self.phone.as_mut().unwrap();
+        let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(ctx.content_rect()));
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(22, 0))).show(ui, |ui| {
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                ui.add_space((ui.available_height() * 0.1).max(16.0));
+                ui.label(RichText::new("Vellum").font(theme::bold(32.0)).color(c.bright));
+                ui.label(RichText::new("Notes that are yours, on every device").size(15.0).color(c.muted));
+                let part = |ui: &mut Ui, title: &str, about: &str| {
+                    ui.add_space(26.0);
+                    ui.label(RichText::new(title).font(theme::bold(17.0)).color(c.bright));
+                    if !about.is_empty() {
+                        ui.add(egui::Label::new(RichText::new(about).size(13.5).color(c.muted)).wrap());
+                    }
+                    ui.add_space(8.0);
+                };
+                let own: Vec<PathBuf> = std::fs::read_dir(&phone.home).map_or(Vec::new(), |d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect());
+                let known = self.settings_file.as_ref().map(|f| sessions(f).into_keys().filter(|p| p.is_dir() && !own.contains(p)).collect::<Vec<_>>()).unwrap_or_default();
+                if !own.is_empty() || !known.is_empty() {
+                    part(ui, "Your vaults", "");
+                    for path in own.iter().chain(&known) {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        if (Row { title: &name, icon: Some(icon::FOLDER), ..Row::default() }).show(ui).clicked() {
+                            open = Some(path.clone());
+                        }
+                    }
+                }
+                part(ui, "Get notes from another device", "In Vellum on the computer, open Settings, Sync, “Set up another device”, and scan the code with the camera of this phone. A link works as well:");
+                let field = ui.add(egui::TextEdit::singleline(&mut phone.link).hint_text("vellum://sync#…").desired_width(f32::INFINITY).margin(FIELD));
+                if field.changed() && phone.link.trim_end().len() > 20 {
+                    phone.news.push(Message::Link(std::mem::take(&mut phone.link).trim().to_owned()));
+                    ctx.request_repaint();
+                }
+                part(ui, "Start with an empty vault", "It can be synced later.");
+                if kit::primary(ui, "Create a vault").clicked() {
+                    open = Some(phone.home.join("Notes"));
+                }
+                part(ui, "Use a folder on this phone", "Such as a vault of Obsidian. The notes stay where they are.");
+                match &phone.found {
+                    None => {
+                        if ui.button("Look for vaults").clicked() {
+                            phone.ask(Ask::Access);
+                        }
+                    }
+                    Some(found) => {
+                        for path in found {
+                            let name = path.file_name().unwrap_or_default().to_string_lossy();
+                            if (Row { title: &name, icon: Some(icon::FOLDER), ..Row::default() }).show(ui).clicked() {
+                                open = Some(path.clone());
+                            }
+                        }
+                        if found.is_empty() {
+                            kit::empty(ui, "There is none in the main folder, nor in Documents.");
+                        }
+                    }
+                }
+                if let Some(e) = &self.vault_error {
+                    ui.add_space(12.0);
+                    ui.colored_label(ui.visuals().error_fg_color, e);
+                }
+                ui.add_space(40.0);
+            });
+        });
+        if phone.keyboard.0 {
+            self.paste_button(&ctx);
+        }
+        if let Some(path) = open {
+            if path.parent() == self.phone.as_ref().map(|p| p.home.as_path()) {
+                self.open_own(&ctx, &path.file_name().unwrap_or_default().to_string_lossy());
+            } else {
+                self.open_vault(&ctx, &path);
+            }
+        }
+        self.end_phone(&ctx);
+    }
+}

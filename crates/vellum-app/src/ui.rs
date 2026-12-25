@@ -1,3 +1,7 @@
+mod phone;
+
+pub use phone::{Ask, Edit, Field, Message, Phone, secret};
+
 use crate::addons::Addons;
 use crate::canvas::{self, Canvas};
 use crate::commands::{self, COMMANDS, Command};
@@ -65,6 +69,8 @@ pub struct App {
     toast: (String, f64),
     vault_input: String,
     vault_error: Option<String>,
+    /// Set if this is a phone.
+    phone: Option<Phone>,
 }
 
 /// A second note next to the active one.
@@ -222,6 +228,7 @@ impl App {
             was_focused: true,
             vault_input: String::new(),
             vault_error: None,
+            phone: None,
         };
         if let Some(vault) = vault {
             app.vault_input = vault.to_string_lossy().into_owned();
@@ -380,8 +387,7 @@ impl App {
         let ctx = ui.ctx().clone();
         let look = Look::new(&ctx, &self.settings);
         let Some(w) = &mut self.workspace else {
-            self.welcome(ui);
-            return;
+            return if self.phone.is_some() { self.phone_welcome(ui) } else { self.welcome(ui) };
         };
         w.poll();
         if let Some(file) = self.host.as_ref().and_then(Host::printed) {
@@ -446,37 +452,56 @@ impl App {
                 w.attach(&path);
             }
         }
+        self.news(&ctx, &mut actions);
+        if self.phone.is_some() {
+            self.phone_layout(ui, &look, &mut actions);
+        } else {
+            self.desktop_layout(ui, &look, second, &mut actions);
+        }
         let c = look.colors;
+        let Some(w) = &mut self.workspace else { return };
+        toast(&ctx, w, &mut self.toast, &c);
+        if self.phone.is_none() {
+            kit::window_edges(&ctx, &c);
+        }
+        if let Some(overlay) = &mut self.overlay {
+            overlay.show(&ctx, w, &self.settings, self.host.as_ref(), &self.addons, &mut actions);
+        }
+        if let Some(dialog) = &mut self.dialog {
+            let around = Around { settings: &self.settings, addons: &self.addons, place: self.place.as_ref(), sync: &self.sync };
+            dialog.show(&ctx, w, &around, &mut self.bucket, &mut self.vault_input, &mut actions);
+        }
+        for action in actions {
+            if self.workspace.is_some() {
+                self.apply(&ctx, action);
+            }
+        }
+        self.keep_session();
+        self.end_phone(&ctx);
+        let Some(w) = &mut self.workspace else { return };
+        if let Some(wait) = w.autosave() {
+            ctx.request_repaint_after(wait);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !w.save_all() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
+    fn desktop_layout(&mut self, ui: &mut Ui, look: &Look, second: Option<usize>, actions: &mut Vec<Action>) {
+        let c = look.colors;
+        let ctx = ui.ctx().clone();
+        let Some(w) = &mut self.workspace else { return };
+        let shown = !w.tabs.is_empty();
         let side = |space: i8| egui::Frame::new().fill(c.side).inner_margin(egui::Margin::symmetric(space, 0));
-        egui::Panel::left("ribbon").exact_size(44.0).resizable(false).frame(side(8)).show(ui, |ui| ribbon(ui, self.left, self.graph.is_some(), &self.sync, &mut actions));
+        egui::Panel::left("ribbon").exact_size(44.0).resizable(false).frame(side(8)).show(ui, |ui| ribbon(ui, self.left, self.graph.is_some(), &self.sync, actions));
         if self.left {
             egui::Panel::left("files").default_size(260.0).size_range(180.0..=480.0).frame(side(8)).show(ui, |ui| {
-                let strip = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.available_width(), kit::STRIP));
-                kit::drag_area(ui, strip, "drag files");
-                ui.allocate_ui_with_layout(strip.size(), egui::Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    for (side, icon, name) in [(Side::Files, icon::FOLDER, "Files"), (Side::Tags, icon::TAGS, "Tags"), (Side::Bookmarks, icon::BOOKMARK, "Bookmarks"), (Side::Calendar, icon::CALENDAR, "Calendar")] {
-                        if kit::button(ui, icon, name, self.side == side).clicked() {
-                            self.side = side;
-                        }
-                    }
-                    if kit::button(ui, icon::SEARCH, "Search in all notes (Ctrl+Shift+F)", false).clicked() {
-                        actions.push(Action::Run(Command::Search));
-                    }
-                });
-                egui::Panel::bottom("vault").exact_size(44.0).resizable(false).frame(egui::Frame::new()).show(ui, |ui| vault_menu(ui, w, self.settings_file.as_deref(), &mut actions));
-                ui.spacing_mut().item_spacing.y = 1.0;
-                match self.side {
-                    Side::Files => files(ui, w, &mut actions),
-                    Side::Tags => tags(ui, &self.lists, &mut actions),
-                    Side::Bookmarks => bookmarks(ui, &self.lists, w, &mut actions),
-                    Side::Calendar => calendar(ui, &mut self.lists, w, &mut actions),
-                }
+                self.side_panel(ui, actions);
             });
         }
         self.roomy = ctx.content_rect().width() >= 860.0;
-        let right = self.right && !w.tabs.is_empty() && (self.roomy || !self.left);
-        if right {
+        let right = self.right && shown && (self.roomy || !self.left);
+        if let Some(w) = self.workspace.as_ref().filter(|_| right) {
             egui::Panel::right("context").default_size(260.0).size_range(180.0..=480.0).frame(side(8)).show(ui, |ui| {
                 let strip = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.available_width(), kit::STRIP));
                 kit::drag_area(ui, strip, "drag context");
@@ -487,108 +512,127 @@ impl App {
                         actions.push(Action::Run(Command::RightPanel));
                     }
                 });
-                context(ui, w, &mut self.form, &look, &mut actions);
+                context(ui, w, &mut self.form, look, actions);
             });
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c.panel)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            tabs(ui, w, self.graph.is_some(), !right, &mut actions);
-            messages(ui, w, &mut actions);
-            let side = self.split.as_ref().map_or(0, |s| s.active);
-            let active = w.active;
-            if self.graph.is_none()
-                && self.find.shown
-                && let Some(tab) = w.tabs.get_mut(active).filter(|t| !t.is_canvas() && !t.reading)
-            {
-                let bar = egui::Frame::new().fill(c.side).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    self.find.show(ui, tab, &mut self.editors[side])
-                });
-                self.focus_editor |= bar.inner;
+            if let Some(w) = &self.workspace {
+                tabs(ui, w, self.graph.is_some(), !right, actions);
+                messages(ui, w, actions);
             }
-            if let Some(graph) = &mut self.graph {
-                let current = w.tab().map(|t| t.path.as_str());
-                if let Some(path) = graph.show(ui, &w.index, current, &look) {
-                    actions.push(open(w, &path));
+            self.notes(ui, look, second, actions);
+        });
+        if let Some(w) = self.workspace.as_ref().filter(|_| self.graph.is_none()) {
+            status(&ctx, w, &self.lists, self.host.as_ref(), &self.sync, &c, actions);
+        }
+    }
+
+    /// Files, tags and so on, with the vault below.
+    fn side_panel(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let Some(w) = &mut self.workspace else { return };
+        let strip = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.available_width(), kit::STRIP));
+        kit::drag_area(ui, strip, "drag files");
+        ui.allocate_ui_with_layout(strip.size(), egui::Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (side, icon, name) in [(Side::Files, icon::FOLDER, "Files"), (Side::Tags, icon::TAGS, "Tags"), (Side::Bookmarks, icon::BOOKMARK, "Bookmarks"), (Side::Calendar, icon::CALENDAR, "Calendar")] {
+                if kit::button(ui, icon, name, self.side == side).clicked() {
+                    self.side = side;
                 }
-                return;
             }
-            if !w.tabs.is_empty() {
-                let focus = std::mem::take(&mut self.focus_editor) && self.overlay.is_none() && self.dialog.is_none();
-                let mut shown = vec![w.active];
-                if let (Some(second), Some(split)) = (second, &self.split) {
-                    shown.insert(1 - split.active, second);
-                }
-                let (readers, editors, canvases, addons) = (&mut self.readers, &mut self.editors, &mut self.canvases, &mut self.addons);
-                let split = shown.len() > 1;
-                if split {
-                    let area = ui.available_rect_before_wrap();
-                    ui.painter().vline(area.center().x, area.y_range(), egui::Stroke::new(1.0, c.line));
-                }
-                ui.columns(shown.len(), |columns| {
-                    for (side, (&i, ui)) in shown.iter().zip(columns).enumerate() {
-                        let active = i == w.active;
-                        // Clicking a note makes it the active one before it handles the click.
-                        if !active && ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
-                            actions.push(Action::Activate(i));
-                        }
-                        let tab = &mut w.tabs[i];
-                        view_header(ui, tab, i, active, split, &mut actions);
-                        let mut env = reader::Env { addons, root: &w.root, index: &w.index, look: &look };
-                        let outcome = if tab.is_canvas() {
-                            canvas::show(ui, tab, &mut canvases[side], &mut env, active).map(Action::Click)
-                        } else if tab.reading && tab.is_base() {
-                            reader::base(ui, tab, &mut readers[side], &mut env).map(Action::Click)
-                        } else if tab.reading {
-                            reader::show(ui, tab, &mut readers[side], &mut env).map(Action::Click)
-                        } else {
-                            editor::show(ui, tab, &mut editors[side], &mut env, active, focus).map(|o| match o {
-                                Outcome::Follow => Action::Run(Command::Follow),
-                                Outcome::Click(click) => Action::Click(click),
-                            })
-                        };
-                        if let Some(action) = outcome {
-                            // Links are relative to the note they are in.
-                            actions.push(Action::Activate(i));
-                            actions.push(action);
-                        }
-                    }
-                });
-            } else {
-                nothing_open(ui, &self.settings, &mut actions);
+            if kit::button(ui, icon::SEARCH, "Search in all notes (Ctrl+Shift+F)", false).clicked() {
+                actions.push(Action::Run(Command::Search));
             }
         });
-        if self.graph.is_none() {
-            status(&ctx, w, &self.lists, self.host.as_ref(), &self.sync, &c, &mut actions);
+        egui::Panel::bottom("vault").exact_size(44.0).resizable(false).frame(egui::Frame::new()).show(ui, |ui| vault_menu(ui, w, self.settings_file.as_deref(), actions));
+        ui.spacing_mut().item_spacing.y = 1.0;
+        match self.side {
+            Side::Files => files(ui, w, actions),
+            Side::Tags => tags(ui, &self.lists, actions),
+            Side::Bookmarks => bookmarks(ui, &self.lists, w, actions),
+            Side::Calendar => calendar(ui, &mut self.lists, w, actions),
         }
-        toast(&ctx, w, &mut self.toast, &c);
-        kit::window_edges(&ctx, &c);
-        if let Some(overlay) = &mut self.overlay {
-            overlay.show(&ctx, w, &self.settings, self.host.as_ref(), &self.addons, &mut actions);
+    }
+
+    /// The open note, or two of them, or the graph.
+    fn notes(&mut self, ui: &mut Ui, look: &Look, second: Option<usize>, actions: &mut Vec<Action>) {
+        let c = look.colors;
+        let Some(w) = &mut self.workspace else { return };
+        let side = self.split.as_ref().map_or(0, |s| s.active);
+        let active = w.active;
+        if self.graph.is_none()
+            && self.find.shown
+            && let Some(tab) = w.tabs.get_mut(active).filter(|t| !t.is_canvas() && !t.reading)
+        {
+            let bar = egui::Frame::new().fill(c.side).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.find.show(ui, tab, &mut self.editors[side])
+            });
+            self.focus_editor |= bar.inner;
         }
-        if let Some(dialog) = &mut self.dialog {
-            let around = Around { settings: &self.settings, addons: &self.addons, place: self.place.as_ref(), sync: &self.sync };
-            dialog.show(&ctx, w, &around, &mut self.bucket, &mut self.vault_input, &mut actions);
+        if let Some(graph) = &mut self.graph {
+            let current = w.tab().map(|t| t.path.as_str());
+            if let Some(path) = graph.show(ui, &w.index, current, look) {
+                actions.push(open(w, &path));
+            }
+            return;
         }
-        for action in actions {
-            self.apply(&ctx, action);
-        }
-        self.keep_session();
-        let w = self.workspace.as_mut().unwrap();
-        if let Some(wait) = w.autosave() {
-            ctx.request_repaint_after(wait);
-        }
-        if ctx.input(|i| i.viewport().close_requested()) && !w.save_all() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if !w.tabs.is_empty() {
+            let focus = std::mem::take(&mut self.focus_editor) && self.overlay.is_none() && self.dialog.is_none();
+            let mut shown = vec![w.active];
+            if let (Some(second), Some(split)) = (second, &self.split) {
+                shown.insert(1 - split.active, second);
+            }
+            let (readers, editors, canvases, addons) = (&mut self.readers, &mut self.editors, &mut self.canvases, &mut self.addons);
+            let split = shown.len() > 1;
+            if split {
+                let area = ui.available_rect_before_wrap();
+                ui.painter().vline(area.center().x, area.y_range(), egui::Stroke::new(1.0, c.line));
+            }
+            ui.columns(shown.len(), |columns| {
+                for (side, (&i, ui)) in shown.iter().zip(columns).enumerate() {
+                    let active = i == w.active;
+                    // Clicking a note makes it the active one before it handles the click.
+                    if !active && ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
+                        actions.push(Action::Activate(i));
+                    }
+                    let tab = &mut w.tabs[i];
+                    if !kit::phone(ui) {
+                        view_header(ui, tab, i, active, split, actions);
+                    }
+                    let mut env = reader::Env { addons, root: &w.root, index: &w.index, look };
+                    let outcome = if tab.is_canvas() {
+                        canvas::show(ui, tab, &mut canvases[side], &mut env, active).map(Action::Click)
+                    } else if tab.reading && tab.is_base() {
+                        reader::base(ui, tab, &mut readers[side], &mut env).map(Action::Click)
+                    } else if tab.reading {
+                        reader::show(ui, tab, &mut readers[side], &mut env).map(Action::Click)
+                    } else {
+                        editor::show(ui, tab, &mut editors[side], &mut env, active, focus).map(|o| match o {
+                            Outcome::Follow => Action::Run(Command::Follow),
+                            Outcome::Click(click) => Action::Click(click),
+                        })
+                    };
+                    if let Some(action) = outcome {
+                        // Links are relative to the note they are in.
+                        actions.push(Action::Activate(i));
+                        actions.push(action);
+                    }
+                }
+            });
+        } else {
+            nothing_open(ui, &self.settings, actions);
         }
     }
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
+        let write = self.phone.is_none() || matches!(action, Action::Create(_) | Action::NewIn(_) | Action::Template(_)) || matches!(action, Action::Dismiss) && self.focus_editor;
         let w = self.workspace.as_mut().unwrap();
         match action {
             Action::Run(command) => {
                 (self.overlay, self.dialog) = (None, None);
-                self.focus_editor = true;
+                // On a phone, this brings up the keyboard.
+                self.focus_editor = self.phone.is_none() || command.edits();
                 return self.run(ctx, command);
             }
             Action::Open(path, at) => {
@@ -623,7 +667,7 @@ impl App {
                 }
                 Click::Web(url) => {
                     let known = ["https://", "http://", "mailto:"].iter().any(|s| url.to_ascii_lowercase().starts_with(s));
-                    let result = if known { launch(url.as_ref()) } else { Err(std::io::Error::other("only web and mail links can be opened")) };
+                    let result = if known { launch(&mut self.phone, url.as_ref()) } else { Err(std::io::Error::other("only web and mail links can be opened")) };
                     if let Err(e) = result {
                         w.error = Some(format!("Could not open {url}: {e}"));
                     }
@@ -658,7 +702,7 @@ impl App {
                 }
             },
             Action::Outside(path) => {
-                if let Err(e) = launch(w.root.join(&path).as_os_str()) {
+                if let Err(e) = launch(&mut self.phone, w.root.join(&path).as_os_str()) {
                     w.error = Some(format!("Could not open {path}: {e}"));
                 }
             }
@@ -728,7 +772,7 @@ impl App {
         }
         self.lists.index = None;
         (self.overlay, self.dialog) = (None, None);
-        self.focus_editor = true;
+        self.focus_editor = write;
     }
 
     fn change_settings(&mut self, ctx: &egui::Context, settings: Settings) {
@@ -854,6 +898,12 @@ impl App {
                 return;
             }
             Command::Settings => Action::Dialog(Dialog::Settings { page: Page::default(), filter: String::new(), capture: None }),
+            Command::OpenVault if self.phone.is_some() => {
+                if w.save_all() {
+                    (self.workspace, self.graph, self.place) = (None, None, None);
+                }
+                return;
+            }
             Command::OpenVault => Action::Dialog(Dialog::Vault),
             Command::Capture => Action::Dialog(Dialog::Capture { text: String::new(), task: false }),
             Command::NewFolder => Action::Dialog(Dialog::Folder { name: String::new(), started: false }),
@@ -877,7 +927,7 @@ impl App {
             Command::Close => Action::Close(active),
             Command::NextTab => Action::Activate((active + 1) % count),
             Command::PreviousTab => Action::Activate((active + count - 1) % count),
-            Command::OpenOutside => match launch(w.root.join(&path).as_os_str()) {
+            Command::OpenOutside => match launch(&mut self.phone, w.root.join(&path).as_os_str()) {
                 Ok(()) => return,
                 Err(e) => return w.error = Some(format!("Could not open {path}: {e}")),
             },
@@ -916,7 +966,7 @@ impl App {
                 self.graph = if self.graph.is_some() && around.is_none() { None } else { Some(Graph::new(w.index.clone(), around)) };
                 return;
             }
-            Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Code | Command::InsertLink | Command::ToggleTask => {
+            Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Code | Command::InsertLink | Command::ToggleTask | Command::Heading => {
                 let tab = &mut w.tabs[active];
                 if tab.reading || tab.is_plain() || self.graph.is_some() {
                     return;
@@ -927,6 +977,7 @@ impl App {
                     Command::Highlight => tab.toggle_mark("=="),
                     Command::Strike => tab.toggle_mark("~~"),
                     Command::Code => tab.toggle_mark("`"),
+                    Command::Heading => tab.next_heading(),
                     Command::ToggleTask => tab.toggle_task(tab.cursor),
                     _ => {
                         let at = tab.selection.clone();
@@ -953,6 +1004,13 @@ impl App {
                 }
                 return;
             }
+            Command::LeftPanel | Command::RightPanel | Command::Calendar if self.phone.is_some() => {
+                self.phone.as_mut().unwrap().drawer = Some(if command == Command::RightPanel { phone::Drawer::Right } else { phone::Drawer::Left });
+                if command == Command::Calendar {
+                    self.side = Side::Calendar;
+                }
+                return;
+            }
             Command::Calendar => {
                 (self.left, self.side) = (true, Side::Calendar);
                 return;
@@ -972,7 +1030,7 @@ impl App {
             }
             Command::Plugins => return self.plugins(Host::present),
             Command::Sync => {
-                if self.place.is_none() && !w.root.join(".git").exists() {
+                if self.place.is_none() && (self.phone.is_some() || !w.root.join(".git").exists()) {
                     // Nothing is set up yet.
                     Action::Dialog(Dialog::Settings { page: Page::Sync, filter: String::new(), capture: None })
                 } else {
@@ -988,10 +1046,14 @@ impl App {
     }
 
     fn sync_now(&mut self, delete_many: bool) {
+        self.start_sync(delete_many, true);
+    }
+
+    fn start_sync(&mut self, delete_many: bool, asked: bool) {
         let Some(w) = &mut self.workspace else { return };
         if w.save_all() {
             self.synced = (Some(w.index.clone()), None);
-            self.sync.start(&w.root, how(self.place.as_ref(), &w.root, self.settings_file.as_deref(), delete_many), true, w.waker());
+            self.sync.start(&w.root, how(self.place.as_ref(), &w.root, self.settings_file.as_deref(), delete_many), asked, w.waker());
         }
     }
 
@@ -1057,6 +1119,12 @@ impl eframe::App for App {
         }
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if let Some(phone) = &mut self.phone {
+            phone.input(ctx, raw);
+        }
+    }
+
     fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
         visuals.panel_fill.to_normalized_gamma_f32()
     }
@@ -1083,7 +1151,12 @@ fn remember(root: &Path) -> std::io::Result<()> {
 }
 
 /// Opens a file or address with the program the desktop uses for it.
-fn launch(what: &std::ffi::OsStr) -> std::io::Result<()> {
+fn launch(phone: &mut Option<Phone>, what: &std::ffi::OsStr) -> std::io::Result<()> {
+    if let Some(phone) = phone {
+        let path = Path::new(what);
+        phone.ask(if path.is_absolute() { Ask::OpenFile(path.to_owned()) } else { Ask::Open(what.to_string_lossy().into_owned()) });
+        return Ok(());
+    }
     let mut child = std::process::Command::new("xdg-open").arg(what).spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -1205,7 +1278,7 @@ fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
         return;
     }
     let open_path = w.tab().map(|t| t.path.as_str());
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::ROW, w.rows.len(), |ui, range| {
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::row(ui), w.rows.len(), |ui, range| {
         for row in &w.rows[range] {
             let (path, open, selected) = match &row.kind {
                 RowKind::Folder { open, path } => (path, Some(*open), false),
@@ -1262,7 +1335,7 @@ fn tags(ui: &mut Ui, lists: &Lists, actions: &mut Vec<Action>) {
     if lists.tags.is_empty() {
         kit::empty(ui, "No tags yet");
     }
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::ROW, lists.tags.len(), |ui, range| {
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::row(ui), lists.tags.len(), |ui, range| {
         for (tag, count) in &lists.tags[range] {
             let response = (Row { title: tag, icon: Some(icon::HASH), right: &count.to_string(), ..Row::default() }).show(ui);
             if response.clicked() {
@@ -1372,11 +1445,11 @@ fn calendar(ui: &mut Ui, lists: &mut Lists, w: &Workspace, actions: &mut Vec<Act
     if due.is_empty() {
         kit::empty(ui, "Nothing is due. Add “📅 2026-03-14” to a task to see it here.");
     }
-    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::ROW, due.len(), |ui, rows| {
+    egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::row(ui), due.len(), |ui, rows| {
         ui.spacing_mut().item_spacing.y = 1.0;
         for (i, t) in due[rows.clone()].iter().enumerate() {
             ui.push_id(rows.start + i, |ui| {
-                let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), kit::ROW), Sense::hover());
+                let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), kit::row(ui)), Sense::hover());
                 let square = egui::Rect::from_center_size(row.left_center() + egui::vec2(16.0, 0.0), egui::Vec2::splat(14.0));
                 let check = ui.interact(square.expand(4.0), ui.id().with("check"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 crate::reader::checkbox(ui.painter(), square, false, &c);
@@ -1524,6 +1597,30 @@ fn toast(ctx: &egui::Context, w: &mut Workspace, last: &mut (String, f64), c: &t
     }
 }
 
+/// What can be done with a note.
+fn more_menu(ui: &mut Ui, split: bool, phone: bool, run: &mut dyn FnMut(Command)) {
+    let more = kit::button(ui, icon::ELLIPSIS_VERTICAL, "More", false);
+    egui::Popup::menu(&more).show(|ui| {
+        ui.set_min_width(210.0);
+        let groups: [&[(&str, Command)]; 4] = [
+            &[("Find…", Command::Find), ("Find and replace…", Command::Replace), ("Fold all sections", Command::FoldAll), ("Unfold all sections", Command::UnfoldAll)],
+            &[(if split { "Close split" } else { "Show two notes side by side" }, Command::Split), ("Show local graph", Command::LocalGraph), ("Bookmark", Command::Bookmark), ("Copy link", Command::CopyLink)],
+            &[("Rename or move…", Command::Rename), ("Make a copy", Command::Duplicate), ("Insert template…", Command::Template), ("Insert table", Command::NewTable), ("Earlier versions…", Command::Versions), ("Export as PDF…", Command::Pdf)],
+            &[("Open in default program", Command::OpenOutside), ("Move to trash…", Command::Trash)],
+        ];
+        for (n, group) in groups.iter().enumerate() {
+            if n > 0 {
+                ui.separator();
+            }
+            for (name, command) in group.iter().filter(|i| !phone || i.1.on_phone()) {
+                if ui.button(*name).clicked() {
+                    run(*command);
+                }
+            }
+        }
+    });
+}
+
 /// Where a note is, and what can be done with it.
 fn view_header(ui: &mut Ui, tab: &crate::workspace::Tab, i: usize, active: bool, split: bool, actions: &mut Vec<Action>) {
     let c = kit::colors(ui);
@@ -1540,26 +1637,7 @@ fn view_header(ui: &mut Ui, tab: &crate::workspace::Tab, i: usize, active: bool,
     }
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 2.0;
-    let more = kit::button(&mut right, icon::ELLIPSIS_VERTICAL, "More", false);
-    egui::Popup::menu(&more).show(|ui| {
-        ui.set_min_width(210.0);
-        let groups: [&[(&str, Command)]; 4] = [
-            &[("Find…", Command::Find), ("Find and replace…", Command::Replace), ("Fold all sections", Command::FoldAll), ("Unfold all sections", Command::UnfoldAll)],
-            &[(if split { "Close split" } else { "Show two notes side by side" }, Command::Split), ("Show local graph", Command::LocalGraph), ("Bookmark", Command::Bookmark), ("Copy link", Command::CopyLink)],
-            &[("Rename or move…", Command::Rename), ("Make a copy", Command::Duplicate), ("Insert template…", Command::Template), ("Insert table", Command::NewTable), ("Earlier versions…", Command::Versions), ("Export as PDF…", Command::Pdf)],
-            &[("Open in default program", Command::OpenOutside), ("Move to trash…", Command::Trash)],
-        ];
-        for (n, group) in groups.iter().enumerate() {
-            if n > 0 {
-                ui.separator();
-            }
-            for (name, command) in *group {
-                if ui.button(*name).clicked() {
-                    run(*command);
-                }
-            }
-        }
-    });
+    more_menu(&mut right, split, false, &mut run);
     if !tab.is_canvas() {
         let (icon, name) = if tab.reading { (icon::SQUARE_PEN, "Edit (Ctrl+E)") } else { (icon::BOOK_OPEN, "Read (Ctrl+E)") };
         if kit::button(&mut right, icon, name, false).clicked() {
@@ -1716,7 +1794,7 @@ impl Dialog {
                 });
             };
             let title = |ui: &mut Ui, text: &str| {
-                ui.set_width(440.0);
+                ui.set_width(440.0f32.min(ui.ctx().content_rect().width() - 48.0));
                 ui.label(RichText::new(text).font(theme::bold(17.0)).color(kit::colors(ui).bright));
                 ui.add_space(6.0);
             };
@@ -1813,18 +1891,6 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     let (old, addons) = (around.settings, around.addons);
     let mut new = old.clone();
     let c = kit::colors(ui);
-    let window = ui.ctx().content_rect().size();
-    let size = egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0));
-    let (all, _) = ui.allocate_exact_size(size, Sense::hover());
-    // The list of pages reaches to the edge of the window it is in.
-    let edge = ui.style().spacing.window_margin;
-    let list = egui::Rect::from_min_max(all.min - edge.left_top(), egui::pos2(all.left() + 190.0, all.bottom() + edge.bottomf()));
-    let round = ui.visuals().window_corner_radius.nw;
-    ui.painter().rect_filled(list.shrink(1.0), egui::CornerRadius { nw: round, sw: round, ..Default::default() }, c.side);
-    let mut pages = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(12.0)));
-    pages.spacing_mut().item_spacing.y = 2.0;
-    pages.add_space(6.0);
-    kit::section(&mut pages, "Settings", None);
     let names = [
         (Page::Appearance, icon::PALETTE, "Appearance"),
         (Page::Editor, icon::SQUARE_PEN, "Editor"),
@@ -1833,12 +1899,29 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
         (Page::Addons, icon::BLOCKS, "Add-ons"),
         (Page::Keys, icon::KEYBOARD, "Hotkeys"),
     ];
-    for (at, icon, name) in names {
-        if (Row { title: name, icon: Some(icon), selected: *page == at, ..Row::default() }).show(&mut pages).clicked() {
-            (*page, *capture) = (at, None);
+    let phone = kit::phone(ui);
+    let window = ui.ctx().content_rect().size();
+    let size = if phone { window - egui::vec2(28.0, 28.0) } else { egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0)) };
+    let (all, _) = ui.allocate_exact_size(size, Sense::hover());
+    let body = if phone {
+        all
+    } else {
+        // The list of pages reaches to the edge of the window it is in.
+        let edge = ui.style().spacing.window_margin;
+        let list = egui::Rect::from_min_max(all.min - edge.left_top(), egui::pos2(all.left() + 190.0, all.bottom() + edge.bottomf()));
+        let round = ui.visuals().window_corner_radius.nw;
+        ui.painter().rect_filled(list.shrink(1.0), egui::CornerRadius { nw: round, sw: round, ..Default::default() }, c.side);
+        let mut pages = ui.new_child(egui::UiBuilder::new().max_rect(list.shrink(12.0)));
+        pages.spacing_mut().item_spacing.y = 2.0;
+        pages.add_space(6.0);
+        kit::section(&mut pages, "Settings", None);
+        for (at, icon, name) in names {
+            if (Row { title: name, icon: Some(icon), selected: *page == at, ..Row::default() }).show(&mut pages).clicked() {
+                (*page, *capture) = (at, None);
+            }
         }
-    }
-    let body = egui::Rect::from_min_max(egui::pos2(list.right() + 28.0, all.top() + 10.0), all.max - egui::vec2(10.0, 0.0));
+        egui::Rect::from_min_max(egui::pos2(list.right() + 28.0, all.top() + 10.0), all.max - egui::vec2(10.0, 0.0))
+    };
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(body));
     let ui = &mut ui;
     ui.horizontal(|ui| {
@@ -1849,6 +1932,13 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
             }
         });
     });
+    if phone {
+        ui.horizontal(|ui| {
+            for (at, _, name) in &names[..3] {
+                ui.selectable_value(page, *at, *name);
+            }
+        });
+    }
     ui.add_space(6.0);
     if *page == Page::Keys {
         ui.add(egui::TextEdit::singleline(filter).hint_text("Find a command").desired_width(f32::INFINITY).margin(FIELD));
@@ -1860,19 +1950,19 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
         ui.spacing_mut().item_spacing.y = 0.0;
         match page {
             Page::Appearance => {
-                kit::setting(ui, "Colours", "", |ui| {
-                    for (theme, name) in [(Theme::System, "Same as the desktop"), (Theme::Light, "Light"), (Theme::Dark, "Dark")] {
+                kit::wide_setting(ui, "Colours", "", |ui| {
+                    for (theme, name) in [(Theme::System, if phone { "Automatic" } else { "Same as the desktop" }), (Theme::Light, "Light"), (Theme::Dark, "Dark")] {
                         ui.selectable_value(&mut new.theme, theme, name);
                     }
                 });
-                kit::setting(ui, "Text size", "Of notes, both while reading and editing.", |ui| {
+                kit::wide_setting(ui, "Text size", "Of notes, both while reading and editing.", |ui| {
                     let mut size = f64::from(new.text_size);
                     let text = size.to_string();
                     if kit::slider(ui, &mut size, 9.0..=40.0, 0.5, "Text size", &text).changed() {
                         new.text_size = size as f32;
                     }
                 });
-                kit::setting(ui, "Width of text", "Lines are easier to read if they are not too long.", |ui| {
+                kit::wide_setting(ui, "Width of text", "Lines are easier to read if they are not too long.", |ui| {
                     let mut width = f64::from(new.line_width);
                     let text = width.to_string();
                     if kit::slider(ui, &mut width, 300.0..=2000.0, 10.0, "Width of text", &text).changed() {
@@ -1891,7 +1981,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                     Some(Chosen::Forget) => actions.push(Action::Place(None)),
                     None => {}
                 }
-                if around.place.is_some() || !w.root.join(".git").exists() {
+                if around.place.is_some() || kit::phone(ui) || !w.root.join(".git").exists() {
                     return;
                 }
                 let about = "Records every change in this vault, gets what is new from the remote branch, and sends yours. If a note changed on both sides, both versions are kept. The vault must be a Git repository of its own.";
@@ -2024,7 +2114,7 @@ struct Item {
 fn result(ui: &mut Ui, item: &Item, selected: bool, kind: &OverlayKind, c: &theme::Colors) -> egui::Response {
     // What was found in a note is worth a line of its own.
     let two = *kind == OverlayKind::Search;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if two { 46.0 } else { 32.0 }), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), kit::row(ui).max(if two { 46.0 } else { 32.0 })), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, format!("{} {}", item.title, item.detail)));
     if !ui.is_rect_visible(rect) {
         return response;
@@ -2075,14 +2165,17 @@ impl Overlay {
                 i.consume_key(Modifiers::SHIFT, Key::Enter),
             )
         });
-        let width = (ctx.content_rect().width() - 40.0).min(640.0);
+        let screen = ctx.content_rect().size();
+        let phone = kit::phone_style(&ctx.global_style());
+        let (top, height) = if phone { (8.0, screen.y - 120.0) } else { (72.0, 380.0) };
+        let width = (screen.x - if phone { 16.0 } else { 40.0 }).min(640.0);
         let c = if ctx.global_style().visuals.dark_mode { theme::DARK } else { theme::LIGHT };
         egui::Window::new("overlay")
             .title_bar(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_TOP, [0.0, 72.0])
+            .anchor(egui::Align2::CENTER_TOP, [0.0, top])
             .frame(egui::Frame::window(&ctx.global_style()).inner_margin(0))
-            .fixed_size([width, 460.0])
+            .fixed_size([width, height + 80.0])
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let hint = match &self.kind {
@@ -2104,7 +2197,7 @@ impl Overlay {
                         w.search(self.query.clone());
                     }
                 }
-                let mut items = self.items(w, settings, host, addons);
+                let mut items = self.items(w, settings, host, addons, ui.style());
                 if down {
                     self.selected += 1;
                 }
@@ -2121,7 +2214,7 @@ impl Overlay {
                     ui.add_space(10.0);
                 };
                 egui::Frame::new().inner_margin(8).show(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         for (i, item) in items.iter().enumerate() {
                             let row = result(ui, item, i == self.selected, &self.kind, &c);
@@ -2145,20 +2238,29 @@ impl Overlay {
                         }
                     });
                 });
-                kit::line(ui);
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.set_width(ui.available_width());
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        let hints = [("↑↓", "to move"), ("Enter", "to choose"), ("Shift+Enter", "to create"), ("Esc", "to close")];
-                        for (keys, what) in hints.into_iter().filter(|h| can_create || h.0 != "Shift+Enter") {
-                            ui.label(RichText::new(keys).font(theme::bold(11.5)).color(c.muted));
-                            ui.label(RichText::new(what).size(11.5).color(c.dim));
-                            ui.add_space(8.0);
-                        }
+                let mut make = false;
+                if phone && can_create {
+                    // There is no Shift+Enter.
+                    kit::line(ui);
+                    let r = (Row { title: &format!("Create “{name}”"), icon: Some(icon::PLUS), ..Row::default() }).show(ui);
+                    make = r.clicked();
+                }
+                if !phone {
+                    kit::line(ui);
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 8)).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.set_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.x = 5.0;
+                            let hints = [("↑↓", "to move"), ("Enter", "to choose"), ("Shift+Enter", "to create"), ("Esc", "to close")];
+                            for (keys, what) in hints.into_iter().filter(|h| can_create || h.0 != "Shift+Enter") {
+                                ui.label(RichText::new(keys).font(theme::bold(11.5)).color(c.muted));
+                                ui.label(RichText::new(what).size(11.5).color(c.dim));
+                                ui.add_space(8.0);
+                            }
+                        });
                     });
-                });
-                if can_create && (create || enter && items.is_empty()) {
+                }
+                if can_create && (make || create || enter && items.is_empty()) {
                     actions.push(Action::Create(name.to_owned()));
                 } else if let Some(i) = chosen {
                     actions.push(items.swap_remove(i).action);
@@ -2166,13 +2268,14 @@ impl Overlay {
             });
     }
 
-    fn items(&self, w: &Workspace, settings: &Settings, host: Option<&Host>, addons: &Addons) -> Vec<Item> {
+    fn items(&self, w: &Workspace, settings: &Settings, host: Option<&Host>, addons: &Addons, style: &egui::Style) -> Vec<Item> {
         let words = self.query.to_lowercase();
         let folder = |path: &str| path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_owned());
         match &self.kind {
             OverlayKind::Palette => {
-                let ours = COMMANDS.iter().filter(|c| c.command != Command::Palette && (!c.note || w.tab().is_some()) && matches(c.name, &words));
-                let ours = ours.map(|c| Item { title: c.name.to_owned(), detail: c.keys(settings).to_owned(), action: Action::Run(c.command) });
+                let phone = kit::phone_style(style);
+                let ours = COMMANDS.iter().filter(|c| (!phone || c.command.on_phone()) && c.command != Command::Palette && (!c.note || w.tab().is_some()) && matches(c.name, &words));
+                let ours = ours.map(|c| Item { title: c.name.to_owned(), detail: if phone { String::new() } else { c.keys(settings).to_owned() }, action: Action::Run(c.command) });
                 let theirs = host.filter(|h| !h.ended()).map(Host::commands).unwrap_or_default().into_iter().filter(|c| matches(&c.1, &words));
                 let own = addons.commands().filter(|c| matches(&c.1, &words)).map(|(id, title)| Item { title, detail: "Add-on".into(), action: Action::AddonCommand(id) });
                 ours.chain(own).chain(theirs.map(|(id, title)| Item { title, detail: "Plugin".into(), action: Action::PluginCommand(id) })).collect()
@@ -2829,7 +2932,7 @@ mod tests {
         app(&mut h).sync.last = Some(Ok("Synced: 3 files received, 1 file sent".into()));
         press(&mut h, Modifiers::COMMAND, Key::Comma);
         h.run_steps(3);
-        h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Sync").next().unwrap().click();
+        h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Sync").last().unwrap().click();
         h.run_steps(4);
         h.render().unwrap().save(out.join("sync.png")).unwrap();
         app(&mut h).bucket.show_code();
@@ -3346,5 +3449,334 @@ mod tests {
         press(&mut h, Modifiers::COMMAND, Key::G);
         h.run_steps(200);
         h.render().unwrap().save(out.join("graph.png")).unwrap();
+    }
+
+    /// A phone with its owner: what the app asked the system for ends up in the list.
+    struct Handset {
+        h: Test,
+        say: std::sync::mpsc::Sender<Message>,
+        asked: std::rc::Rc<std::cell::RefCell<Vec<Ask>>>,
+        _home: tempfile::TempDir,
+    }
+
+    impl Handset {
+        fn new(vault: Option<&Path>, scale: f32) -> Handset {
+            let (say, inbox) = std::sync::mpsc::channel();
+            let (asked, home, vault) = (std::rc::Rc::<std::cell::RefCell<Vec<Ask>>>::default(), tempfile::tempdir().unwrap(), vault.map(Path::to_owned));
+            let (list, folder) = (asked.clone(), home.path().to_owned());
+            let mut inbox = Some(inbox);
+            let h = Harness::builder().with_step_dt(1.0 / 60.0).with_size([412.0, 892.0]).with_pixels_per_point(scale).wgpu().build_ui_state(
+                move |ui, app: &mut Option<App>| match app {
+                    Some(app) => app.show(ui),
+                    None => {
+                        let mut new = App::new(ui.ctx(), vault.clone(), Some(folder.join("settings/settings.json")));
+                        let list = list.clone();
+                        new.on_phone(ui.ctx(), Phone::new(folder.join("vaults"), inbox.take().unwrap(), move |a| list.borrow_mut().push(a)));
+                        *app = Some(new);
+                    }
+                },
+                None,
+            );
+            let mut p = Handset { h, say, asked, _home: home };
+            p.say.send(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false }).unwrap();
+            p.frames(4);
+            p
+        }
+
+        fn frames(&mut self, n: usize) {
+            for _ in 0..n {
+                let mut raw = std::mem::take(self.h.input_mut());
+                let ctx = self.h.ctx.clone();
+                raw.time = Some(ctx.input(|i| i.time) + 1.0 / 60.0);
+                if let Some(app) = self.h.state_mut().as_mut() {
+                    eframe::App::raw_input_hook(app, &ctx, &mut raw);
+                }
+                *self.h.input_mut() = raw;
+                self.h.step();
+            }
+        }
+
+        fn loaded(&mut self) {
+            for _ in 0..2000 {
+                self.frames(1);
+                if !workspace(&self.h).is_loading() {
+                    return self.frames(3);
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            panic!("timed out");
+        }
+
+        fn say(&mut self, message: Message) {
+            self.say.send(message).unwrap();
+            self.frames(4);
+        }
+
+        fn finger(&mut self, points: &[(f32, f32)]) {
+            use egui::TouchPhase::*;
+            for (i, (x, y)) in points.iter().enumerate() {
+                let phase = if i == 0 { Start } else if i + 1 == points.len() { End } else { Move };
+                self.say.send(Message::Touch(crate::touch::Touch { id: 1, phase, at: egui::pos2(*x, *y) })).unwrap();
+                self.frames(1);
+            }
+            self.frames(12);
+        }
+
+        fn tap(&mut self, name: &str) {
+            let at = self.h.get_all_by_label(name).next().unwrap_or_else(|| panic!("no {name}")).rect().center() / self.h.ctx.pixels_per_point();
+            self.finger(&[(at.x, at.y), (at.x, at.y)]);
+        }
+
+        /// Next to the open sidebar.
+        fn aside(&mut self, x: f32) {
+            assert!(self.h.query_by_label("Close sidebar").is_some());
+            self.finger(&[(x, 500.0), (x, 500.0)]);
+            self.frames(20);
+        }
+
+        fn field(&self) -> Field {
+            self.asked.borrow().iter().rev().find_map(|a| if let Ask::Field(f) = a { Some(f.clone()) } else { None }).expect("no field")
+        }
+
+        fn keyboard(&self) -> Option<bool> {
+            self.asked.borrow().iter().rev().find_map(|a| if let Ask::Keyboard(k) = a { Some(*k) } else { None })
+        }
+
+        fn edit(&mut self, before: i32, after: i32, text: &str) {
+            self.say(Message::Edit(Edit { before, after, text: text.into(), select: (0, 0) }));
+        }
+
+        fn text(&self) -> String {
+            workspace(&self.h).tab().unwrap().text.clone()
+        }
+    }
+
+    #[test]
+    fn notes_are_written_on_a_phone() {
+        let v = vault();
+        let long: String = (0..400).map(|i| format!("Line {i} of a long note\n\n")).collect();
+        fs::write(v.path().join("Long.md"), &long).unwrap();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        // From the sidebar, which goes away again.
+        p.tap("Files and more");
+        p.frames(15);
+        p.tap("Long");
+        p.frames(15);
+        assert_eq!(workspace(&p.h).tab().unwrap().path, "Long.md");
+        assert!(p.h.query_by_label("Close sidebar").is_none());
+        // Nobody asked to write yet.
+        assert_eq!(p.keyboard(), None);
+
+        // Scrolling, even over text that is being edited.
+        let top = |p: &Handset| p.h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect().top();
+        let before = top(&p);
+        p.finger(&[(200.0, 600.0), (200.0, 560.0), (200.0, 500.0), (200.0, 420.0), (200.0, 420.0)]);
+        assert!(top(&p) < before - 150.0, "{} {before}", top(&p));
+        p.finger(&[(200.0, 400.0), (200.0, 400.0)]);
+        p.finger(&[(120.0, 400.0), (120.0, 400.0)]);
+        assert_eq!(p.keyboard(), Some(true));
+        let before = top(&p);
+        p.finger(&[(200.0, 600.0), (200.0, 560.0), (200.0, 500.0), (200.0, 420.0), (200.0, 420.0)]);
+        assert!(top(&p) < before - 150.0);
+        assert!(workspace(&p.h).tab().unwrap().selection.is_empty());
+
+        // The keyboard knows the text around the cursor, and edits are made there.
+        let field = p.field();
+        assert!(field.lines && !field.secret && field.from == field.to && field.text.len() < long.len() / 2);
+        let at = workspace(&p.h).tab().unwrap().cursor;
+        p.edit(0, 0, "Hél");
+        p.edit(-3, 0, "Hello 🌱");
+        assert_eq!(&p.text()[at..at + "Hello 🌱".len()], "Hello 🌱");
+        let now = p.field();
+        assert_eq!((now.edits, now.from), (field.edits + 2, field.from + 8));
+        assert!(now.text[..].contains("Hello 🌱"));
+        p.edit(-1, 0, "");
+        assert_eq!(&p.text()[at..at + 6], "Hello ");
+        assert!(!p.text().contains('🌱'));
+
+        // Closing the keyboard means to go on reading.
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 320.0, keyboard: true });
+        assert!(p.h.query_by_label("Checkbox").is_some());
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+        assert!(p.h.query_by_label("Checkbox").is_none() && p.h.query_by_label("New note").is_some());
+        // It is saved when the app is left.
+        p.say(Message::Pause);
+        assert!(fs::read_to_string(v.path().join("Long.md")).unwrap().contains("Hello "));
+    }
+
+    #[test]
+    fn lists_go_on_and_buttons_work_above_the_keyboard() {
+        let v = vault();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        p.tap("New note");
+        p.frames(20);
+        assert_eq!((p.keyboard(), p.text().as_str()), (Some(true), ""));
+        p.edit(0, 0, "- [ ] milk");
+        p.edit(0, 0, "\n");
+        p.edit(0, 0, "bread");
+        assert_eq!(p.text(), "- [ ] milk\n- [ ] bread");
+        p.tap("Indent");
+        assert_eq!(p.text(), "- [ ] milk\n\t- [ ] bread");
+        p.tap("Undo");
+        p.tap("Undo");
+        assert!(!p.text().contains('\t'), "{:?}", p.text());
+        p.tap("Redo");
+        // The keyboard stayed all the time.
+        assert!(!p.asked.borrow().contains(&Ask::Keyboard(false)));
+        p.tap("Paste");
+        assert_eq!(p.asked.borrow().iter().filter(|a| **a == Ask::Paste).count(), 1);
+        p.say(Message::Paste(" and\nmore".into()));
+        assert!(p.text().ends_with(" and\nmore"), "{:?}", p.text());
+        // Several edits that come at once are made one after the other.
+        for word in ["\n", "one ", "two ", "three"] {
+            p.say.send(Message::Edit(Edit { text: word.into(), ..Default::default() })).unwrap();
+        }
+        p.frames(10);
+        assert!(p.text().ends_with("one two three"), "{:?}", p.text());
+        p.tap("Hide keyboard");
+        p.frames(20);
+        assert_eq!(p.keyboard(), Some(false));
+
+        // Holding a word selects it, and it can be copied.
+        let at = p.h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect().left_top() + egui::vec2(50.0, 14.0);
+        p.finger(&[(at.x, at.y), (at.x, at.y)]);
+        p.say.send(Message::Touch(crate::touch::Touch { id: 2, phase: egui::TouchPhase::Start, at })).unwrap();
+        p.frames(40);
+        p.say.send(Message::Touch(crate::touch::Touch { id: 2, phase: egui::TouchPhase::End, at })).unwrap();
+        p.frames(5);
+        assert!(!workspace(&p.h).tab().unwrap().selection.is_empty());
+        p.tap("Copy");
+        assert!(p.asked.borrow().iter().any(|a| matches!(a, Ask::Copy(t) if !t.is_empty())), "{:?}", p.asked.borrow());
+    }
+
+    #[test]
+    fn a_new_phone_is_set_up_with_a_code() {
+        let (bucket, endpoint) = vellum_sync::fake::Bucket::start();
+        let v = vault();
+        let config = vellum_sync::Config { endpoint, bucket: "notes".into(), folder: "Garden notes".into(), key: "key".into(), secret: "secret".into(), password: "pass".into(), ..Default::default() };
+        let state = tempfile::tempdir().unwrap();
+        vellum_sync::run(&vellum_sync::Run { config: &config, root: v.path(), state: state.path(), delete_many: false, progress: &|_, _| {}, stop: &Default::default() }).unwrap();
+        let mut p = Handset::new(None, 1.0);
+        assert!(p.h.query_by_label("Create a vault").is_some());
+        p.say(Message::Link(config.link()));
+        p.loaded();
+        assert!(p.h.state().as_ref().unwrap().place.is_none(), "nothing happens without a confirmation");
+        p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Encryption password").scroll_to_me();
+        p.frames(30);
+        let at = p.h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Encryption password").rect().center();
+        p.finger(&[(at.x, at.y), (at.x, at.y)]);
+        p.edit(0, 0, "pass");
+        // The keyboard sees dots, and does not learn them.
+        let field = p.field();
+        assert!(field.secret && field.text.chars().count() == 4 && !field.text.contains('p'), "{field:?}");
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+        p.h.get_by_label("Save and sync").scroll_to_me();
+        p.frames(30);
+        p.tap("Save and sync");
+        for _ in 0..500 {
+            p.frames(1);
+            if app(&mut p.h).sync.last.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app(&mut p.h).sync.last.clone().unwrap().unwrap(), "Synced: 3 files received");
+        let root = workspace(&p.h).root.clone();
+        assert!(root.ends_with("vaults/Garden notes") && root.join("Projects/Garden.md").is_file());
+
+        // What another app shares goes into today's note, and is sent when the app is left.
+        p.say(Message::Back);
+        p.say(Message::Share("https://example.org/article".into()));
+        p.tap("Add");
+        let count = bucket.keys().len();
+        p.say(Message::Pause);
+        for _ in 0..400 {
+            p.frames(1);
+            if bucket.keys().len() > count {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(bucket.keys().len() > count);
+        // Back goes to the note before, and then out of the app.
+        for _ in 0..4 {
+            p.say(Message::Back);
+        }
+        assert!(p.asked.borrow().contains(&Ask::Leave));
+    }
+
+    #[test]
+    fn fingers_reach_the_sides_and_menus() {
+        let v = vault();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        p.say(Message::Link("vellum://today".into()));
+        assert!(workspace(&p.h).tab().is_some());
+        p.finger(&[(100.0, 500.0), (160.0, 502.0), (260.0, 505.0), (260.0, 505.0)]);
+        p.frames(15);
+        assert!(p.h.query_by_label("Welcome").is_some());
+        // Holding a file opens its menu.
+        let at = p.h.get_by_label("Welcome").rect().center();
+        p.say.send(Message::Touch(crate::touch::Touch { id: 1, phase: egui::TouchPhase::Start, at })).unwrap();
+        p.frames(40);
+        p.say.send(Message::Touch(crate::touch::Touch { id: 1, phase: egui::TouchPhase::End, at })).unwrap();
+        p.frames(5);
+        assert!(p.h.query_by_label("Rename or move…").is_some());
+        p.say(Message::Back);
+        p.frames(20);
+        assert!(p.h.query_by_label("Close sidebar").is_none());
+        p.finger(&[(300.0, 500.0), (240.0, 502.0), (140.0, 505.0), (140.0, 505.0)]);
+        p.frames(15);
+        assert!(p.h.query_by_label("Backlinks").is_some());
+        p.aside(20.0);
+        assert!(p.h.query_by_label("Backlinks").is_none());
+        // Things that need a computer are not offered.
+        p.tap("All commands");
+        assert!(p.h.query_all_by_label_contains("PDF").next().is_none());
+    }
+
+    #[test]
+    #[ignore = "writes pictures to VELLUM_SHOTS"]
+    fn screenshots_of_a_phone() {
+        let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
+        let v = vault();
+        fs::write(v.path().join("Garden plan.md"), "# Garden plan\n\nWhat to do in **spring**, with links to [[Projects/Garden]] and #outside.\n\n- [ ] Order seeds 📅 2026-12-28\n- [x] Clean the shed\n- Beds\n  - tomatoes\n  - beans\n\n> Plant after the last frost.\n\n| Bed | Plant | Row |\n|---|---|---|\n| 1 | Tomato | 3 |\n| 2 | Bean | 5 |\n\n## Notes\n\nThe soil needs `compost` first.\n").unwrap();
+        let mut p = Handset::new(None, 2.0);
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
+        p.say(Message::Dark(false));
+        let mut shot = |p: &mut Handset, name: &str| p.h.render().unwrap().save(out.join(format!("phone-{name}.png"))).unwrap();
+        shot(&mut p, "welcome");
+        let mut p = Handset::new(Some(v.path()), 2.0);
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
+        p.say(Message::Dark(false));
+        p.loaded();
+        app(&mut p.h).workspace.as_mut().unwrap().open("Garden plan.md", None);
+        p.frames(5);
+        shot(&mut p, "note");
+        p.tap("Files and more");
+        p.frames(20);
+        shot(&mut p, "files");
+        p.aside(400.0);
+        p.finger(&[(200.0, 170.0), (200.0, 170.0)]);
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 320.0, keyboard: true });
+        p.edit(0, 0, " [[Gar");
+        p.frames(5);
+        shot(&mut p, "typing");
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
+        p.say(Message::Dark(true));
+        p.tap("Go to note");
+        shot(&mut p, "switcher");
+        p.say(Message::Back);
+        app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Sync, filter: String::new(), capture: None });
+        p.frames(4);
+        shot(&mut p, "sync");
+        app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Appearance, filter: String::new(), capture: None });
+        p.frames(4);
+        shot(&mut p, "settings");
+        p.say(Message::Back);
+        p.tap("More");
+        shot(&mut p, "menu");
     }
 }

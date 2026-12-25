@@ -1,0 +1,27 @@
+//! The app, which `main.rs` starts on a computer, and the crate `vellum-android` on a phone.
+
+mod addons;
+mod base;
+mod bucket;
+mod canvas;
+mod commands;
+mod editor;
+mod find;
+mod fold;
+mod graph;
+mod icon;
+mod images;
+mod kit;
+mod math;
+mod plugins;
+mod props;
+mod query;
+mod reader;
+pub mod settings;
+mod sync;
+mod tables;
+mod theme;
+pub mod touch;
+pub mod ui;
+mod workspace;
+

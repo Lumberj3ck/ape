@@ -247,6 +247,17 @@ impl Tab {
         self.replace(whole, &new, select);
     }
 
+    /// Makes the line a heading, or a smaller one, and plain text after the third level.
+    pub fn next_heading(&mut self) {
+        let line = self.line(self.cursor);
+        let level = self.text[line.clone()].bytes().take_while(|b| *b == b'#').count();
+        let old = if self.text[line.start + level..line.end].starts_with(' ') { level } else { 0 };
+        let new = if old < 3 { "#".repeat(old + 1) + " " } else { String::new() };
+        let gone = if old > 0 { old + 1 } else { 0 };
+        let at = (self.cursor.max(line.start + gone) + new.len()) - gone;
+        self.replace(line.start..line.start + gone, &new, at..at);
+    }
+
     pub fn delete_lines(&mut self) {
         let lines = self.line(self.selection.start).start..self.line(self.selection.end).end;
         // Together with one of the line breaks around it.

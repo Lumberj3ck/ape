@@ -3981,6 +3981,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vellum-android"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "jni",
+ "vellum",
+]
+
+[[package]]
 name = "vellum-core"
 version = "0.1.0"
 dependencies = [

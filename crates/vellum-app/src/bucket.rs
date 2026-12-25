@@ -114,7 +114,7 @@ impl Form {
         ui.add(egui::Label::new(RichText::new(about).size(12.0).color(c.dim)).wrap());
         ui.add_space(8.0);
         if saved.is_none() {
-            let changed = kit::setting(ui, "Link from another device", "Fills in everything but the password.", |ui| field(ui, &mut self.link, "vellum://sync#…", false, "Link from another device"));
+            let changed = kit::wide_setting(ui, "Link from another device", "Fills in everything but the password.", |ui| field(ui, &mut self.link, "vellum://sync#…", false, "Link from another device"));
             if changed && !self.link.trim().is_empty() && !self.read_link(&self.link.clone()) {
                 self.note = "That is not a whole link.".into();
             }
@@ -124,14 +124,14 @@ impl Form {
             ui.label(RichText::new(&self.note).color(c.accent));
         }
         let config = &mut self.place.config;
-        kit::setting(ui, "Server address", "For R2, the “S3 API” address in the settings of the bucket.", |ui| field(ui, &mut config.endpoint, "https://….r2.cloudflarestorage.com", false, "Server address"));
-        kit::setting(ui, "Bucket", "", |ui| field(ui, &mut config.bucket, "notes", false, "Bucket"));
-        kit::setting(ui, "Folder in the bucket", "The same on every device. Its name is not encrypted.", |ui| field(ui, &mut config.folder, "", false, "Folder in the bucket"));
-        kit::setting(ui, "Region", "Only if the address does not say it.", |ui| field(ui, &mut config.region, "automatic", false, "Region"));
-        kit::setting(ui, "Access key", "", |ui| field(ui, &mut config.key, "", false, "Access key"));
-        kit::setting(ui, "Secret access key", "", |ui| field(ui, &mut config.secret, "", true, "Secret access key"));
+        kit::wide_setting(ui, "Server address", "For R2, the “S3 API” address in the settings of the bucket.", |ui| field(ui, &mut config.endpoint, "https://….r2.cloudflarestorage.com", false, "Server address"));
+        kit::wide_setting(ui, "Bucket", "", |ui| field(ui, &mut config.bucket, "notes", false, "Bucket"));
+        kit::wide_setting(ui, "Folder in the bucket", "The same on every device. Its name is not encrypted.", |ui| field(ui, &mut config.folder, "", false, "Folder in the bucket"));
+        kit::wide_setting(ui, "Region", "Only if the address does not say it.", |ui| field(ui, &mut config.region, "automatic", false, "Region"));
+        kit::wide_setting(ui, "Access key", "", |ui| field(ui, &mut config.key, "", false, "Access key"));
+        kit::wide_setting(ui, "Secret access key", "", |ui| field(ui, &mut config.secret, "", true, "Secret access key"));
         let about = if config.password.is_empty() { "Without one, the server can read your notes." } else { "The same on every device. Nobody can get your notes back from the bucket if it is lost." };
-        kit::setting(ui, "Encryption password", about, |ui| field(ui, &mut config.password, "not encrypted", true, "Encryption password"));
+        kit::wide_setting(ui, "Encryption password", about, |ui| field(ui, &mut config.password, "not encrypted", true, "Encryption password"));
         let mut automatic = !self.place.by_hand;
         if kit::setting(ui, "Sync by itself", "On start, soon after changes, and every few minutes.", |ui| kit::toggle(ui, &mut automatic, "Sync by itself")).changed() {
             self.place.by_hand = !automatic;
@@ -184,8 +184,11 @@ impl Form {
 }
 
 fn field(ui: &mut Ui, text: &mut String, hint: &str, hidden: bool, name: &str) -> bool {
-    let width = ui.available_width().min(280.0);
+    let width = if kit::phone(ui) { ui.available_width() } else { ui.available_width().min(280.0) };
     let response = ui.add(TextEdit::singleline(text).password(hidden).hint_text(hint).desired_width(width).margin(egui::Margin::symmetric(10, 7)));
+    if hidden {
+        crate::ui::secret(ui, &response);
+    }
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, name));
     response.changed()
 }

@@ -34,6 +34,7 @@ pub enum Command {
     Highlight,
     InsertLink,
     ToggleTask,
+    Heading,
     LeftPanel,
     RightPanel,
     Theme,
@@ -69,6 +70,23 @@ pub enum Command {
     Calendar,
     Capture,
     Tidy,
+}
+
+impl Command {
+    /// Whether one goes on writing after it.
+    pub fn edits(self) -> bool {
+        use Command::*;
+        matches!(
+            self,
+            NewNote | UniqueNote | Duplicate | Bold | Italic | Highlight | Strike | Code | InsertLink | ToggleTask | Heading | LineUp | LineDown | DeleteLine | NewTable | AddColumn | RemoveColumn | RemoveRow | SortTable
+        )
+    }
+
+    /// Whether it makes sense on a phone, where programs and other windows are out of reach.
+    pub fn on_phone(self) -> bool {
+        use Command::*;
+        !matches!(self, Plugins | OpenInPlugins | Pdf | Split | NextTab | PreviousTab | Workspaces | Save)
+    }
 }
 
 pub struct Info {
@@ -115,6 +133,7 @@ commands! {
     Italic "italic" "Toggle italic" "Ctrl+I" true;
     Highlight "highlight" "Toggle highlight" "" true;
     InsertLink "insert-link" "Insert link" "Ctrl+K" true;
+    Heading "heading" "Make line a heading of the next level" "" true;
     ToggleTask "toggle-task" "Toggle checkbox" "Ctrl+Enter" true;
     LeftPanel "left-panel" "Toggle left sidebar" "" false;
     RightPanel "right-panel" "Toggle right sidebar" "" false;

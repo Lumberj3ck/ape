@@ -7,8 +7,21 @@ use egui::epaint::text::TextFormat;
 
 /// Height of the strip along the top of the window.
 pub const STRIP: f32 = 40.0;
-pub const ROW: f32 = 27.0;
+const ROW: f32 = 27.0;
 const SMALL: f32 = 13.0;
+
+/// Whether things have to be large enough for fingers, which `theme::for_fingers` sets.
+pub fn phone(ui: &Ui) -> bool {
+    phone_style(ui.style())
+}
+
+pub fn phone_style(style: &egui::Style) -> bool {
+    style.spacing.interact_size.y > 35.0
+}
+
+pub fn row(ui: &Ui) -> f32 {
+    if phone(ui) { 44.0 } else { ROW }
+}
 
 pub fn colors(ui: &Ui) -> Colors {
     if ui.visuals().dark_mode { DARK } else { LIGHT }
@@ -29,6 +42,8 @@ pub fn small_button(ui: &mut Ui, icon: char, name: &str) -> Response {
 
 fn sized_button(ui: &mut Ui, icon: char, name: &str, on: bool, space: f32, size: f32) -> Response {
     let c = colors(ui);
+    let more = if phone(ui) { 1.0 } else { 0.0 };
+    let (space, size) = (space + 14.0 * more, size + 4.0 * more);
     let (rect, response) = ui.allocate_exact_size(vec2(space, space), Sense::click());
     if response.hovered() || on {
         ui.painter().rect_filled(rect, 6.0, if response.hovered() { c.active } else { c.hover });
@@ -56,7 +71,8 @@ pub struct Row<'a> {
 impl Row<'_> {
     pub fn show(self, ui: &mut Ui) -> Response {
         let c = colors(ui);
-        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click_and_drag());
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), row(ui)), if phone(ui) { Sense::click() } else { Sense::click_and_drag() });
+        let small = if phone(ui) { 15.0 } else { SMALL };
         response.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, self.selected, self.title));
         if !ui.is_rect_visible(rect) {
             return response;
@@ -81,9 +97,9 @@ impl Row<'_> {
         }
         let mut end = rect.right() - 8.0;
         if !self.right.is_empty() {
-            end = ui.painter().text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, self.right, FontId::proportional(SMALL - 1.5), c.dim).left() - 8.0;
+            end = ui.painter().text(pos2(end, rect.center().y), Align2::RIGHT_CENTER, self.right, FontId::proportional(small - 1.5), c.dim).left() - 8.0;
         }
-        let text = galley(ui, self.title, FontId::proportional(SMALL), color, end - left);
+        let text = galley(ui, self.title, FontId::proportional(small), color, end - left);
         ui.painter().galley(pos2(left, rect.center().y - text.size().y / 2.0), text, color);
         response.on_hover_cursor(CursorIcon::PointingHand)
     }
@@ -134,6 +150,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
 pub fn slider(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>, step: f64, name: &str, text: &str) -> Response {
     let c = colors(ui);
     let (rect, mut response) = ui.allocate_exact_size(vec2(150.0, 22.0), Sense::click_and_drag());
+    crate::touch::direct(ui, rect);
     let (low, high) = (*range.start(), *range.end());
     let track = rect.shrink2(vec2(8.0, 0.0));
     let old = *value;
@@ -159,6 +176,25 @@ pub fn slider(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>
     ui.add_space(6.0);
     ui.label(egui::RichText::new(text).size(13.0).color(c.muted));
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// A setting whose control needs a line of its own on a phone.
+pub fn wide_setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
+    if !phone(ui) {
+        return setting(ui, name, about, control);
+    }
+    let c = colors(ui);
+    ui.add_space(12.0);
+    ui.label(egui::RichText::new(name).size(15.0).color(c.text));
+    if !about.is_empty() {
+        ui.add_space(3.0);
+        ui.add(egui::Label::new(egui::RichText::new(about).size(13.0).color(c.dim)).wrap());
+    }
+    ui.add_space(7.0);
+    let inner = ui.horizontal_wrapped(control).inner;
+    ui.add_space(12.0);
+    line(ui);
+    inner
 }
 
 /// A setting: what it is on the left, and what changes it on the right.

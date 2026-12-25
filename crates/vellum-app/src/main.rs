@@ -1,32 +1,9 @@
-mod addons;
-mod base;
-mod bucket;
-mod canvas;
-mod commands;
-mod editor;
-mod find;
-mod fold;
-mod graph;
-mod icon;
-mod images;
-mod kit;
-mod math;
-mod plugins;
-mod props;
-mod query;
-mod reader;
-mod settings;
-mod sync;
-mod tables;
-mod theme;
-mod ui;
-mod workspace;
-
 use eframe::egui;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 use std::{env, fs};
+use vellum_app::{settings, ui};
 
 const HELP: &str = "\
 Usage: vellum [--startup-time] [VAULT]

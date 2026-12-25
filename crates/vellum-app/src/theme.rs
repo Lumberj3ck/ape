@@ -150,6 +150,19 @@ pub fn install(ctx: &egui::Context) {
     }
 }
 
+/// Makes everything larger, and does without what only a mouse can do.
+pub fn for_fingers(ctx: &egui::Context) {
+    ctx.all_styles_mut(|s| {
+        s.spacing.interact_size.y = 42.0;
+        s.spacing.button_padding = vec2(14.0, 9.0);
+        s.spacing.item_spacing.y = 6.0;
+        s.interaction.tooltip_delay = 1e6;
+        for (style, size) in [(TextStyle::Body, 15.0), (TextStyle::Button, 15.0), (TextStyle::Small, 13.0), (TextStyle::Heading, 21.0)] {
+            s.text_styles.insert(style, FontId::proportional(size));
+        }
+    });
+}
+
 pub fn apply(ctx: &egui::Context, theme: Theme) {
     ctx.set_theme(match theme {
         Theme::System => egui::ThemePreference::System,
