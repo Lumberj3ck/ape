@@ -171,8 +171,57 @@ impl Tab {
         self.replace(range, new, at..at);
     }
 
-    /// Swaps the lines with the cursor or selection and the one above or below.
+    /// A list item with everything below it that is further in, and how far in it is itself.
+    fn item(&self, at: usize) -> Option<(Range<usize>, usize)> {
+        let line = self.line(at);
+        let deep = |line: &str| line.chars().take_while(|c| [' ', '\t'].contains(c)).map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
+        let text = &self.text[line.clone()];
+        let own = deep(text);
+        if self.is_plain() || list_marker(text).is_empty() || text.trim_start().starts_with('>') {
+            return None;
+        }
+        let mut end = line.end;
+        while end < self.text.len() {
+            let next = self.line(end + 1);
+            let text = &self.text[next.clone()];
+            if text.trim().is_empty() || deep(text) <= own {
+                break;
+            }
+            end = next.end;
+        }
+        Some((line.start..end, own))
+    }
+
+    /// The items to swap: the one with the cursor, and the one before or after it in its list.
+    fn neighbors(&self, up: bool) -> Option<(Range<usize>, Range<usize>)> {
+        let (item, deep) = self.item(self.selection.start)?;
+        if self.selection.end > item.end {
+            return None;
+        }
+        if !up {
+            if item.end == self.text.len() {
+                return None;
+            }
+            let (next, d) = self.item(item.end + 1)?;
+            return (d == deep).then_some((item, next));
+        }
+        let mut at = item.start;
+        while at > 0 {
+            at = self.line(at - 1).start;
+            let (before, d) = self.item(at)?;
+            if d <= deep {
+                return (d == deep && before.end + 1 == item.start).then_some((item, before));
+            }
+        }
+        None
+    }
+
+    /// Swaps the lines with the cursor or selection and the one above or below. List items move
+    /// with what belongs to them.
     pub fn move_lines(&mut self, up: bool) {
+        if let Some((item, other)) = self.neighbors(up) {
+            return self.swap(item, other, up);
+        }
         let lines = self.line(self.selection.start).start..self.line(self.selection.end).end;
         let other = if up {
             if lines.start == 0 {
@@ -185,6 +234,10 @@ impl Tab {
             }
             self.line(lines.end + 1)
         };
+        self.swap(lines, other, up);
+    }
+
+    fn swap(&mut self, lines: Range<usize>, other: Range<usize>, up: bool) {
         let whole = lines.start.min(other.start)..lines.end.max(other.end);
         let (moved, passed) = (&self.text[lines.clone()], &self.text[other.clone()]);
         let new = if up { format!("{moved}\n{passed}") } else { format!("{passed}\n{moved}") };
@@ -330,6 +383,8 @@ pub struct Workspace {
     /// Paths visited, and the place in them.
     history: Vec<String>,
     place: usize,
+    /// What was looked at last, the latest first.
+    pub recent: Vec<String>,
     /// Counts renames and similar changes, which make a running scan out of date.
     changes: u64,
     tree: Folder,
@@ -365,6 +420,7 @@ impl Workspace {
             open_reading: false,
             history: Vec::new(),
             place: 0,
+            recent: Vec::new(),
             changes: 0,
             tree: Folder::default(),
             open_folders: HashSet::new(),
@@ -569,7 +625,7 @@ impl Workspace {
         if let Some(i) = self.tabs.iter().position(|t| t.path == path) {
             self.active = i;
             self.tabs[i].jump = at.or(self.tabs[i].jump);
-            return;
+            return self.looked_at(path);
         }
         match load(&self.root.join(path)) {
             Ok((text, stamp)) => {
@@ -596,9 +652,16 @@ impl Workspace {
                 tab.refresh(None);
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
+                self.looked_at(path);
             }
             Err(e) => self.error = Some(format!("Could not open {path}: {e}")),
         }
+    }
+
+    fn looked_at(&mut self, path: &str) {
+        self.recent.retain(|p| p != path);
+        self.recent.insert(0, path.to_owned());
+        self.recent.truncate(30);
     }
 
     /// Follows the link under the cursor. Returns a file that is not a note, for the caller to
@@ -674,6 +737,7 @@ impl Workspace {
             let _ = make_private(to.parent().unwrap_or(v)).and_then(|()| std::fs::rename(v.join(from), to));
         }
         self.history.iter_mut().for_each(change);
+        self.recent.iter_mut().for_each(change);
         self.empty_folders.iter_mut().for_each(change);
         self.open_folders = self.open_folders.drain().map(|p| moved(&p).unwrap_or(p)).collect();
         if let Err(e) = self.change_bookmarks(&mut |b| {
@@ -692,6 +756,27 @@ impl Workspace {
             0 => {}
             1 => self.notice = Some("Updated links in 1 file".into()),
             n => self.notice = Some(format!("Updated links in {n} files")),
+        }
+        self.refresh_now();
+        self.reload_changed();
+    }
+
+    /// Gives a tag another name in every note.
+    pub fn rename_tag(&mut self, from: &str, to: &str) {
+        (self.error, self.notice) = (None, None);
+        if !self.settle() {
+            return;
+        }
+        let report = match vellum_core::rename_tag(&self.root, &self.index, from, to) {
+            Ok(report) => report,
+            Err(e) => return self.error = Some(format!("Could not rename #{from}: {e}")),
+        };
+        self.notice = Some(match report.updated.len() {
+            1 => "Changed the tag in 1 note".into(),
+            n => format!("Changed the tag in {n} notes"),
+        });
+        if let Some((path, why)) = report.failed.first() {
+            self.error = Some(format!("The tag could not be changed in {} notes, for example {path}: {why}", report.failed.len()));
         }
         self.refresh_now();
         self.reload_changed();
@@ -801,6 +886,45 @@ impl Workspace {
         self.create(&path);
         if let (false, Some(template), None) = (exists, names.template.as_deref(), &self.error) {
             self.insert_template(template, now);
+        }
+    }
+
+    /// Adds a line to the end of today's note without opening it.
+    pub fn capture(&mut self, line: &str, now: &jiff::ZonedDateTime) {
+        (self.error, self.notice) = (None, None);
+        let names = match self.daily_names() {
+            Ok(n) => n,
+            Err(e) => return self.error = Some(format!("Could not read the daily note settings: {e}")),
+        };
+        let name = names.path(now);
+        let path = format!("{name}.md");
+        let add = |text: &str| format!("{}{line}\n", if text.is_empty() || text.ends_with('\n') { "" } else { "\n" });
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) {
+            let (end, selection) = (tab.text.len(), tab.selection.clone());
+            tab.replace(end..end, &add(&tab.text), selection);
+            return self.notice = Some(format!("Added to {}", tab.title()));
+        }
+        let file = self.root.join(&path);
+        let title = name.rsplit('/').next().unwrap_or(&name);
+        let result = if file.exists() {
+            load(&file).map_err(|e| e.to_string())
+        } else {
+            let template = names.template.as_deref().map_or(Ok(String::new()), |t| {
+                let t = if is_note(t) { t.to_owned() } else { format!("{t}.md") };
+                load(&self.root.join(&t)).map(|(text, _)| text).map_err(|e| format!("the template {t}: {e}"))
+            });
+            template.and_then(|t| {
+                create(&self.root, &name).map_err(|e| e.to_string())?;
+                let (_, stamp) = load(&file).map_err(|e| e.to_string())?;
+                Ok((fill_template(&t, title, &|f| dates::format(now, f)), stamp))
+            })
+        };
+        match result.and_then(|(text, stamp)| save(&file, &format!("{text}{}", add(&text)), Some(stamp)).map_err(|e| e.to_string())) {
+            Ok(_) => {
+                self.notice = Some(format!("Added to {title}"));
+                self.scan();
+            }
+            Err(e) => self.error = Some(format!("Could not add to {path}: {e}")),
         }
     }
 
@@ -1512,6 +1636,23 @@ mod tests {
         step(12..12, &|t| t.delete_lines(), "three\ntwo", 9..9);
         step(0..2, &|t| t.delete_lines(), "two", 0..0);
         step(1..1, &|t| t.delete_lines(), "", 0..0);
+        let set = |w: &mut Workspace, text: &str| {
+            w.tabs[0].text = text.into();
+            w.tabs[0].edited();
+        };
+        set(&mut w, "- a\n  - b\n  text\n- c\n  - d\n\nend");
+        let mut step = |at: usize, up: bool, want: &str| {
+            w.tabs[0].selection = at..at;
+            w.tabs[0].move_lines(up);
+            assert_eq!(w.tabs[0].text, want);
+        };
+        step(0, false, "- c\n  - d\n- a\n  - b\n  text\n\nend");
+        step(12, true, "- a\n  - b\n  text\n- c\n  - d\n\nend");
+        step(24, true, "- a\n  - b\n  text\n  - d\n- c\n\nend");
+        set(&mut w, "- a\n- b");
+        w.tabs[0].selection = 7..7;
+        w.tabs[0].move_lines(false);
+        assert_eq!(w.tabs[0].text, "- a\n- b");
         w.tabs[0].text = "A\n# Big: idea?\nmore\nB".into();
         w.tabs[0].edited();
         w.tabs[0].selection = 2..19;

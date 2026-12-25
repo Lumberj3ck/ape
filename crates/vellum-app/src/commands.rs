@@ -67,6 +67,8 @@ pub enum Command {
     RemoveRow,
     SortTable,
     Calendar,
+    Capture,
+    Tidy,
 }
 
 pub struct Info {
@@ -88,7 +90,7 @@ commands! {
     Palette "command-palette" "Open command palette" "Ctrl+P" false;
     Switcher "switcher" "Open quick switcher" "Ctrl+O" false;
     Search "search" "Search in all notes" "Ctrl+Shift+F" false;
-    Settings "settings" "Open settings" "Ctrl+Comma" false;
+    Settings "settings" "Open settings" "Ctrl+," false;
     NewNote "new-note" "Create new note" "Ctrl+N" false;
     NewFolder "new-folder" "Create new folder" "" false;
     NewCanvas "new-canvas" "Create new canvas" "" false;
@@ -120,7 +122,7 @@ commands! {
     Plugins "plugins" "Open plugin window" "Ctrl+Shift+P" false;
     OpenInPlugins "open-in-plugins" "Open current note in plugin window" "" true;
     OpenOutside "open-outside" "Open current note in default program" "" true;
-    Split "split" "Show two notes side by side" "Ctrl+Backslash" true;
+    Split "split" "Show two notes side by side" "Ctrl+\\" true;
     Find "find" "Find in current note" "Ctrl+F" true;
     Replace "replace" "Find and replace in current note" "Ctrl+H" true;
     Versions "versions" "Restore an earlier version of current note" "" true;
@@ -135,11 +137,13 @@ commands! {
     Code "code" "Toggle code" "" true;
     CopyLink "copy-link" "Copy link to current note" "" true;
     Pdf "export-pdf" "Export current note as PDF" "" true;
-    Fold "toggle-fold" "Fold or unfold current section" "Ctrl+Shift+OpenBracket" true;
+    Fold "toggle-fold" "Fold or unfold current section" "Ctrl+Shift+[" true;
     FoldAll "fold-all" "Fold all sections" "" true;
     UnfoldAll "unfold-all" "Unfold all sections" "" true;
     Workspaces "workspaces" "Open or save a workspace" "" false;
     Sync "sync" "Sync vault with Git" "" false;
+    Capture "capture" "Add a line to today's note" "Ctrl+Shift+N" false;
+    Tidy "tidy" "Tidy up current note" "" true;
     Calendar "calendar" "Show calendar" "" false;
     NewTable "new-table" "Insert table" "" true;
     AddColumn "add-column" "Add column to table" "" true;

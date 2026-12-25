@@ -230,7 +230,7 @@ pub(crate) fn tag_ranges(body: &str, run: Range<usize>) -> impl Iterator<Item = 
     })
 }
 
-fn is_tag_char(c: char) -> bool {
+pub(crate) fn is_tag_char(c: char) -> bool {
     c.is_alphanumeric()
         || "_-/".contains(c)
         // Emoji are allowed; typographic and CJK punctuation is not.

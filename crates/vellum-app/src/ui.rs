@@ -124,6 +124,8 @@ enum Dialog {
     Rename { from: String, to: String, started: bool },
     Folder { name: String, started: bool },
     Trash(String),
+    Tag { from: String, to: String, started: bool },
+    Capture { text: String, task: bool },
     Pdf { note: String, to: String },
     Settings { page: Page, filter: String, capture: Option<&'static str> },
     Vault,
@@ -150,6 +152,8 @@ enum Action {
     Rename(String, String),
     Trash(String),
     Folder(String),
+    RenameTag(String, String),
+    Capture(String),
     Template(String),
     Restore(PathBuf),
     Pdf(String, PathBuf),
@@ -231,6 +235,9 @@ impl App {
                 self.session = self.settings_file.as_ref().and_then(|f| sessions(f).remove(&w.root)).unwrap_or_default();
                 self.workspace = Some(w);
                 self.open_session();
+                if let Some(w) = self.workspace.as_mut().filter(|_| !self.session.recent.is_empty()) {
+                    w.recent = self.session.recent.clone();
+                }
                 self.addons = self.find_addons();
                 if start && self.measure_from.is_none() {
                     self.plugins(|_| Ok(()));
@@ -290,6 +297,7 @@ impl App {
             second: self.split.as_ref().map(|s| s.path.clone()),
             left: self.left,
             right: self.right,
+            recent: w.recent.clone(),
             saved: self.session.saved.clone(),
         };
         if session != self.session {
@@ -619,6 +627,8 @@ impl App {
             Action::Rename(from, to) => w.rename(&from, &to),
             Action::Trash(path) => w.trash(&path),
             Action::Folder(name) => w.create_folder(&name),
+            Action::RenameTag(from, to) => w.rename_tag(&from, &to),
+            Action::Capture(line) => w.capture(&line, &ZonedDateTime::now()),
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
             Action::Restore(file) => w.restore(&file),
             Action::Scan => w.scan(),
@@ -641,7 +651,7 @@ impl App {
             }
             Action::SaveLayout(name) => {
                 self.keep_session();
-                let now = Session { saved: Default::default(), ..self.session.clone() };
+                let now = Session { saved: Default::default(), recent: Vec::new(), ..self.session.clone() };
                 self.keep_layouts(|saved| _ = saved.insert(name.clone(), now), &format!("Saved the workspace “{name}”"));
             }
             Action::DropLayout(name) => self.keep_layouts(|saved| _ = saved.remove(&name), &format!("Removed the workspace “{name}”. Its notes are still there")),
@@ -750,6 +760,32 @@ impl App {
                 }
                 return;
             }
+            Command::Tidy => {
+                let tab = &mut w.tabs[active];
+                if !tab.is_plain() {
+                    let new = vellum_core::tidy(&tab.text);
+                    if new == tab.text {
+                        return w.notice = Some("There was nothing to tidy up".into());
+                    }
+                    // The cursor stays in its line of text, counted without the empty ones.
+                    let line = tab.text[..tab.cursor].matches('\n').count();
+                    let said = tab.text.lines().take(line).filter(|l| !l.trim().is_empty()).count();
+                    let mut at = 0;
+                    let mut left = said;
+                    for l in new.split_inclusive('\n') {
+                        if !l.trim().is_empty() {
+                            if left == 0 {
+                                break;
+                            }
+                            left -= 1;
+                        }
+                        at += l.len();
+                    }
+                    let end = tab.text.len();
+                    tab.replace(0..end, &new, at..at);
+                }
+                return;
+            }
             Command::Fold | Command::FoldAll | Command::UnfoldAll => {
                 let tab = &mut w.tabs[active];
                 if command != Command::Fold {
@@ -772,6 +808,7 @@ impl App {
             }
             Command::Settings => Action::Dialog(Dialog::Settings { page: Page::default(), filter: String::new(), capture: None }),
             Command::OpenVault => Action::Dialog(Dialog::Vault),
+            Command::Capture => Action::Dialog(Dialog::Capture { text: String::new(), task: false }),
             Command::NewFolder => Action::Dialog(Dialog::Folder { name: String::new(), started: false }),
             Command::Rename => Action::Dialog(Dialog::Rename { from: path.clone(), to: path, started: false }),
             Command::Trash => Action::Dialog(Dialog::Trash(path)),
@@ -1128,9 +1165,16 @@ fn tags(ui: &mut Ui, lists: &Lists, actions: &mut Vec<Action>) {
     }
     egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, kit::ROW, lists.tags.len(), |ui, range| {
         for (tag, count) in &lists.tags[range] {
-            if (Row { title: tag, icon: Some(icon::HASH), right: &count.to_string(), ..Row::default() }).show(ui).clicked() {
+            let response = (Row { title: tag, icon: Some(icon::HASH), right: &count.to_string(), ..Row::default() }).show(ui);
+            if response.clicked() {
                 actions.push(Action::Overlay(OverlayKind::Tag(tag.clone())));
             }
+            response.context_menu(|ui| {
+                if ui.button("Rename tag…").clicked() {
+                    actions.push(Action::Dialog(Dialog::Tag { from: tag.clone(), to: tag.clone(), started: false }));
+                    ui.close();
+                }
+            });
         }
     });
 }
@@ -1590,6 +1634,21 @@ impl Dialog {
                     input(ui, name, started, end..end);
                     answer(ui, "Create", Action::Folder(name.clone()));
                 }
+                Dialog::Tag { from, to, started } => {
+                    title(ui, &format!("Rename #{from}"));
+                    ui.weak("In every note, together with the tags below it. If the new name is in use, they become one tag.");
+                    let end = to.len();
+                    input(ui, to, started, 0..end);
+                    answer(ui, "Rename", Action::RenameTag(from.clone(), to.clone()));
+                }
+                Dialog::Capture { text, task } => {
+                    title(ui, "Add to today's note");
+                    ui.add(egui::TextEdit::singleline(text).hint_text("What is on your mind?").desired_width(f32::INFINITY).margin(FIELD)).request_focus();
+                    ui.add_space(4.0);
+                    ui.checkbox(task, "As a task");
+                    let line = format!("- {}{}", if *task { "[ ] " } else { "" }, text.trim());
+                    answer(ui, "Add", if text.trim().is_empty() { Action::Dismiss } else { Action::Capture(line) });
+                }
                 Dialog::Trash(path) => {
                     title(ui, &format!("Move “{path}” to the trash?"));
                     let links = w.index.find(path).map_or(0, |i| w.index.backlinks(i).len());
@@ -1785,7 +1844,8 @@ fn hotkeys(ui: &mut Ui, old: &Settings, new: &mut Settings, filter: &str, captur
                     text += name;
                 }
             }
-            text += key.name();
+            // “,” rather than “Comma”; a “+” would look like the one between keys.
+            text += Some(key.symbol_or_name()).filter(|s| s.is_ascii() && *s != "+").unwrap_or(key.name());
             if key == Key::Escape {
                 *capture = None;
             } else if commands::parse_keys(&text).is_some() {
@@ -1866,6 +1926,16 @@ fn result(ui: &mut Ui, item: &Item, selected: bool, kind: &OverlayKind, c: &them
         ui.painter().galley(egui::pos2(left, rect.bottom() - 5.0 - text.size().y), text, c.muted);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// What was looked at before the note that is open, and then the rest.
+fn recent(w: &Workspace) -> Vec<usize> {
+    let current = w.tab().map(|t| t.path.as_str());
+    let mut all: Vec<usize> = w.recent.iter().filter(|p| Some(p.as_str()) != current).filter_map(|p| w.index.find(p)).collect();
+    let rest = fuzzy(&w.index, "", 50).into_iter().filter(|i| !all.contains(i) && Some(w.index.entries[*i].path.as_str()) != current).collect::<Vec<_>>();
+    all.extend(rest);
+    all.truncate(50);
+    all
 }
 
 impl Overlay {
@@ -1980,7 +2050,7 @@ impl Overlay {
                 let own = addons.commands().filter(|c| matches(&c.1, &words)).map(|(id, title)| Item { title, detail: "Add-on".into(), action: Action::AddonCommand(id) });
                 ours.chain(own).chain(theirs.map(|(id, title)| Item { title, detail: "Plugin".into(), action: Action::PluginCommand(id) })).collect()
             }
-            OverlayKind::Switcher => fuzzy(&w.index, self.query.trim(), 50)
+            OverlayKind::Switcher => (if words.trim().is_empty() { recent(w) } else { fuzzy(&w.index, self.query.trim(), 50) })
                 .into_iter()
                 .map(|i| &w.index.entries[i])
                 .map(|e| Item { title: e.name().to_owned(), detail: folder(&e.path), action: open(w, &e.path) })
@@ -2423,7 +2493,7 @@ mod tests {
         // The one for tomorrow is there now, also next to the calendar.
         command(&mut h, "show calendar");
         h.run_steps(3);
-        assert_eq!(h.query_all_by_label("Water plants").count(), 2);
+        assert_eq!(h.query_all_by_label("Water plants").count(), 3, "its box, its text, and next to the calendar");
         h.get_by_label(&today.strftime("%-d %B %Y").to_string()).click();
         h.run_steps(4);
         assert!(d.path().join(format!("{today}.md")).exists());
@@ -2432,6 +2502,55 @@ mod tests {
         app(&mut h).workspace.as_mut().unwrap().check_task("Chores.md", 2, "Sweep");
         assert!(workspace(&h).error.is_some());
         assert_eq!(fs::read_to_string(d.path().join("Chores.md")).unwrap(), "- [ ] Something else\n");
+    }
+
+    #[test]
+    fn notes_are_captured_tidied_and_retagged() {
+        let d = vault();
+        fs::write(d.path().join("One.md"), "---\ntags: [work]\n---\nabout #work/home  \n\n\n# End").unwrap();
+        fs::write(d.path().join("Two.md"), "#work").unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("One.md", None);
+        app(&mut h).workspace.as_mut().unwrap().open("Two.md", None);
+        h.run_steps(2);
+        // The note before this one comes first.
+        press(&mut h, Modifiers::COMMAND, Key::O);
+        h.run_steps(2);
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.run_steps(3);
+        assert_eq!(workspace(&h).tab().unwrap().path, "One.md");
+        command(&mut h, "tidy up");
+        assert_eq!(workspace(&h).tab().unwrap().text, "---\ntags: [work]\n---\nabout #work/home\n\n# End\n");
+
+        h.get_by_label("Tags").click();
+        h.run_steps(3);
+        h.get_by_label_contains("work/home").click_secondary();
+        h.run_steps(3);
+        assert!(h.query_by_label("Rename tag…").is_some());
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        h.run_steps(3);
+        app(&mut h).dialog = Some(Dialog::Tag { from: "work".into(), to: "work".into(), started: false });
+        h.run_steps(2);
+        type_text(&mut h, "job");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.run_steps(3);
+        assert_eq!(fs::read_to_string(d.path().join("Two.md")).unwrap(), "#job");
+        assert_eq!(workspace(&h).tab().unwrap().text, "---\ntags: [job]\n---\nabout #job/home\n\n# End\n");
+
+        for (n, line) in ["first", "second"].into_iter().enumerate() {
+            press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::N);
+            h.run_steps(2);
+            type_text(&mut h, line);
+            if n == 1 {
+                h.get_by_label("As a task").click();
+                h.run_steps(2);
+            }
+            press(&mut h, Modifiers::NONE, Key::Enter);
+            h.run_steps(3);
+        }
+        let today = ZonedDateTime::now().date();
+        assert_eq!(fs::read_to_string(d.path().join(format!("{today}.md"))).unwrap(), "- first\n- [ ] second\n");
+        assert_eq!(workspace(&h).tab().unwrap().path, "One.md", "it does not open");
     }
 
     /// Pictures of the features that came from plugins, in the folder `VELLUM_SHOTS`.
