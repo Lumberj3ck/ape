@@ -4,6 +4,7 @@ import DOMPurify from "dompurify";
 import Turndown from "turndown";
 import { Component, getFrontMatterInfo, parseFrontMatterTags, parseLinktext, parseYaml, stripHeading } from "./base.js";
 import { setIcon } from "./ui.js";
+import { loadPrism } from "./values.js";
 
 // Metadata ----------------------------------------------------------------------
 const blocks = parser.configure(GFM);
@@ -179,6 +180,8 @@ export class MarkdownRenderer extends MarkdownRenderChild {
     blocks.append(...root.childNodes);
     // One plugin passes an object that only has this method, to catch the finished blocks.
     el.appendChild(blocks);
+    // Started first, since processors may wait for the colours.
+    highlightCode(el);
     await MarkdownRenderer.postProcess(app, ctx);
     await renderEmbeds(app, el, sourcePath, component);
   }
@@ -203,6 +206,11 @@ async function renderEmbeds(app, root, sourcePath, component) {
     component?.addChild ? component.addChild(child) : child.load();
     try { await child.loadFile(); } catch (e) { reportError(e); }
   }
+}
+/** Colours code once Prism is there. `is-loaded` tells plugins that a block is done. */
+function highlightCode(root) {
+  const blocks = root.findAll?.("pre > code[class*=language-]:not(.is-loaded)") ?? [];
+  if (blocks.length) loadPrism().then((prism) => { for (const code of blocks) { prism.highlightElement(code); code.addClass("is-loaded"); } }, reportError);
 }
 function decorate(app, root, sourcePath) {
   for (const h of root.findAll("h1,h2,h3,h4,h5,h6")) h.setAttribute("data-heading", h.textContent);

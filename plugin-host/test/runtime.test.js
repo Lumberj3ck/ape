@@ -160,3 +160,50 @@ test("a plugin can be turned off and on again", async () => {
     return [off, window.count, app.plugins.getPlugin("p").manifest.name, await app.vault.adapter.read(".obsidian/community-plugins.json")];`);
   assert.deepEqual(r, [null, 2, "P", '[\n  "p"\n]']);
 });
+
+test("a canvas opens, changes and keeps what it does not know", async () => {
+  const canvas = { nodes: [{ id: "a", type: "text", text: "**hi**", x: 0, y: 0, width: 200, height: 100, custom: 1 }, { id: "b", type: "file", file: "A.md", x: 400, y: 0, width: 200, height: 100 }], edges: [{ id: "e", fromNode: "a", toNode: "b", label: "to" }], other: true };
+  const r = await inApp({ "A.md": "inside", "C.canvas": JSON.stringify(canvas), "Bad.canvas": "{ not json" }, `
+    await app.workspace.getLeaf().openFile(file("C.canvas"));
+    await sleep(100);
+    const { view } = app.workspace.activeLeaf, before = await read("C.canvas");
+    await view.save();
+    const untouched = before === await read("C.canvas"), shown = [...document.querySelectorAll(".canvas-node-content")].map((e) => e.textContent.trim());
+    view.canvas.nodes.get("a").moveTo({ x: 10.4, y: 5 });
+    view.canvas.removeNode(view.canvas.nodes.get("b"));
+    await view.save();
+    const saved = JSON.parse(await read("C.canvas"));
+    await app.workspace.getLeaf().openFile(file("Bad.canvas"));
+    await app.workspace.getLeaf().openFile(file("A.md"));
+    return { untouched, shown, saved, bad: await read("Bad.canvas") };`);
+  assert.deepEqual(r, { untouched: true, shown: ["hi", "inside"], saved: { other: true, nodes: [{ ...canvas.nodes[0], x: 10, y: 5 }], edges: [] }, bad: "{ not json" });
+});
+
+test("the file list follows the vault and keeps its elements", async () => {
+  const r = await inApp({ "b.md": "", "a.md": "", "Dir/c.md": "", "p.png": "" }, `
+    await app.workspace.getLeftLeaf().setViewState({ type: "file-explorer" });
+    const { view } = app.workspace.getLeavesOfType("file-explorer")[0], shown = () => [...view.navFileContainerEl.querySelectorAll(".tree-item-inner")].map((e) => e.textContent), out = [shown()];
+    view.fileItems["Dir"].selfEl.click();
+    const el = view.fileItems["b.md"].el;
+    await app.vault.rename(file("b.md"), "Dir/z.md");
+    await app.vault.create("n.md", "");
+    await app.vault.delete(file("a.md"));
+    await sleep(60);
+    return [...out, shown(), view.fileItems["Dir/z.md"].el === el, view.fileItems["b.md"] === undefined];`);
+  assert.deepEqual(r, [["Dir", "a", "b", "p"], ["Dir", "c", "z", "n", "p"], true, true]);
+});
+
+test("gaps between WebKit and Chrome are filled the same way in both", async () => {
+  const page = await openPage({ ...files, "": ["text/html", "<body><script>delete window.DisposableStack; delete window.SharedArrayBuffer; delete window.SuppressedError; Error.captureStackTrace = undefined;</script><script src=host.js></script>"] });
+  try {
+    assert.deepEqual(await page.evaluate(`(() => {
+      const order = [], s = new DisposableStack();
+      s.defer(() => order.push(1)); s.use({ [Symbol.dispose]: () => order.push(2) }); s.dispose(); s.dispose();
+      Error.prepareStackTrace = (_, sites) => sites;
+      const o = {}; Error.captureStackTrace(o); delete Error.prepareStackTrace;
+      const size = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength").get;
+      let refused = false; try { size.call(new ArrayBuffer(4)); } catch { refused = true; }
+      return [order, typeof o.stack[0].getFileName(), new Int32Array(new SharedArrayBuffer(8)).length, refused];
+    })()`), [[2, 1], "string", 2, true]);
+  } finally { page.close(); }
+});

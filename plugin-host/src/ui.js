@@ -279,7 +279,7 @@ export class SettingTab {
   refreshDomState() {}
   /** Tabs that only declare definitions do not override this. */
   display() { this.update(); }
-  hide() { this.containerEl.empty(); }
+  hide() {}
 }
 /** Renders the declarative form of a settings tab. */
 function renderDefinitions(tab, items, parent) {

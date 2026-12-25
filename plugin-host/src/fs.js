@@ -66,6 +66,8 @@ export function makeFs(backend) {
       if (flags & FS_CONSTANTS.COPYFILE_EXCL && (yield ["stat", at(b)])) throw failure("EEXIST", "copyfile", b);
       yield ["write", at(b), yield ["read", at(a)]];
     },
+    // Vaults may lie on a disk without hard links, and what callers want is a complete new file.
+    *link(a, b) { yield* ops.copyFile(a, b, FS_CONSTANTS.COPYFILE_EXCL); },
     *cp(a, b, o) {
       const s = yield* ops.stat(a);
       if (!s.isDirectory()) return yield* ops.copyFile(a, b);
@@ -118,10 +120,12 @@ export function makeFs(backend) {
     // Open files are kept in memory and written when they are closed.
     *open(p, flags = "r") {
       if (typeof flags === "number") flags = flags & 3 ? (flags & FS_CONSTANTS.O_APPEND ? "a" : flags & FS_CONSTANTS.O_TRUNC ? "w" : "r+") + (flags & FS_CONSTANTS.O_EXCL ? "x" : "") : "r";
-      const s = yield ["stat", at(p)];
+      const s = yield ["stat", at(p)], folder = s?.type === "folder";
+      // A folder can be opened to look at it or to flush it.
+      if (folder && !flags.startsWith("r")) throw failure("EISDIR", "open", p);
       if (s && flags.includes("x")) throw failure("EEXIST", "open", p);
       if (!s && flags.startsWith("r")) throw failure("ENOENT", "open", p);
-      const data = s && !flags.startsWith("w") ? Buffer.from(yield ["read", at(p)]) : Buffer.alloc(0);
+      const data = s && !folder && !flags.startsWith("w") ? Buffer.from(yield ["read", at(p)]) : Buffer.alloc(0);
       const file = { path: p, data, position: 0, append: flags.startsWith("a"), dirty: false };
       if (!s || flags.startsWith("w")) yield ["write", at(p), exact(data)];
       files.set(nextFd, file);
@@ -178,7 +182,7 @@ export function makeFs(backend) {
     fs[name + "Sync"] = now(name);
     fs[name] = (...args) => { const cb = args.pop(); promises[name](...args).then((v) => cb(null, v), (e) => cb(e)); };
   }
-  for (const name of ["chown", "fchmod", "futimes", "lchown", "link", "lutimes", "opendir", "readlink", "readv", "statfs", "symlink", "unwatchFile", "watch", "watchFile", "writev", "ftruncate"]) {
+  for (const name of ["chown", "fchmod", "futimes", "lchown", "lutimes", "opendir", "readlink", "readv", "statfs", "symlink", "unwatchFile", "watch", "watchFile", "writev", "ftruncate"]) {
     const missing = () => { throw new Error(`Not available to plugins: fs.${name}`); };
     fs[name] = fs[name + "Sync"] = missing;
     promises[name] = async () => missing();

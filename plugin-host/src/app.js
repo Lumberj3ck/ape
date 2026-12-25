@@ -13,6 +13,8 @@ import * as ui from "./ui.js";
 import * as markdown from "./markdown.js";
 import * as vault from "./vault.js";
 import * as workspace from "./workspace.js";
+import { CanvasView } from "./canvas.js";
+import { FileExplorerView } from "./explorer.js";
 import * as values from "./values.js";
 import { tokenClassNodeProp } from "./language.js";
 import { nodeModule } from "./node.js";
@@ -28,8 +30,8 @@ export class SecretStorage extends Events {
 export class RenderContext { constructor(app) { this.app = app; this.hoverPopover = null; } }
 
 class ViewRegistry extends Events {
-  viewByType = { markdown: (leaf) => new workspace.MarkdownView(leaf) };
-  typeByExtension = { md: "markdown" };
+  viewByType = { markdown: (leaf) => new workspace.MarkdownView(leaf), canvas: (leaf) => new CanvasView(leaf), "file-explorer": (leaf) => new FileExplorerView(leaf) };
+  typeByExtension = { md: "markdown", canvas: "canvas" };
   registerView(type, make) { if (this.viewByType[type]) throw new Error(`View type “${type}” is already registered`); this.viewByType[type] = make; }
   unregisterView(type) { delete this.viewByType[type]; }
   getViewCreatorByType(type) { return this.viewByType[type]; }
@@ -65,7 +67,8 @@ class SettingModal extends ui.Modal {
   removeSettingTab(tab) { if (this.activeTab === tab) this.closeActiveTab(); this.pluginTabs.remove(tab); }
   openTabById(id) { const tab = [...this.settingTabs, ...this.pluginTabs].find((t) => t.id === id); if (tab) this.openTab(tab); return tab ?? null; }
   openTab(tab) { this.closeActiveTab(); this.activeTab = tab; this.tabContentContainer.appendChild(tab.containerEl); tab.display(); }
-  closeActiveTab() { this.activeTab?.hide(); this.activeTab?.containerEl.detach(); this.activeTab = null; }
+  // Emptied after `hide`, where some plugins still take apart what they put in.
+  closeActiveTab() { const tab = this.activeTab; this.activeTab = null; tab?.hide(); tab?.containerEl.detach(); tab?.containerEl.empty(); }
   onOpen() {
     this.tabHeadersEl.empty();
     for (const t of this.pluginTabs) this.tabHeadersEl.createDiv({ cls: "vertical-tab-nav-item", text: t.name }).addEventListener("click", () => this.openTab(t));
@@ -183,6 +186,12 @@ class Plugins {
 }
 
 const CORE = ["audio-recorder", "backlink", "bases", "bookmarks", "canvas", "command-palette", "daily-notes", "editor-status", "file-explorer", "file-recovery", "footnotes", "global-search", "graph", "markdown-importer", "note-composer", "outgoing-link", "outline", "page-preview", "properties", "publish", "random-note", "slash-command", "slides", "switcher", "sync", "tag-pane", "templates", "webviewer", "word-count", "workspaces", "zk-prefixer"];
+export class Switcher extends ui.FuzzySuggestModal {
+  constructor(app) { super(app); this.setPlaceholder("Open a note…"); }
+  getItems() { return this.app.vault.getMarkdownFiles(); }
+  getItemText(f) { return f.path.slice(0, -3); }
+  onChooseItem(f) { this.app.workspace.getLeaf().openFile(f); }
+}
 /** Just enough of the graph for plugins that change how it reacts to the pointer. */
 class GraphEngine { onNodeHover() {} onNodeUnhover() {} onNodeClick() {} render() {} }
 class LocalGraphView extends workspace.ItemView { engine = new GraphEngine(); renderer = null; getViewType() { return "localgraph"; } getDisplayText() { return "Local graph"; } }
@@ -195,6 +204,12 @@ class InternalPlugins extends Events {
       const instance = Object.assign(new Events(), { id, name: id, app, options: {}, workspaces: {}, items: [], defaultOn: false, getBookmarks: () => [], getRecentFiles: () => [], apiList: async () => null, syncStatus: "", openGlobalSearch() {}, getGlobalSearchQuery: () => "", revealInFolder() {} });
       this.plugins[id] = { id, enabled: false, instance, views: {}, commands: {}, _loaded: false, manager: this, async load() {}, async enable() {}, disable() {}, loadData: async () => null, saveData: async () => {}, addChild: (c) => c, register() {}, on: () => null };
     }
+    const files = this.plugins["file-explorer"];
+    files.enabled = files._loaded = true;
+    files.views["file-explorer"] = (leaf) => new FileExplorerView(leaf);
+    files.instance.revealInFolder = (f) => app.workspace.getLeavesOfType("file-explorer")[0]?.view.revealInFolder(f);
+    this.plugins.canvas.views.canvas = (leaf) => new CanvasView(leaf);
+    this.plugins.switcher.instance.QuickSwitcherModal = Switcher;
     this.plugins.graph.views.localgraph = (leaf) => new LocalGraphView(leaf);
     this.plugins["page-preview"].instance.overrides = {};
   }

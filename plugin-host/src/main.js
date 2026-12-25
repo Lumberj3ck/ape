@@ -1,3 +1,4 @@
+import "./polyfills.js";
 import "./globals.js";
 import { install } from "./dom.js";
 import { moment } from "./base.js";

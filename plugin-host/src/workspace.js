@@ -413,20 +413,24 @@ class EmptyView extends ItemView { getViewType() { return "empty"; } getDisplayT
 // Layout ------------------------------------------------------------------------------
 export class WorkspaceItem extends Events {
   constructor(workspace) { super(); this.app = workspace.app ?? workspace; this.workspace = this.app.workspace ?? workspace; this.parent = null; this.id = crypto.randomUUID().replaceAll("-", "").slice(0, 16); }
+  get parentSplit() { return this.parent; }
+  set parentSplit(v) { this.parent = v; }
   getRoot() { let i = this; while (i.parent) i = i.parent; return i; }
   getContainer() { return this.app.workspace.rootSplit; }
 }
 export class WorkspaceParent extends WorkspaceItem {
   children = [];
   constructor(workspace, cls = "") { super(workspace); this.containerEl = createDiv(cls); }
-  insertChild(i, c) { this.children.splice(i, 0, c); c.parent = this; this.containerEl.insertBefore(c.containerEl, this.containerEl.children[i] ?? null); }
+  /** A negative place means the end. */
+  insertChild(i, c) { if (i < 0) i = this.children.length; this.children.splice(i, 0, c); c.parent = this; this.containerEl.insertBefore(c.containerEl, this.children[i + 1]?.containerEl ?? null); }
+  replaceChild(i, c) { const old = this.children[i]; if (old) this.removeChild(old); this.insertChild(i, c); }
   removeChild(c) { this.children.remove(c); c.containerEl.detach(); }
 }
 export class WorkspaceSplit extends WorkspaceParent {
   constructor(workspace, direction = "vertical", cls = "") { super(workspace, `workspace-split mod-${direction} ${cls}`.trim()); this.direction = direction; }
   setDirection(d) { this.containerEl.removeClass(`mod-${this.direction}`); this.containerEl.addClass(`mod-${d}`); this.direction = d; }
 }
-export class WorkspaceContainer extends WorkspaceSplit { win = window; doc = document; }
+export class WorkspaceContainer extends WorkspaceSplit { win = window; doc = document; component = Object.assign(new Component(), { _loaded: true }); }
 export class WorkspaceRoot extends WorkspaceContainer {}
 export class WorkspaceFloating extends WorkspaceParent {}
 export class WorkspaceWindow extends WorkspaceContainer {}
@@ -441,7 +445,7 @@ export class WorkspaceTabs extends WorkspaceParent {
   currentTab = 0;
   tabHeaderContainerEl = createDiv("workspace-tab-header-container");
   constructor(workspace) { super(workspace, "workspace-tabs"); this.containerEl.prepend(this.tabHeaderContainerEl); }
-  insertChild(i, c) { this.children.splice(i, 0, c); c.parent = this; this.containerEl.appendChild(c.containerEl); this.tabHeaderContainerEl.insertBefore(c.tabHeaderEl, this.tabHeaderContainerEl.children[i] ?? null); }
+  insertChild(i, c) { if (i < 0) i = this.children.length; this.children.splice(i, 0, c); c.parent = this; this.containerEl.appendChild(c.containerEl); this.tabHeaderContainerEl.insertBefore(c.tabHeaderEl, this.tabHeaderContainerEl.children[i] ?? null); }
   selectTab(leaf) {
     this.currentTab = Math.max(0, this.children.indexOf(leaf));
     this.children.forEach((c, i) => { c.containerEl.toggle(i === this.currentTab); c.tabHeaderEl.toggleClass("is-active", i === this.currentTab); });
@@ -543,6 +547,7 @@ export class Workspace extends Events {
     this.rootSplit = dock(WorkspaceRoot, "vertical", "mod-root");
     this.rightSplit = dock(WorkspaceSidedock, "horizontal", "mod-right-split");
     this.rightRibbon = new WorkspaceRibbon(this, "right");
+    window.addEventListener("resize", () => { this.iterateAllLeaves((l) => l.onResize()); this.trigger("resize"); });
     this.floatingSplit = new WorkspaceFloating(this, "workspace-floating");
     const suggests = [];
     this.editorSuggest = {
@@ -558,9 +563,11 @@ export class Workspace extends Events {
   set activeEditor(v) { this.#ownEditor = v; }
   onLayoutReady(fn) { this.layoutReady ? queueMicrotask(() => this.#run(fn)) : this.#ready.push(fn); }
   async #run(fn) { try { await fn(); } catch (e) { reportError(e); } }
-  async setReady() { this.layoutReady = true; for (const fn of this.#ready.splice(0)) await this.#run(fn); this.trigger("layout-ready"); this.trigger("layout-change"); }
+  async setReady() { this.layoutReady = true; for (const fn of this.#ready.splice(0)) this.#run(fn); this.trigger("layout-ready"); this.trigger("layout-change"); }
   getLayout() { return { main: { id: this.rootSplit.id, type: "split", children: [] }, active: this.activeLeaf?.id, lastOpenFiles: this.getLastOpenFiles() }; }
   async changeLayout() {}
+  async clearLayout() { const all = []; this.iterateRootLeaves((l) => { all.push(l); }); for (const l of all) l.detach(); }
+  onLayoutChange() { this.trigger("layout-change"); }
   createLeafInParent(parent, index) { const l = new WorkspaceLeaf(this.app); (parent.tabs ?? parent).insertChild(index, l); return l; }
   createLeafInTabGroup(group) { return new WorkspaceLeaf(this.app, group ?? this.rootSplit.tabs); }
   createLeafBySplit(leaf, direction, before) {
@@ -627,6 +634,10 @@ export class Workspace extends Events {
   getActiveFile() { return this.activeLeaf?.view.file ?? this.getMostRecentLeaf()?.view.file ?? null; }
   async revealLeaf(leaf) { const root = leaf.getRoot(); if (root.collapsed) root.expand(); leaf.parent?.selectTab?.(leaf); }
   getLastOpenFiles() { return [...this.#files]; }
+  getRecentFiles({ showMarkdown = true, showCanvas = true, showNonImageAttachments = true, showImages = true, maxCount = 10 } = {}) {
+    const image = /\.(png|jpe?g|gif|svg|webp|avif|bmp)$/i;
+    return this.#files.filter((p) => (p.endsWith(".md") ? showMarkdown : p.endsWith(".canvas") ? showCanvas : image.test(p) ? showImages : showNonImageAttachments)).slice(0, maxCount);
+  }
   get recentFileTracker() { return { getLastOpenFiles: () => this.getLastOpenFiles(), getRecentFiles: () => this.getLastOpenFiles(), lastOpenFiles: this.#files }; }
   updateOptions() { this.iterateAllLeaves((l) => l.view instanceof MarkdownView && l.view.updateOptions()); }
   handleLinkContextMenu(menu, text, source) { const f = this.app.metadataCache.getFirstLinkpathDest(text.split("#")[0], source); if (f) this.trigger("file-menu", menu, f, "link-context-menu"); return !!f; }
