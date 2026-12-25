@@ -1,6 +1,7 @@
 //! The reading view: a note as it is meant to look.
 
 use crate::addons::Addons;
+use crate::base;
 use crate::images::{Images, Picture, is_picture};
 use crate::theme::{Look, bold};
 use crate::workspace::{Tab, section};
@@ -12,7 +13,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use vellum_core::{Align, Block, Index, Inline, Item, Look as Style, Target, document, parse};
+use vellum_core::{Align, Block, Index, Inline, Item, Look as Style, Target, Value, document, parse};
 
 /// Notes inside notes inside notes.
 const DEPTH: usize = 4;
@@ -44,6 +45,7 @@ pub struct Memory {
     turned: HashSet<egui::Id>,
     /// How wide the content of table cells is.
     cells: HashMap<egui::Id, f32>,
+    bases: HashMap<egui::Id, base::State>,
 }
 
 /// The mouse, for blocks that lie on something else that handles it.
@@ -80,6 +82,16 @@ pub enum Click {
     File(String, String),
     /// The byte offset of a checkbox.
     Task(usize),
+    /// A property of a note gets another value, or goes away.
+    Set(String, String, Option<Value>),
+}
+
+/// A `.base` file on its own.
+pub fn base(ui: &mut Ui, tab: &Tab, reader: &mut Reader, env: &mut Env) -> Option<Click> {
+    let memory = &mut reader.memory;
+    let state = memory.bases.entry(egui::Id::new(("base", &tab.path))).or_default();
+    let mut place = base::Place { root: env.root, index: env.index, look: env.look, images: &mut memory.images, this: env.index.find(&tab.path), name: None, embedded: false };
+    Frame::new().inner_margin(12).show(ui, |ui| ui.push_id(&tab.path, |ui| base::show(ui, &tab.text, state, &mut place)).inner).inner
 }
 
 pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> Option<Click> {
@@ -199,6 +211,7 @@ impl Draw<'_> {
                 ui.painter().vline(r.left() + 2.0, r.y_range(), Stroke::new(3.0, c.accent));
             }
             Block::Callout { kind, title, folded, body } => self.callout(ui, kind, title, *folded, body),
+            Block::Code { language, text } if language == "base" => self.base(ui, text, None),
             Block::Code { language, text } => {
                 // An add-on's answer can hold a block for another one, but not without end.
                 if self.depth < DEPTH && let Some(drawn) = self.addons.block(language, text, self.root, self.index) {
@@ -471,6 +484,18 @@ impl Draw<'_> {
         }
     }
 
+    fn base(&mut self, ui: &mut Ui, source: &str, name: Option<&str>) {
+        let id = ui.id().with("base");
+        let mut state = self.memory.bases.remove(&id).unwrap_or_default();
+        let mut place = base::Place { root: self.root, index: self.index, look: self.look, images: &mut self.memory.images, this: self.from, name, embedded: true };
+        let click = Frame::new().stroke(Stroke::new(1.0, self.look.colors.line)).corner_radius(6).inner_margin(10).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            base::show(ui, source, &mut state, &mut place)
+        }).inner;
+        self.memory.bases.insert(id, state);
+        self.click = self.click.take().or(click);
+    }
+
     fn embed(&mut self, ui: &mut Ui, target: &Target, label: &str) {
         let target = match target {
             // Loading it would tell the site that this note was read.
@@ -488,6 +513,19 @@ impl Draw<'_> {
         let entry = &self.index.entries[found];
         let version = entry.version() as i64;
         if entry.note.is_none() {
+            if entry.path.ends_with(".base") {
+                let key = entry.path.clone();
+                if self.memory.embeds.get(&key).is_none_or(|(v, _)| *v != version) {
+                    // Kept as a block of code, which is what it means when written in a note.
+                    let blocks = std::fs::read_to_string(self.root.join(&entry.path)).ok().map(|text| Rc::new(vec![Block::Code { language: "base".into(), text }]));
+                    self.memory.embeds.insert(key.clone(), (version, blocks));
+                }
+                match self.memory.embeds[&key].1.clone().as_deref().map(Vec::as_slice) {
+                    Some([Block::Code { text, .. }]) => self.base(ui, text, part),
+                    _ => self.link(ui, &entry.path, Click::Vault(target.to_owned())),
+                }
+                return;
+            }
             if !is_picture(&entry.path) {
                 return self.link(ui, &format!("📎 {}", entry.path), Click::Vault(target.to_owned()));
             }
@@ -498,8 +536,8 @@ impl Draw<'_> {
                 Picture::Failed(why) => {
                     ui.colored_label(c.dim, format!("{}: {why}", entry.path));
                 }
-                Picture::Ready(texture) => {
-                    let full = texture.size_vec2();
+                Picture::Ready(texture, full) => {
+                    let full = *full;
                     // `![[a.png|100]]` or `|100x50`.
                     let label = label.rsplit('|').next().unwrap_or(label);
                     let (w, h) = label.split_once('x').map_or((label, None), |(w, h)| (w, Some(h)));

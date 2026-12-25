@@ -8,6 +8,7 @@ rust-version.workspace = true
 eframe = { version = "0.35.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 jiff = "1.1.1"
+resvg = "0.51.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 vellum-core = { version = "0.1.0", path = "../vellum-core" }

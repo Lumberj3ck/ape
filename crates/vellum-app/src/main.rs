@@ -1,4 +1,5 @@
 mod addons;
+mod base;
 mod canvas;
 mod commands;
 mod editor;
@@ -6,6 +7,7 @@ mod graph;
 mod images;
 mod math;
 mod plugins;
+mod props;
 mod reader;
 mod settings;
 mod theme;

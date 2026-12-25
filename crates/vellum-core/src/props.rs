@@ -172,6 +172,20 @@ impl Value {
         }
     }
 
+    /// What someone typed for a property that had another value before.
+    pub fn typed(text: &str, before: &Value) -> Value {
+        match before {
+            Value::List(_) => Value::List(text.split(',').map(str::trim).filter(|t| !t.is_empty()).map(|t| Value::typed(t, &Value::Null)).collect()),
+            _ if text.trim().is_empty() => Value::Null,
+            // What was text stays text, even if it looks like a number now.
+            Value::Text(_) => Value::Text(text.to_owned()),
+            _ => match scalar(text.trim()) {
+                Some(Value::Text(_)) | None => Value::Text(text.to_owned()),
+                Some(v) => v,
+            },
+        }
+    }
+
     fn yaml(&self) -> String {
         match self {
             Value::Null => String::new(),
@@ -237,6 +251,17 @@ mod tests {
         assert_eq!(&src[found[4].range.clone()], "e:\n  - one\n  - \"[[Two]]\"\n");
         for odd in ["---\n---", "---\n:\n---\n", "---\n- a\n---\n", "---\n\"a\n---\n", "---\né: ü\n---\n", "---\na: -\nb: - x\n---\n"] {
             fields(odd);
+        }
+    }
+
+    #[test]
+    fn typed_values_keep_their_kind() {
+        let text = |s: &str| Value::Text(s.into());
+        for (typed, before, want) in [
+            ("5", Value::Number(1.0), Value::Number(5.0)), ("5", text("a"), text("5")), ("", text("a"), Value::Null), ("x: y", Value::Null, text("x: y")),
+            ("a, 2,", Value::List(vec![]), Value::List(vec![text("a"), Value::Number(2.0)])), ("", Value::List(vec![]), Value::List(vec![])), ("true", Value::Null, Value::Bool(true)),
+        ] {
+            assert_eq!(Value::typed(typed, &before), want, "{typed}");
         }
     }
 

@@ -1,7 +1,6 @@
 //! An open vault: tabs, saving, and background work. Contains no drawing code.
 
 use crate::canvas;
-use vellum_core::dates;
 use crate::settings::write as write_file;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -11,8 +10,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use vellum_core::{
-    Index, Link, Note, SaveError, SearchResult, Span, Stamp, body_start, create, create_folder, fill_template, is_note, link_to, load, parse, rename, save, search,
-    spans, trash,
+    Index, Link, Note, SaveError, SearchResult, Span, Stamp, body_start, create, create_folder, fill_template, field_edit, is_note, link_to, load, parse, rename, save, search,
+    dates, spans, trash,
 };
 
 const AUTOSAVE_AFTER: Duration = Duration::from_secs(1);
@@ -49,6 +48,15 @@ impl Tab {
     /// Whether it is a drawing in JSON rather than Markdown.
     pub fn is_canvas(&self) -> bool {
         is_canvas(&self.path)
+    }
+
+    pub fn is_base(&self) -> bool {
+        self.path.ends_with(".base")
+    }
+
+    /// Whether it is something else than Markdown.
+    pub fn is_plain(&self) -> bool {
+        self.is_canvas() || self.is_base()
     }
 
     /// Call after changing `text`.
@@ -116,7 +124,9 @@ impl Tab {
     }
 
     fn refresh(&mut self, known: Option<(Note, Vec<Span>)>) {
-        if !self.is_canvas() {
+        if self.is_plain() {
+            self.spans = plain_spans(&self.text);
+        } else {
             (self.note, self.spans) = known.unwrap_or_else(|| (parse(&self.text), spans(&self.text)));
         }
         self.version += 1;
@@ -138,6 +148,17 @@ fn give_back_memory() {
 
 pub fn is_canvas(path: &str) -> bool {
     path.ends_with(".canvas")
+}
+
+/// Whether a file that is not a note opens in a tab.
+pub fn has_view(path: &str) -> bool {
+    is_canvas(path) || path.ends_with(".base")
+}
+
+/// All of a text as it is, in the font for code.
+pub fn plain_spans(text: &str) -> Vec<Span> {
+    let style = vellum_core::Style { code: true, ..Default::default() };
+    if text.is_empty() { Vec::new() } else { vec![Span { range: 0..text.len(), style }] }
 }
 
 /// The bullet or number that starts a list item, after any indentation. Empty where there is
@@ -460,7 +481,8 @@ impl Workspace {
                     cursor: 0,
                     selection: 0..0,
                     select,
-                    reading: self.open_reading,
+                    // What a base shows is of more use than how it is written.
+                    reading: self.open_reading || path.ends_with(".base"),
                     stamp,
                     edited_at: Instant::now(),
                 };
@@ -505,7 +527,7 @@ impl Workspace {
                     tab.jump = locate(&tab.note, &tab.text, subpath);
                 }
             }
-            Some(i) if is_canvas(&self.index.entries[i].path) => {
+            Some(i) if has_view(&self.index.entries[i].path) => {
                 let path = self.index.entries[i].path.clone();
                 self.open(&path, None);
             }
@@ -680,7 +702,7 @@ impl Workspace {
             Ok((text, _)) => text,
             Err(e) => return self.error = Some(format!("Could not read the template {path}: {e}")),
         };
-        let Some(tab) = self.tabs.get_mut(self.active).filter(|t| !t.is_canvas()) else { return };
+        let Some(tab) = self.tabs.get_mut(self.active).filter(|t| !t.is_plain()) else { return };
         let text = fill_template(&template, tab.title(), &|f| dates::format(now, f));
         let at = tab.selection.clone();
         let end = at.start + text.len();
@@ -748,6 +770,30 @@ impl Workspace {
             }
         }
         all.into_values().collect()
+    }
+
+    /// Changes a property of a note, or takes it away.
+    pub fn set_property(&mut self, path: &str, name: &str, value: Option<&vellum_core::Value>) {
+        self.error = None;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.path == path) {
+            let (range, text) = field_edit(&tab.text, name, value);
+            let grown = text.len() as isize - range.len() as isize;
+            let moved = |at: usize| if at >= range.end { at.saturating_add_signed(grown) } else { at.min(range.start) };
+            let at = moved(tab.selection.start)..moved(tab.selection.end);
+            tab.text.replace_range(range, &text);
+            (tab.cursor, tab.selection) = (at.end, at);
+            return tab.edited();
+        }
+        let file = self.root.join(path);
+        let result = load(&file).map_err(SaveError::from).and_then(|(mut text, stamp)| {
+            let (range, new) = field_edit(&text, name, value);
+            text.replace_range(range, &new);
+            save(&file, &text, Some(stamp))
+        });
+        match result {
+            Ok(_) => self.scan(),
+            Err(e) => self.error = Some(format!("Could not change {path}: {e}")),
+        }
     }
 
     /// Copies a file into the vault and embeds it at the cursor.
@@ -822,7 +868,7 @@ impl Workspace {
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let name = name.trim();
-                let path = if is_note(name) || is_canvas(name) { name.to_owned() } else { format!("{name}.md") };
+                let path = if is_note(name) || has_view(name) { name.to_owned() } else { format!("{name}.md") };
                 self.open(&path, None);
             }
             Err(e) => self.error = Some(format!("Could not create “{name}”: {e}")),

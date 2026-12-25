@@ -3,7 +3,7 @@
 use crate::addons::Addons;
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::theme::{Look, bold};
-use crate::workspace::{Tab, list_marker};
+use crate::workspace::{Tab, list_marker, plain_spans};
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, FontFamily, FontId, Key, Modifiers, Sense, Stroke, Ui};
 use std::collections::HashMap;
@@ -96,10 +96,12 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     // The lines being edited show their Markdown.
     let shown = if focused || !look.live { tab.line(tab.selection.start.min(tab.text.len())).start..tab.line(tab.selection.end.min(tab.text.len())).end } else { usize::MAX..usize::MAX };
     let version = (id, tab.version);
-    if look.live && parts.as_ref().is_none_or(|(v, _)| *v != version) {
+    let markdown = !tab.is_plain();
+    let live = look.live && markdown;
+    if live && parts.as_ref().is_none_or(|(v, _)| *v != version) {
         *parts = Some((version, Rc::new(find_parts(&tab.text, sections(&tab.text), env.addons))));
     }
-    let known = parts.as_ref().filter(|_| look.live).map(|p| p.1.clone()).unwrap_or_default();
+    let known = parts.as_ref().filter(|_| live).map(|p| p.1.clone()).unwrap_or_default();
 
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
         let width = (ui.available_width() - 32.0).clamp(120.0, look.width);
@@ -129,8 +131,8 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 let text = text.as_str();
                 // The text differs while an edit made this frame is being applied.
                 if styled.job.text != text {
-                    let (note, spans, sections) = analyse(text);
-                    let new = Rc::new(if look.live { find_parts(text, sections, addons) } else { Vec::new() });
+                    let (note, spans, sections) = if markdown { analyse(text) } else { (Default::default(), plain_spans(text), Vec::new()) };
+                    let new = Rc::new(if live { find_parts(text, sections, addons) } else { Vec::new() });
                     let line = (look.size * 1.55).round();
                     let away = new.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
                     styled.drawn = away.map(|p| (p.clone(), heights_known.get(&p.key).copied().unwrap_or(line))).collect();
@@ -283,7 +285,7 @@ fn draw(
 fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> {
     let wanted = |b: &Block| match b {
         Block::Table { .. } | Block::Callout { .. } | Block::Math(_) | Block::Properties(_) | Block::Rule => true,
-        Block::Code { language, .. } => addons.draws(language),
+        Block::Code { language, .. } => language == "base" || addons.draws(language),
         Block::Paragraph(text) => !text.is_empty() && text.iter().all(|t| matches!(t, Inline::Embed { .. } | Inline::Break)),
         _ => false,
     };

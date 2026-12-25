@@ -97,7 +97,7 @@ pub(crate) fn inside(root: &Path, folder: &Path) -> io::Result<()> {
 pub fn create(root: &Path, name: &str) -> io::Result<String> {
     let name = name.trim().trim_matches('/');
     check_name(name)?;
-    let name = if is_markdown(name) || name.ends_with(".canvas") { name.to_owned() } else { format!("{name}.md") };
+    let name = if is_markdown(name) || name.ends_with(".canvas") || name.ends_with(".base") { name.to_owned() } else { format!("{name}.md") };
     let path = root.join(&name);
     let folder = path.parent().unwrap();
     inside(root, folder)?;

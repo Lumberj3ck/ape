@@ -5,10 +5,11 @@ use crate::editor::{self, Editor, Outcome};
 use crate::graph::Graph;
 use crate::images::is_picture;
 use crate::plugins::Host;
+use crate::props::{self, Form};
 use crate::reader::{self, Click, Reader};
 use crate::settings::{OpenTab, Session, Settings, Theme, save_session, sessions, write};
 use crate::theme::{self, Look};
-use crate::workspace::{RowKind, Workspace, is_canvas};
+use crate::workspace::{RowKind, Workspace, has_view};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
 use jiff::ZonedDateTime;
 use std::path::{Path, PathBuf};
@@ -29,6 +30,7 @@ pub struct App {
     editors: [Editor; 2],
     readers: [Reader; 2],
     canvases: [Canvas; 2],
+    form: Form,
     split: Option<Split>,
     /// As it was last written.
     session: Session,
@@ -142,6 +144,7 @@ impl App {
             editors: Default::default(),
             readers: Default::default(),
             canvases: Default::default(),
+            form: Form::default(),
             split: None,
             session: Session::default(),
             addons: Addons::default(),
@@ -315,7 +318,7 @@ impl App {
             });
         }
         if self.right {
-            egui::Panel::right("context").default_size(240.0).size_range(160.0..=480.0).show(ui, |ui| context(ui, w, &mut actions));
+            egui::Panel::right("context").default_size(240.0).size_range(160.0..=480.0).show(ui, |ui| context(ui, w, &mut self.form, &look, &mut actions));
         }
         egui::CentralPanel::default().show(ui, |ui| {
             tabs(ui, w, self.graph.is_some(), &mut actions);
@@ -348,6 +351,8 @@ impl App {
                         let mut env = reader::Env { addons, root: &w.root, index: &w.index, look: &look };
                         let outcome = if tab.is_canvas() {
                             canvas::show(ui, tab, &mut canvases[side], &mut env, active).map(Action::Click)
+                        } else if tab.reading && tab.is_base() {
+                            reader::base(ui, tab, &mut readers[side], &mut env).map(Action::Click)
                         } else if tab.reading {
                             reader::show(ui, tab, &mut readers[side], &mut env).map(Action::Click)
                         } else {
@@ -447,6 +452,10 @@ impl App {
                     }
                     return;
                 }
+                Click::Set(path, name, value) => {
+                    w.set_property(&path, &name, value.as_ref());
+                    return;
+                }
                 Click::Task(at) => {
                     if let Some(tab) = w.tabs.get_mut(w.active) {
                         tab.toggle_task(at);
@@ -454,9 +463,7 @@ impl App {
                 }
             },
             Action::Outside(path) => {
-                if path.ends_with(".base") {
-                    self.plugins(|h| h.open(&path));
-                } else if let Err(e) = launch(w.root.join(&path).as_os_str()) {
+                if let Err(e) = launch(w.root.join(&path).as_os_str()) {
                     w.error = Some(format!("Could not open {path}: {e}"));
                 }
             }
@@ -515,7 +522,8 @@ impl App {
             Command::Palette => overlay(OverlayKind::Palette),
             Command::Switcher => overlay(OverlayKind::Switcher),
             Command::Search => overlay(OverlayKind::Search),
-            Command::Reading | Command::Template if w.tabs[active].is_canvas() => return,
+            Command::Reading if w.tabs[active].is_canvas() => return,
+            Command::Template if w.tabs[active].is_plain() => return,
             Command::Template => overlay(OverlayKind::Template),
             Command::Split => {
                 self.graph = None;
@@ -537,6 +545,10 @@ impl App {
             Command::NewCanvas => {
                 self.graph = None;
                 return w.create_untitled("", "canvas");
+            }
+            Command::NewBase => {
+                self.graph = None;
+                return w.create_untitled("", "base");
             }
             Command::Close => Action::Close(active),
             Command::NextTab => Action::Activate((active + 1) % count),
@@ -582,7 +594,7 @@ impl App {
             }
             Command::Bold | Command::Italic | Command::Highlight | Command::InsertLink | Command::ToggleTask => {
                 let tab = &mut w.tabs[active];
-                if tab.reading || tab.is_canvas() || self.graph.is_some() {
+                if tab.reading || tab.is_plain() || self.graph.is_some() {
                     return;
                 }
                 match command {
@@ -674,7 +686,7 @@ fn launch(what: &std::ffi::OsStr) -> std::io::Result<()> {
 
 fn open(w: &Workspace, path: &str) -> Action {
     match w.index.find(path) {
-        Some(i) if w.index.entries[i].note.is_none() && !is_canvas(path) => Action::Outside(path.to_owned()),
+        Some(i) if w.index.entries[i].note.is_none() && !has_view(path) => Action::Outside(path.to_owned()),
         _ => Action::Open(path.to_owned(), None),
     }
 }
@@ -798,11 +810,14 @@ fn bookmarks(ui: &mut Ui, lists: &Lists, w: &Workspace, actions: &mut Vec<Action
     });
 }
 
-fn context(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
+fn context(ui: &mut Ui, w: &Workspace, form: &mut Form, look: &Look, actions: &mut Vec<Action>) {
     let Some(tab) = w.tab() else { return };
     let accent = ui.visuals().hyperlink_color;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.add_space(6.0);
+        if !tab.is_plain() {
+            actions.extend(props::show(ui, tab, form, &look.colors).map(Action::Click));
+        }
         ui.strong("Outline");
         if tab.note.headings.is_empty() {
             ui.weak("No headings");
@@ -861,7 +876,7 @@ fn status(ui: &mut Ui, w: &Workspace, lists: &Lists, host: Option<&Host>, action
             ui.weak(notice);
         }
         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-            if let Some(tab) = w.tab().filter(|t| !t.is_canvas()) {
+            if let Some(tab) = w.tab().filter(|t| !t.is_plain()) {
                 ui.weak(format!("{} characters", lists.count.3));
                 ui.weak(format!("{} words", lists.count.2));
                 let mode = if tab.reading { "Reading" } else { "Editing" };
@@ -947,7 +962,7 @@ impl Dialog {
                     let to = to.trim().to_owned();
                     // Losing the extension would turn a note into something else.
                     // Without it, the file would no longer open here.
-                    let missing = [".md", ".canvas"].into_iter().find(|e| from.ends_with(e) && !to.ends_with(e));
+                    let missing = [".md", ".canvas", ".base"].into_iter().find(|e| from.ends_with(e) && !to.ends_with(e));
                     let to = format!("{to}{}", missing.unwrap_or_default());
                     answer(ui, "Rename", Action::Rename(from.clone(), to));
                 }
@@ -1628,6 +1643,91 @@ mod tests {
     }
 
     #[test]
+    fn properties_are_a_form() {
+        let d = vault();
+        fs::write(d.path().join("P.md"), "---\ndone: false\nrating: 4\ntags: [a]\n---\nText\n").unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("P.md", None);
+        h.run_steps(4);
+        let text = |h: &Test| workspace(h).tab().unwrap().text.clone();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "done").click();
+        h.run_steps(4);
+        assert!(text(&h).starts_with("---\ndone: true\n"), "{}", text(&h));
+        h.get_all_by_value("4").next().unwrap().click();
+        h.run_steps(4);
+        press(&mut h, Modifiers::COMMAND, Key::A);
+        type_text(&mut h, "5");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert!(text(&h).contains("\nrating: 5\n"), "{}", text(&h));
+        h.get_by_label("+").click();
+        h.run_steps(4);
+        type_text(&mut h, "status");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        type_text(&mut h, "open: yes");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(text(&h), "---\ndone: true\nrating: 5\ntags: [a]\nstatus: \"open: yes\"\n---\nText\n");
+        h.get_by_label("a  ×").click();
+        h.run_steps(4);
+        assert!(text(&h).contains("\ntags: []\n"), "{}", text(&h));
+    }
+
+    const SHELF: &str = "filters: file.hasTag(\"book\")\nformulas: {half: price / 2}\nviews:\n  - type: table\n    name: Priced\n    order: [file.name, read, price, formula.half, author]\n    sort: [{property: price}]\n    summaries: {price: Sum}\n  - type: cards\n    name: Covers\n    image: note.cover\n    order: [file.name, author, price]\n    groupBy: {property: read}\n  - type: list\n    name: Plain\n    order: [file.name, author]\n  - type: kanban\n    name: Board\n    groupBy: {property: author}\n    order: [file.name, price]\n";
+
+    fn books(d: &tempfile::TempDir) {
+        for (name, price, read, author) in [("Dune", 12, true, "Herbert"), ("Emma", 7, false, "Austen"), ("Persuasion", 9, true, "Austen")] {
+            let text = format!("---\nprice: {price}\nread: {read}\nauthor: \"[[{author}]]\"\ncover: \"[[cover.svg]]\"\ntags: book\n---\n");
+            fs::write(d.path().join(format!("{name}.md")), text).unwrap();
+        }
+        fs::write(d.path().join("cover.svg"), r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"><rect width="200" height="120" fill="#456"/><circle cx="100" cy="60" r="40" fill="#fc8"/><text x="70" y="66" font-size="20">Cover</text></svg>"##).unwrap();
+        fs::write(d.path().join("Shelf.base"), SHELF).unwrap();
+        fs::write(d.path().join("Uses.md"), "Before\n\n![[Shelf.base#Plain]]\n\nAfter\n").unwrap();
+    }
+
+    #[test]
+    fn bases() {
+        let d = vault();
+        books(&d);
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Shelf.base", None);
+        h.run_steps(4);
+        h.get_by_label("3 results");
+        // The second row is Persuasion, whose box is in the second column.
+        let line = (app(&mut h).settings.text_size * 1.9).round();
+        let shown = h.get_by_label("Priced").rect();
+        let table = h.get_by_label("3 results").rect().bottom();
+        let mut seen = Vec::new();
+        for dy in 0..12 {
+            // Finds the first row by what a click on its name opens.
+            click(&mut h, egui::pos2(shown.left() + 20.0, table + 8.0 + dy as f32 * line / 2.0), 1);
+            let path = workspace(&h).tab().unwrap().path.clone();
+            if path != "Shelf.base" {
+                seen.push(path);
+                app(&mut h).workspace.as_mut().unwrap().open("Shelf.base", None);
+                h.run_steps(3);
+            }
+        }
+        seen.dedup();
+        assert_eq!(seen, ["Emma.md", "Persuasion.md", "Dune.md"]);
+        app(&mut h).workspace.as_mut().unwrap().set_property("Emma.md", "price", Some(&vellum_core::Value::Number(70.0)));
+        assert!(app(&mut h).workspace.as_mut().unwrap().save_all());
+        assert!(fs::read_to_string(d.path().join("Emma.md")).unwrap().starts_with("---\nprice: 70\nread"));
+        for view in ["Covers", "Plain", "Board"] {
+            h.get_by_label(view).click();
+            h.run_steps(4);
+        }
+        // As text, and back.
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        assert!(!workspace(&h).tab().unwrap().reading);
+        type_text(&mut h, "#");
+        assert!(workspace(&h).tab().unwrap().text.starts_with("#filters"));
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        h.run_steps(3);
+        app(&mut h).workspace.as_mut().unwrap().open("Uses.md", None);
+        h.run_steps(6);
+        h.get_by_label("3 results");
+    }
+
+    #[test]
     fn live_preview_can_be_used() {
         let d = vault();
         fs::write(d.path().join("L.md"), "first\n\n- [ ] task\n\n> [!tip] Go to\n> [[Projects/Engine|the engine]]\n").unwrap();
@@ -1745,6 +1845,25 @@ mod tests {
             click(&mut h, egui::pos2(500.0, 500.0), 1);
         }
         h.render().unwrap().save(out.join("canvas.png")).unwrap();
+        books(&d);
+        app(&mut h).workspace.as_mut().unwrap().scan();
+        until(&mut h, |w| w.index.find("Shelf.base").is_some());
+        app(&mut h).workspace.as_mut().unwrap().open("Shelf.base", None);
+        h.run_steps(4);
+        h.render().unwrap().save(out.join("base-table.png")).unwrap();
+        for view in ["Covers", "Board"] {
+            // These places are in pixels of the picture.
+            let at = h.get_by_label(view).rect().center() / 1.5;
+            click(&mut h, at, 1);
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(10));
+                h.run_steps(1);
+            }
+            h.render().unwrap().save(out.join(format!("base-{view}.png"))).unwrap();
+        }
+        app(&mut h).workspace.as_mut().unwrap().open("Uses.md", None);
+        h.run_steps(6);
+        h.render().unwrap().save(out.join("base-embedded.png")).unwrap();
         press(&mut h, Modifiers::COMMAND, Key::Comma);
         h.run_steps(3);
         h.render().unwrap().save(out.join("settings.png")).unwrap();

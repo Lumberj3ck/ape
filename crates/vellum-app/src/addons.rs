@@ -119,7 +119,7 @@ impl Addons {
         let (addon, command) = id.split_once(':').unwrap_or((id, ""));
         let addon = self.all.iter_mut().find(|a| a.on && a.manifest.id == addon).ok_or("It is turned off")?;
         let mut input = json!({ "command": command });
-        if let Some(tab) = w.tab().filter(|t| !t.is_canvas()) {
+        if let Some(tab) = w.tab().filter(|t| !t.is_plain()) {
             input["note"] = json!({ "path": tab.path, "text": tab.text, "selection": [tab.selection.start, tab.selection.end] });
         }
         let answer = addon.run(&input, &w.root, &w.index, COMMAND_WORK)?;
@@ -164,7 +164,7 @@ fn apply(answer: &Value, w: &mut Workspace, may_write: bool) -> Result<(), Strin
         w.scan();
         return Ok(());
     }
-    if let (Some(text), Some(tab)) = (answer["insert"].as_str(), w.tabs.get_mut(w.active).filter(|t| !t.is_canvas())) {
+    if let (Some(text), Some(tab)) = (answer["insert"].as_str(), w.tabs.get_mut(w.active).filter(|t| !t.is_plain())) {
         let range = match &answer["range"] {
             Value::Null => tab.selection.clone(),
             range => {

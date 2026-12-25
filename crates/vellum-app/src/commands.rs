@@ -12,6 +12,7 @@ pub enum Command {
     NewNote,
     NewFolder,
     NewCanvas,
+    NewBase,
     Save,
     Close,
     Back,
@@ -66,6 +67,7 @@ commands! {
     NewNote "new-note" "Create new note" "Ctrl+N" false;
     NewFolder "new-folder" "Create new folder" "" false;
     NewCanvas "new-canvas" "Create new canvas" "" false;
+    NewBase "new-base" "Create new base" "" false;
     Save "save" "Save current note" "Ctrl+S" true;
     Close "close-tab" "Close current tab" "Ctrl+W" true;
     Back "back" "Go back" "Ctrl+Alt+Left" false;
