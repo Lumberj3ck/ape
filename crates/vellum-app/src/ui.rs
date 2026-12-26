@@ -2745,6 +2745,9 @@ mod tests {
         // Austen's column comes first, with Emma on top.
         let (from, to) = (h.get_by_label("Austen").rect(), h.get_by_label("Herbert").rect());
         let (from, to) = (from.left_bottom() + egui::vec2(60.0, 60.0), to.left_bottom() + egui::vec2(60.0, 200.0));
+        // The list of files has it as well.
+        let first = |h: &Test| h.query_all_by_label("Emma").any(|n| (from.x - 60.0..to.x - 60.0).contains(&n.rect().left()));
+        assert!(first(&h));
         h.drag_at(from);
         h.run_steps(2);
         for i in 1..=8 {
@@ -2756,6 +2759,13 @@ mod tests {
         assert_eq!(fs::read_to_string(d.path().join("Emma.md")).unwrap(), "---\nprice: 7\nread: false\nauthor: \"[[Herbert]]\"\ncover: \"[[cover.svg]]\"\ntags: book\n---\n");
         assert_eq!(workspace(&h).tabs.len(), 1, "it was not a click");
         until(&mut h, |w| !w.is_loading());
+        // The cards are asked for anew after that.
+        let gone = Instant::now();
+        while first(&h) {
+            assert!(gone.elapsed() < Duration::from_secs(20), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+            h.step();
+        }
         click(&mut h, from, 1);
         assert_eq!(workspace(&h).tab().unwrap().path, "Persuasion.md");
     }

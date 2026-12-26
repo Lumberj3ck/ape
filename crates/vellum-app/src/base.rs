@@ -406,6 +406,8 @@ impl Draw<'_, '_> {
         ui.painter().rect(rect, 8.0, c.window, Stroke::new(1.0, c.line), StrokeKind::Inside);
         ui.push_id((row.entry, g), |ui| {
             let whole = ui.interact(rect, ui.id().with("card"), sense).on_hover_cursor(CursorIcon::PointingHand);
+            let title = Path::new(&entry.path).file_stem().unwrap_or_default().to_string_lossy();
+            whole.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &*title));
             if whole.clicked() {
                 self.click = Some(Click::File(entry.path.clone(), String::new()));
             }
