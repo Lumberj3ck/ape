@@ -642,11 +642,21 @@ fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> 
     let wanted = |b: &Block| match b {
         Block::Table { .. } | Block::Callout { .. } | Block::Math(_) | Block::Properties(_) | Block::Rule => true,
         Block::Code { language, .. } => matches!(language.as_str(), "base" | "tasks" | "dataview" | "mermaid" | "query") || addons.draws(language),
-        Block::Paragraph(text) => !text.is_empty() && text.iter().all(|t| matches!(t, Inline::Embed { .. } | Inline::Break)),
+        Block::Paragraph(text) => text.iter().any(|t| matches!(t, Inline::Embed { .. })),
         _ => false,
     };
     // A line with more than HTML in it is a paragraph, and changed where it is.
     let html = |r: &Range<usize>, blocks: &[Block]| text[r.clone()].starts_with('<') && !matches!(blocks, [Block::Paragraph(_)]);
+    let mut sections = sections;
+    // A picture at a side and the text next to it are drawn as one.
+    for i in (1..sections.len()).rev() {
+        if let ([Block::Paragraph(a)], [Block::Paragraph(b)]) = (&sections[i - 1].1[..], &sections[i].1[..])
+            && let Some(both) = reader::beside(a, b)
+        {
+            sections[i - 1] = (sections[i - 1].0.start..sections[i].0.end, vec![Block::Paragraph(both)]);
+            sections.remove(i);
+        }
+    }
     let all = sections.into_iter().filter(|(range, blocks)| !range.is_empty() && (html(range, blocks) || blocks.iter().any(wanted)));
     all.map(|(range, blocks)| {
         let mut hasher = DefaultHasher::new();
@@ -1133,13 +1143,17 @@ mod tests {
         let text = "---\na: é\n---\n- [x] t\n  * b\n1. n\n\n| a |\n|--|\n| **b** |\n\n![[p.png]]\n\nsee ![[p.png]]\n\n```x\ny\n```\n***";
         let parts = find_parts(text, sections(text), &Addons::default());
         let found: Vec<&str> = parts.iter().map(|p| &text[p.range.clone()]).collect();
-        assert_eq!(found, ["---\na: é\n---", "| a |\n|--|\n| **b** |", "![[p.png]]", "***"]);
+        assert_eq!(found, ["---\na: é\n---", "| a |\n|--|\n| **b** |", "![[p.png]]", "see ![[p.png]]", "***"]);
         let drawn: Vec<_> = parts.into_iter().map(|p| (p, 50.0)).collect();
         let (job, marks, _) = style(text, &spans(text), (&(usize::MAX..usize::MAX), None), &drawn, &look, &|_| Some((5.0, 23.0)));
         assert_eq!(job.text, text);
-        assert_eq!(job.sections.iter().filter(|s| s.format.line_height == Some(50.0)).count(), 4);
+        assert_eq!(job.sections.iter().filter(|s| s.format.line_height == Some(50.0)).count(), 5);
         let at = |t: &str| text.find(t).unwrap();
         assert_eq!(marks, [Mark { at: at("- [x]"), task: Some(('x', at("[x]"))), quote: false }, Mark { at: at("* b"), task: None, quote: false }]);
+        // A picture at a side is drawn together with the text next to it.
+        let text = "![[p.png#right]]\n\nb *c*\n\nd";
+        let parts = find_parts(text, sections(text), &Addons::default());
+        assert_eq!(parts.iter().map(|p| text[p.range.clone()].trim_end()).collect::<Vec<_>>(), ["![[p.png#right]]\n\nb *c*"]);
     }
 
     /// `cargo test --release steps -- --ignored --nocapture`

@@ -125,7 +125,7 @@ pub fn base(ui: &mut Ui, tab: &Tab, reader: &mut Reader, env: &mut Env) -> Optio
 pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> Option<Click> {
     let look = env.look;
     if reader.shown.as_ref().is_none_or(|(p, v, _)| *p != tab.path || *v != tab.version) {
-        reader.shown = Some((tab.path.clone(), tab.version, Rc::new(document_with(&tab.text, look.strict))));
+        reader.shown = Some((tab.path.clone(), tab.version, Rc::new(joined(document_with(&tab.text, look.strict)))));
         reader.heights.clear();
     }
     if reader.look.replace(*look).is_none_or(|l| l != *look) {
@@ -564,10 +564,21 @@ impl Draw<'_> {
         });
     }
 
-    /// Draws a paragraph, with pictures and embedded notes on lines of their own.
+    /// Draws a paragraph, with pictures and embedded notes on lines of their own, or next to the
+    /// text if they are at a side.
     fn text(&mut self, ui: &mut Ui, all: &[Inline], size: f32, strong: bool) {
         let mut run = Run::default();
+        // Lines end before more text only, since pictures start a line anyway.
+        let mut ends = 0;
+        let mut beside: Option<Beside> = None;
         for (i, part) in all.iter().enumerate() {
+            if let Inline::Text { .. } = part {
+                for _ in 0..std::mem::take(&mut ends) {
+                    if run.chars > 0 {
+                        run.add("\n", self.format(&Style::default(), false, size, strong));
+                    }
+                }
+            }
             match part {
                 Inline::Text { text, look, link } => {
                     let start = run.chars;
@@ -596,14 +607,70 @@ impl Draw<'_> {
                         run.links.push((start..run.chars, click));
                     }
                 }
-                Inline::Break => run.add("\n", self.format(&Style::default(), false, size, strong)),
+                Inline::Break => ends += 1,
                 Inline::Embed { target, label } => {
-                    self.run(ui, std::mem::take(&mut run));
+                    self.flow(ui, std::mem::take(&mut run), &mut beside);
+                    ends = 0;
+                    clear(ui, &mut beside);
+                    let side = side(target, label).filter(|s| *s != Side::Center && !self.whole);
+                    if let Some(side) = side && let Some((texture, full)) = self.photo(ui, target) {
+                        let space = ui.available_width();
+                        let photo = photo_size(full, label, space);
+                        if photo.x < space * 0.72 {
+                            let left = if side == Side::Left { ui.cursor().left() } else { ui.cursor().left() + space - photo.x };
+                            let area = Rect::from_min_size(pos2(left, ui.cursor().top() + 4.0), photo);
+                            egui::Image::new((texture.id(), photo)).corner_radius(4).paint_at(ui, area);
+                            beside = Some(Beside { area, side });
+                            continue;
+                        }
+                    }
                     ui.push_id(("embed", i), |ui| self.embed(ui, target, label));
                 }
             }
         }
-        self.run(ui, run);
+        self.flow(ui, run, &mut beside);
+        clear(ui, &mut beside);
+    }
+
+    /// Draws text next to a picture as far as that goes down, and the rest below it.
+    fn flow(&mut self, ui: &mut Ui, run: Run, beside: &mut Option<Beside>) {
+        let Some(Beside { area, side }) = beside.as_ref().filter(|_| !run.job.text.trim().is_empty()) else { return self.run(ui, run) };
+        const GAP: f32 = 20.0;
+        let (top, space) = (ui.cursor().top(), ui.available_rect_before_wrap());
+        let lines = if *side == Side::Left { area.right() + GAP..=space.right() } else { space.left()..=area.left() - GAP };
+        let mut job = run.job.clone();
+        job.wrap.max_width = lines.end() - lines.start();
+        let galley = ui.painter().layout_job(job);
+        let high = area.bottom() - top;
+        // A line that is mostly next to the picture still belongs there.
+        let fit = galley.rows.iter().take_while(|r| r.rect().center().y < high).count();
+        let chars = galley.rows[..fit].iter().map(|r| r.char_count_including_newline().0).sum();
+        let (first, rest) = if fit < galley.rows.len() { run.split(chars) } else { (run, Run::default()) };
+        let narrow = Rect::from_x_y_ranges(lines, top..=top + high.max(0.0));
+        let mut next = ui.new_child(egui::UiBuilder::new().max_rect(narrow).id_salt("beside").layout(egui::Layout::top_down(egui::Align::Min)));
+        self.run(&mut next, first);
+        ui.add_space(next.min_rect().height());
+        if !rest.job.text.is_empty() {
+            clear(ui, beside);
+            self.run(ui, rest);
+        }
+    }
+
+    /// The picture that a link leads to, once it is loaded.
+    fn photo(&mut self, ui: &Ui, target: &Target) -> Option<(egui::TextureHandle, egui::Vec2)> {
+        let picture = match target {
+            Target::Web(url) if self.look.web && !is_page(url) => self.memory.images.web(ui.ctx(), url),
+            Target::Vault(target) => {
+                let found = self.index.resolve(target.split('#').next()?, self.from?)?;
+                let entry = &self.index.entries[found];
+                if !is_picture(&entry.path) {
+                    return None;
+                }
+                self.memory.images.get(ui.ctx(), &self.root.join(&entry.path), entry.version() as i64)
+            }
+            _ => return None,
+        };
+        if let Picture::Ready(texture, full) = picture { Some((texture.clone(), *full)) } else { None }
     }
 
     fn run(&mut self, ui: &mut Ui, mut run: Run) {
@@ -789,18 +856,21 @@ impl Draw<'_> {
         }
     }
 
-    /// A picture with the size that its label asks for: `![[a.png|100]]` or `|100x50`.
-    fn picture(ui: &mut Ui, texture: &egui::TextureHandle, full: egui::Vec2, label: &str, whole: bool) -> egui::Response {
-        let label = label.rsplit('|').next().unwrap_or(label);
-        let (w, h) = label.split_once('x').map_or((label, None), |(w, h)| (w, Some(h)));
-        let size = match (w.trim().parse::<f32>().ok(), h.map(|h| h.trim().parse::<f32>())) {
-            (Some(w), Some(Ok(h))) => vec2(w, h),
-            (Some(w), None) => full * (w / full.x),
-            _ => full,
-        };
+    /// A picture with the size and at the side that the link to it asks for.
+    fn picture(ui: &mut Ui, texture: &egui::TextureHandle, full: egui::Vec2, target: &Target, label: &str, whole: bool) {
         let space = ui.available_size();
-        let size = if whole { full * (space.x / full.x).min(space.y / full.y) } else { size * (space.x / size.x.max(1.0)).min(1.0) };
-        ui.add(egui::Image::new((texture.id(), size)).corner_radius(4))
+        let size = if whole { full * (space.x / full.x).min(space.y / full.y) } else { photo_size(full, label, space.x) };
+        let align = match side(target, label).filter(|_| !whole) {
+            Some(Side::Center) => egui::Align::Center,
+            Some(Side::Right) => egui::Align::Max,
+            _ => egui::Align::Min,
+        };
+        let left = (space.x - size.x).max(0.0) * align.to_factor();
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(left);
+            ui.add(egui::Image::new((texture.id(), size)).corner_radius(4));
+        });
     }
 
     /// A file that has no picture, to be opened with another program.
@@ -819,10 +889,10 @@ impl Draw<'_> {
     }
 
     fn embed(&mut self, ui: &mut Ui, target: &Target, label: &str) {
+        let link = target;
         let target = match target {
             Target::Web(url) => {
-                let page = ["youtube.com/", "youtu.be/", "vimeo.com/", "twitter.com/", "x.com/"].iter().any(|s| url.contains(s));
-                if self.look.web && !page {
+                if self.look.web && !is_page(url) {
                     match self.memory.images.web(ui.ctx(), url) {
                         Picture::Loading => {
                             ui.add(egui::Spinner::new());
@@ -830,7 +900,7 @@ impl Draw<'_> {
                         }
                         Picture::Ready(texture, full) => {
                             let (texture, full) = (texture.clone(), *full);
-                            Self::picture(ui, &texture, full, label, self.whole);
+                            Self::picture(ui, &texture, full, link, label, self.whole);
                             return;
                         }
                         Picture::Failed(_) => {}
@@ -881,7 +951,7 @@ impl Draw<'_> {
                 }
                 Picture::Ready(texture, full) => {
                     let (texture, full) = (texture.clone(), *full);
-                    Self::picture(ui, &texture, full, label, self.whole);
+                    Self::picture(ui, &texture, full, &Target::Vault(target.to_owned()), label, self.whole);
                 }
             }
             return;
@@ -893,7 +963,7 @@ impl Draw<'_> {
         if self.memory.embeds.get(&key).is_none_or(|(v, _)| *v != version) {
             let blocks = std::fs::read_to_string(self.root.join(&entry.path)).ok().and_then(|text| {
                 let range = part.map_or(Some(0..text.len()), |p| section(&parse(&text), &text, p))?;
-                let mut blocks = document_with(&text[range], self.look.strict);
+                let mut blocks = joined(document_with(&text[range], self.look.strict));
                 blocks.retain(|b| !matches!(b, Block::Properties(_)));
                 Some(Rc::new(blocks))
             });
@@ -995,6 +1065,74 @@ fn fit(widths: &mut [f32], space: f32) {
     }
 }
 
+/// Where a picture goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    Left,
+    Center,
+    Right,
+}
+
+/// A picture with text next to it.
+struct Beside {
+    area: Rect,
+    side: Side,
+}
+
+/// Goes below a picture that is at a side.
+fn clear(ui: &mut Ui, beside: &mut Option<Beside>) {
+    if let Some(b) = beside.take() {
+        ui.add_space((b.area.bottom() + 6.0 - ui.cursor().top()).max(0.0));
+    }
+}
+
+/// The side that a link asks for: `![[a.png#left]]`, or `![[a.png|left]]`, which can have a size too.
+fn side(target: &Target, label: &str) -> Option<Side> {
+    let (Target::Vault(t) | Target::Web(t)) = target else { return None };
+    t.rsplit_once('#').map(|t| t.1).into_iter().chain(label.split('|')).find_map(|word| match word.trim() {
+        "left" => Some(Side::Left),
+        "right" => Some(Side::Right),
+        "center" | "centre" => Some(Side::Center),
+        _ => None,
+    })
+}
+
+/// The size a label asks for, such as `100` or `100x50`, but not wider than the space.
+fn photo_size(full: egui::Vec2, label: &str, space: f32) -> egui::Vec2 {
+    let number = |t: &str| t.trim().parse::<f32>().ok().filter(|n| *n > 0.0 && n.is_finite());
+    let asked = label.rsplit('|').find_map(|part| match part.split_once('x') {
+        Some((w, h)) => Some(vec2(number(w)?, number(h)?)),
+        None => number(part).map(|w| full * (w / full.x)),
+    });
+    let size = asked.unwrap_or(full);
+    size * (space / size.x.max(1.0)).min(1.0)
+}
+
+/// Sites whose addresses are embedded as pictures, but are not.
+fn is_page(url: &str) -> bool {
+    ["youtube.com/", "youtu.be/", "vimeo.com/", "twitter.com/", "x.com/"].iter().any(|s| url.contains(s))
+}
+
+/// A paragraph with only a picture at a side together with the one after it, whose text goes next
+/// to the picture.
+pub fn beside(picture: &[Inline], text: &[Inline]) -> Option<Vec<Inline>> {
+    let at_side = |t: &Inline| matches!(t, Inline::Embed { target, label } if side(target, label).is_some_and(|s| s != Side::Center));
+    let first = matches!(text.first()?, Inline::Text { .. });
+    (first && picture.iter().any(at_side) && picture.iter().all(|t| at_side(t) || *t == Inline::Break)).then(|| [picture, text].concat())
+}
+
+fn joined(mut blocks: Vec<Block>) -> Vec<Block> {
+    for i in (1..blocks.len()).rev() {
+        if let (Block::Paragraph(a), Block::Paragraph(b)) = (&blocks[i - 1], &blocks[i])
+            && let Some(both) = beside(a, b)
+        {
+            blocks[i - 1] = Block::Paragraph(both);
+            blocks.remove(i);
+        }
+    }
+    blocks
+}
+
 /// Text drawn together, and what its parts do when clicked.
 #[derive(Default)]
 struct Run {
@@ -1016,6 +1154,42 @@ impl Run {
         self.code = code;
         self.job.append(text, space, format);
         self.chars += text.chars().count();
+    }
+
+    /// The first characters and the rest.
+    fn split(self, at: usize) -> (Run, Run) {
+        let (mut first, mut rest) = (Run::default(), Run::default());
+        let byte = self.job.text.char_indices().nth(at).map_or(self.job.text.len(), |(i, _)| i);
+        for s in &self.job.sections {
+            let range = s.byte_range.start.0..s.byte_range.end.0;
+            for (part, run) in [(range.start.min(byte)..range.end.min(byte), &mut first), (range.start.max(byte)..range.end.max(byte), &mut rest)] {
+                if !part.is_empty() {
+                    let space = if part.start == range.start { s.leading_space } else { 0.0 };
+                    // A line that ends here needs no empty one after it.
+                    let text = &self.job.text[part.clone()];
+                    let text = if part.end == byte { text.strip_suffix('\n').unwrap_or(text) } else { text };
+                    run.job.append(text, space, s.format.clone());
+                    run.chars += text.chars().count();
+                }
+            }
+        }
+        for (range, click) in self.links {
+            if range.start < at {
+                first.links.push((range.start..range.end.min(at), click.clone()));
+            }
+            if range.end > at {
+                rest.links.push((range.start.max(at) - at..range.end - at, click));
+            }
+        }
+        for (range, name) in self.notes {
+            let (run, from) = if range.start < at { (&mut first, 0) } else { (&mut rest, at) };
+            run.notes.push((range.start - from..range.end - from, name));
+        }
+        for (start, tex, size, color) in self.formulas {
+            let (run, from) = if start < at { (&mut first, 0) } else { (&mut rest, at) };
+            run.formulas.push((start - from, tex, size, color));
+        }
+        (first, rest)
     }
 }
 
@@ -1081,6 +1255,36 @@ mod tests {
         }
         assert_eq!(highlight("rust", "let x = 1", &look).sections.len(), 3);
     }
+
+    #[test]
+    fn pictures_go_where_they_are_told() {
+        let vault = |t: &str| Target::Vault(t.into());
+        for (target, label, want) in [
+            ("a.webp#left", "325x416", (Some(Side::Left), vec2(325.0, 416.0))), ("a.png", "right|100", (Some(Side::Right), vec2(100.0, 50.0))), ("a.png", "Alt text|center|50", (Some(Side::Center), vec2(50.0, 25.0))),
+            ("a.png", "", (None, vec2(200.0, 100.0))), ("a.png#part", "axb", (None, vec2(200.0, 100.0))), ("a.png", "0", (None, vec2(200.0, 100.0))), ("a.png", "1000", (None, vec2(600.0, 300.0))),
+        ] {
+            assert_eq!((side(&vault(target), label), photo_size(vec2(200.0, 100.0), label, 600.0)), want, "{target}|{label}");
+        }
+        // Text goes next to a picture at a side, also from the next paragraph.
+        let blocks = |t: &str| joined(document(t)).len();
+        assert_eq!((blocks("![[a.png#left]]\n\nb\n\nc"), blocks("![[a.png]]\n\nb"), blocks("![[a.png#left]]\n\n# b"), blocks("![[a.png#left]]")), (2, 2, 2, 1));
+    }
+
+    #[test]
+    fn text_is_split_with_what_is_in_it() {
+        let mut run = Run::default();
+        for t in ["é one\n", "two ", "three"] {
+            run.add(t, TextFormat::default());
+        }
+        run.links = vec![(2..5, Click::Notes), (6..12, Click::Tag("x".into()))];
+        run.notes = vec![(6..12, "n".into())];
+        run.formulas = vec![(10, "f".into(), 1.0, Color32::RED)];
+        let (a, b) = run.split(6);
+        assert_eq!((a.job.text.as_str(), b.job.text.as_str()), ("é one", "two three"));
+        assert_eq!((a.links, b.links), (vec![(2..5, Click::Notes)], vec![(0..6, Click::Tag("x".into()))]));
+        assert_eq!((b.notes, b.formulas[0].0, a.chars, b.chars), (vec![(0..6, "n".into())], 4, 5, 9));
+    }
+
     #[test]
     fn columns_fill_the_space() {
         for (mut widths, space, want) in [(vec![40.0, 40.0], 300.0, vec![150.0, 150.0]), (vec![50.0, 900.0], 400.0, vec![50.0, 350.0]), (vec![500.0; 5], 300.0, vec![90.0; 5]), (vec![], 300.0, vec![])] {

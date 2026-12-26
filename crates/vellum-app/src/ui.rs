@@ -3405,6 +3405,33 @@ mod tests {
         assert!(text(&h).starts_with("### Title\n"));
     }
 
+    #[test]
+    fn text_goes_next_to_pictures() {
+        let d = vault();
+        image::RgbImage::from_pixel(200, 150, image::Rgb([200, 30, 30])).save(d.path().join("red.png")).unwrap();
+        fs::write(d.path().join("P.md"), "intro\n\n![[red.png#left|200x150]]\nnext to it\n\nbelow\n\n![[red.png|right|100]]\n\nalso next\n").unwrap();
+        let mut h = start(d.path());
+        until(&mut h, |w| w.index.find("red.png").is_some());
+        app(&mut h).workspace.as_mut().unwrap().open("P.md", None);
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].reading = true;
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        let shot = h.render().unwrap();
+        let red = |x: u32, y: u32| shot.get_pixel(x, y).0[..3] == [200, 30, 30];
+        let rows: Vec<u32> = (0..shot.height()).filter(|y| (0..shot.width()).any(|x| red(x, *y))).collect();
+        let columns = |y: u32| ((0..shot.width()).find(|x| red(*x, y)).unwrap(), (0..shot.width()).rfind(|x| red(*x, y)).unwrap());
+        let (first, second) = (rows[0] + 75, rows[rows.len() - 1] - 30);
+        let ((left, end), (start, right)) = (columns(first), columns(second));
+        assert_eq!((rows.len(), end - left, right - start), (150 + 75, 199, 99));
+        assert!(start > left + 300 && left < 640, "{left} {start}");
+        // Text next to the first one, and nothing below that until its end.
+        let background = *shot.get_pixel(end + 100, rows[0] + 60);
+        let text = |ys: std::ops::Range<u32>| ys.into_iter().any(|y| (end + 10..end + 120).any(|x| *shot.get_pixel(x, y) != background));
+        assert!(text(rows[0]..rows[0] + 30) && !text(rows[0] + 40..rows[0] + 145));
+    }
+
     /// The same note in every theme, in the folder `VELLUM_SHOTS`.
     #[test]
     #[ignore = "writes pictures to VELLUM_SHOTS"]
