@@ -1,0 +1,94 @@
+{
+	"nodes": [
+		{
+			"id": "g",
+			"type": "group",
+			"x": -40,
+			"y": -70,
+			"width": 1030,
+			"height": 320,
+			"label": "Field trip"
+		},
+		{
+			"id": "a",
+			"type": "text",
+			"x": 0,
+			"y": 0,
+			"width": 250,
+			"height": 190,
+			"text": "# Prepare\n- [x] Permits\n- [ ] Vaccinations\n- [ ] Binoculars",
+			"color": "4"
+		},
+		{
+			"id": "b",
+			"type": "file",
+			"x": 350,
+			"y": 0,
+			"width": 270,
+			"height": 190,
+			"file": "Places/Virunga Mountains.md",
+			"color": "5"
+		},
+		{
+			"id": "c",
+			"type": "file",
+			"x": 710,
+			"y": 0,
+			"width": 240,
+			"height": 210,
+			"file": "Species/Eastern gorilla.md",
+			"color": "6"
+		},
+		{
+			"id": "d",
+			"type": "text",
+			"x": 350,
+			"y": 330,
+			"width": 270,
+			"height": 130,
+			"text": "**Rule one**\n\nKeep ten metres away. Always.",
+			"color": "1"
+		},
+		{
+			"id": "e",
+			"type": "file",
+			"x": 710,
+			"y": 330,
+			"width": 240,
+			"height": 84,
+			"file": "Attachments/forest.png"
+		}
+	],
+	"edges": [
+		{
+			"id": "1",
+			"fromNode": "a",
+			"fromSide": "right",
+			"toNode": "b",
+			"toSide": "left",
+			"label": "then"
+		},
+		{
+			"id": "2",
+			"fromNode": "b",
+			"fromSide": "right",
+			"toNode": "c",
+			"toSide": "left",
+			"label": "to see"
+		},
+		{
+			"id": "3",
+			"fromNode": "d",
+			"fromSide": "top",
+			"toNode": "b",
+			"toSide": "bottom"
+		},
+		{
+			"id": "4",
+			"fromNode": "c",
+			"fromSide": "bottom",
+			"toNode": "e",
+			"toSide": "top"
+		}
+	]
+}

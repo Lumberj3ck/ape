@@ -1,0 +1,29 @@
+filters:
+  and:
+    - file.hasTag("species")
+views:
+  - type: cards
+    name: Cards
+    image: note.cover
+    order:
+      - file.name
+      - note.status
+      - note.home
+  - type: table
+    name: Table
+    groupBy:
+      property: note.continent
+      direction: ASC
+    order:
+      - file.name
+      - note.family
+      - note.status
+      - note.home
+  - type: board
+    name: Board
+    groupBy:
+      property: note.family
+      direction: ASC
+    order:
+      - file.name
+      - note.status
