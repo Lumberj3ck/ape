@@ -24,6 +24,7 @@ use crate::settings::{data_folder, Font, OpenTab, Session, Settings, Theme, save
 use crate::theme::{self, Look};
 use crate::tables::{self, Table};
 use crate::vim::{self, Effect, Vim};
+use crate::wheel::Wheel;
 use crate::workspace::{DailyNames, RowKind, Workspace, has_view};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
 use jiff::civil::Date;
@@ -76,6 +77,7 @@ pub struct App {
     vault_error: Option<String>,
     /// Set if this is a phone.
     phone: Option<Phone>,
+    wheel: Wheel,
     vim: Vim,
 }
 
@@ -241,6 +243,7 @@ impl App {
             vim: Vim::default(),
         };
         if let Some(vault) = vault {
+            wheel: Wheel::default(),
             app.vault_input = vault.to_string_lossy().into_owned();
             app.open_vault(ctx, &vault);
         }
@@ -1298,6 +1301,7 @@ impl Lists {
         }
         if let Some(tab) = w.tab().filter(|t| t.version != self.count.1 || t.path != self.count.0) {
             self.count = (tab.path.clone(), tab.version, tab.text.split_whitespace().count(), tab.text.chars().count());
+        self.wheel.apply(ctx, raw, self.settings.scroll_speed.clamp(0.1, 10.0));
         }
     }
 }
@@ -2172,6 +2176,13 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                     let text = if minutes == 0.0 { "Only when asked".into() } else { minutes.to_string() };
                     if kit::slider(ui, &mut minutes, 0.0..=60.0, 1.0, "Minutes between syncs", &text).changed() {
                         plugins.sync_minutes = minutes as _;
+                    }
+                });
+                kit::wide_setting(ui, "Scroll speed", "Of wheels and touchpads.", |ui| {
+                    let mut speed = f64::from(new.scroll_speed);
+                    let text = format!("{speed:.1}×");
+                    if kit::slider(ui, &mut speed, 0.4..=3.0, 0.1, "Scroll speed", &text).changed() {
+                        new.scroll_speed = speed as f32;
                     }
                 });
             }
@@ -4090,6 +4101,47 @@ mod tests {
         )
         .unwrap();
         app(&mut h).workspace.as_mut().unwrap().scan();
+    /// `cargo test --release scrolling_time -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures time"]
+    fn scrolling_time() {
+        let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| N | 2 |\n\n> [!tip] Tip\n> body N, with words that are long enough to wrap around in the window, so that it is higher than what was expected of it at first, before it was seen by anyone\n\n```rust\nfn mainN() {}\n```\n\n";
+        for (kilobytes, reading) in [(10, false), (100, false), (1000, false), (10, true), (100, true), (1000, true)] {
+            let d = vault();
+            fs::write(d.path().join("Big.md"), (0..kilobytes * 1024 / part.len()).map(|i| part.replace('N', &i.to_string())).collect::<String>()).unwrap();
+            let ctx = egui::Context::default();
+            let mut app = App::new(&ctx, Some(d.path().to_owned()), None);
+            let mut time = 0.0;
+            let mut frame = |app: &mut App, events: Vec<egui::Event>| {
+                time += 1.0 / 60.0;
+                let screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 800.0)));
+                let started = std::time::Instant::now();
+                let output = ctx.run_ui(egui::RawInput { events, time: Some(time), screen_rect, ..Default::default() }, |ui| app.show(ui));
+                ctx.tessellate(output.shapes, output.pixels_per_point);
+                started.elapsed()
+            };
+            while app.workspace.as_ref().unwrap().is_loading() {
+                frame(&mut app, vec![]);
+            }
+            app.workspace.as_mut().unwrap().open("Big.md", None);
+            if reading {
+                app.run(&ctx, Command::Reading);
+            }
+            frame(&mut app, vec![egui::Event::PointerMoved(egui::pos2(600.0, 400.0))]);
+            for _ in 0..5 {
+                frame(&mut app, vec![]);
+            }
+            let mut all = Vec::new();
+            for i in 0..120 {
+                let wheel = egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -1.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE };
+                all.push(frame(&mut app, if i % 6 == 0 { vec![wheel] } else { vec![] }));
+            }
+            let slow = all.iter().filter(|t| t.as_millis() >= 16).count();
+            all.sort();
+            println!("{kilobytes} KB{}: middle {:.1?}, 90% {:.1?}, slowest {:.1?}, too slow {slow} of 120", if reading { " reading" } else { "" }, all[60], all[108], all[119]);
+        }
+    }
+
         until(&mut h, |w| w.index.find("Show.md").is_some() && w.index.find("sky.png").is_some());
         app(&mut h).workspace.as_mut().unwrap().open("Show.md", None);
         for _ in 0..20 {

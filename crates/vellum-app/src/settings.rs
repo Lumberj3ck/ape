@@ -37,6 +37,8 @@ pub struct Settings {
     pub font: Font,
     pub text_size: f32,
     pub line_width: f32,
+    /// How far a wheel or touchpad scrolls, compared to the usual.
+    pub scroll_speed: f32,
     /// Hide Markdown punctuation except on the line being edited.
     pub live_preview: Option<bool>,
     pub open_in_reading_view: Option<bool>,
@@ -123,6 +125,7 @@ impl Default for Settings {
             font: Font::default(),
             text_size: 15.5,
             line_width: 750.0,
+            scroll_speed: 1.0,
             live_preview: None,
             open_in_reading_view: None,
             accent: None,

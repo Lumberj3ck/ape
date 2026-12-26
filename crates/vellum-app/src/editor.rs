@@ -566,10 +566,42 @@ fn format_bar(ui: &Ui, tab: &Tab, bar: &mut Option<egui::Rect>, output: &egui::t
     chosen
 }
 
+impl Styled {
+    /// Gives parts as much room as they turned out to need, and moves what is below them, which
+    /// takes a moment where a new layout of a long note takes many. `rows` has where the parts are.
+    fn make_room(&mut self, heights: &HashMap<u64, f32>, rows: &[usize]) {
+        let Some(laid) = &mut self.galley else { return };
+        let scale = laid.scale;
+        let round = |y: f32| (y * scale).round() / scale;
+        let galley = Arc::make_mut(&mut laid.galley);
+        let mut parts = self.drawn.iter_mut().zip(rows).filter(|((p, _), _)| !p.blocks.is_empty()).peekable();
+        let mut y = 0.0;
+        for (i, placed) in galley.rows.iter_mut().enumerate() {
+            while let Some(((part, height), _)) = parts.next_if(|p| *p.1 == i) {
+                let Some(new) = heights.get(&part.key).copied().filter(|h| h != height) else { continue };
+                let row = Arc::make_mut(&mut placed.row);
+                if let Some(first) = row.glyphs.iter_mut().find(|g| g.line_height == *height) {
+                    first.line_height = new;
+                }
+                row.size.y = round(row.glyphs.iter().map(|g| g.line_height).fold(0.0, f32::max));
+                let section = self.job.sections.partition_point(|s| s.byte_range.start.0 < part.range.start);
+                if let Some(s) = self.job.sections.get_mut(section) {
+                    s.format.line_height = Some(new);
+                }
+                *height = new;
+            }
+            placed.pos.y = y;
+            y = round(y + placed.row.size.y);
+        }
+        galley.rect.max.y = y;
+        galley.mesh_bounds = galley.mesh_bounds.union(galley.rect);
+    }
+}
+
 /// Draws parts, bullets and checkboxes in the room left for them.
 #[allow(clippy::too_many_arguments)]
 fn draw(
-    ui: &mut Ui, tab: &Tab, styled: &Styled, heights: &mut HashMap<u64, f32>, memory: &mut Memory, env: &mut Env, output: &egui::text_edit::TextEditOutput, width: f32,
+    ui: &mut Ui, tab: &Tab, styled: &mut Styled, heights: &mut HashMap<u64, f32>, memory: &mut Memory, env: &mut Env, output: &egui::text_edit::TextEditOutput, width: f32,
     pointer: Pointer,
 ) -> Option<Click> {
     let (look, origin) = (env.look, output.galley_pos.to_vec2());
@@ -581,12 +613,15 @@ fn draw(
     let lift = egui::vec2(0.0, look.size * 0.07);
     let mut quoted = false;
     let mut start = 0;
-    for row in &output.galley.rows {
+    // The rows that the parts are in, and whether one needs another height.
+    let (mut rows, mut other) = (Vec::with_capacity(styled.drawn.len()), false);
+    for (n, row) in output.galley.rows.iter().enumerate() {
         let rest = &tab.text[start..];
         let end = start + rest.char_indices().nth(row.char_count_including_newline().0).map_or(rest.len(), |(i, _)| i);
         let rect = row.rect().translate(origin);
         let visible = ui.is_rect_visible(rect.expand2(egui::vec2(width, 1.0)));
         while let Some((i, (part, height))) = drawn.next_if(|(_, (p, _))| p.range.start < end || end == tab.text.len()) {
+            rows.push(n);
             if !visible || part.blocks.is_empty() {
                 continue;
             }
@@ -597,9 +632,7 @@ fn draw(
             let clicked = reader::blocks(&mut child, &part.blocks, env, memory, from, pointer);
             click = click.or(clicked);
             let height = (child.min_rect().height() + 3.0).ceil();
-            if heights.insert(part.key, height) != Some(height) && height != styled.drawn[i].1 {
-                ui.ctx().request_discard("a block has another height than expected");
-            }
+            other |= heights.insert(part.key, height) != Some(height) && height != styled.drawn[i].1;
         }
         while let Some(f) = formulas.next_if(|f| f.at < end) {
             if visible {
@@ -634,6 +667,10 @@ fn draw(
         }
         quoted &= !row.ends_with_newline;
         start = end;
+    }
+    if other {
+        styled.make_room(heights, &rows);
+        ui.ctx().request_discard("a block has another height than expected");
     }
     click
 }
@@ -1193,5 +1230,33 @@ mod tests {
                 println!("{} rows", galley.rows.len());
             });
         }
+    }
+
+    #[test]
+    fn room_is_made_as_by_a_new_layout() {
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
+        let text = "# One\n\n| a |\n|--|\n| b |\n\nSome text\n\n> [!tip] Two\n> c\n\n![[p.png]]\nEnd\n\n| a |\n|--|\n| b |\n";
+        let (parts, (_, spans, _)) = (find_parts(text, sections(text), &Addons::default()), analyse(text));
+        assert_eq!(parts.len(), 4);
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        let _ = ctx.run_ui(Default::default(), |ui| {
+            let laid = |height: &dyn Fn(&Part) -> f32| {
+                let drawn: Vec<_> = parts.iter().map(|p| (p.clone(), height(p))).collect();
+                let (job, marks, formulas) = style(text, &spans, (&(usize::MAX..usize::MAX), None), &drawn, &look, &|_| None);
+                let galley = ui.fonts_mut(|f| f.layout_job(job.clone()));
+                let laid = Laid { galley, wrap: 0.0, scale: ui.ctx().pixels_per_point(), fill: 0.0, pass: 0 };
+                Styled { key: (egui::Id::NULL, 0, 0..0, None, look), drawn, marks, formulas, job, galley: Some(laid) }
+            };
+            let heights: HashMap<_, _> = parts.iter().map(|p| (p.key, 30.0 + (p.key % 90) as f32)).collect();
+            let (mut a, b) = (laid(&|_| 24.0), laid(&|p| heights[&p.key]));
+            let rows: Vec<_> = parts.iter().map(|p| text[..p.range.start].matches('\n').count()).collect();
+            a.make_room(&heights, &rows);
+            let places = |s: &Styled| s.galley.as_ref().unwrap().galley.rows.iter().map(|r| r.rect()).collect::<Vec<_>>();
+            assert_eq!(places(&a), places(&b));
+            assert_eq!(a.job, b.job);
+            assert_eq!(a.galley.unwrap().galley.rect, b.galley.unwrap().galley.rect);
+            assert!(a.drawn.iter().zip(&b.drawn).all(|(a, b)| a.1 == b.1));
+        });
     }
 }

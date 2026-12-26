@@ -87,8 +87,11 @@ fn button(at: Pos2, button: PointerButton, pressed: bool, modifiers: Modifiers) 
     Event::PointerButton { pos: at, button, pressed, modifiers }
 }
 
-fn wheel(delta: Vec2) -> Event {
-    Event::MouseWheel { unit: MouseWheelUnit::Point, delta, phase: TouchPhase::Move, modifiers: Modifiers::NONE }
+/// Scrolls at once. The toolkit spreads steps of 8 points and more over a tenth of a second, which
+/// feels as if the page were behind the finger, so they go in smaller ones.
+pub fn wheel(delta: Vec2, modifiers: Modifiers) -> impl Iterator<Item = Event> {
+    let steps = (delta.length() / 7.5).ceil().max(1.0);
+    std::iter::repeat_n(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: delta / steps, phase: TouchPhase::Move, modifiers }, steps as usize)
 }
 
 impl Touches {
@@ -176,7 +179,7 @@ impl Touches {
         }
         if let Some((speed, last)) = &mut self.fling {
             let passed = (now - *last).clamp(0.0, 0.1) as f32;
-            out.push(wheel(*speed * passed));
+            out.extend(wheel(*speed * passed, Modifiers::NONE));
             (*speed, *last) = (*speed * (-2.4 * passed).exp(), now);
             if speed.length() < 18.0 {
                 self.fling = None;
@@ -196,7 +199,7 @@ impl Touches {
             State::Down { .. } if way.length() > SLOP => {
                 let inside = |r: &Rect| r.contains(at);
                 self.state = if way.x.abs() <= way.y.abs() || zones.wide.iter().any(inside) {
-                    out.push(wheel(way));
+                    out.extend(wheel(way, Modifiers::NONE));
                     State::Scroll { last: to, time: now, speed: Vec2::ZERO }
                 } else if zones.swipe.as_ref().is_some_and(inside) {
                     State::Swipe { last: to, time: now, speed: 0.0 }
@@ -207,7 +210,7 @@ impl Touches {
             }
             State::Scroll { last, time, speed } => {
                 let step = to - *last;
-                out.push(wheel(step));
+                out.extend(wheel(step, Modifiers::NONE));
                 let passed = (now - *time) as f32;
                 if passed > 0.0 {
                     *speed = *speed * 0.4 + step / passed.max(0.004) * 0.6;

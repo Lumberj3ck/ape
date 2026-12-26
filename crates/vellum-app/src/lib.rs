@@ -27,5 +27,6 @@ mod theme;
 pub mod touch;
 pub mod ui;
 mod vim;
+mod wheel;
 mod workspace;
 

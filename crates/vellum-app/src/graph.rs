@@ -142,7 +142,8 @@ impl Graph {
         }
         if let Some(p) = response.hover_pos() {
             let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
-            let new = (self.zoom * pinch * (scroll * 0.004).exp()).clamp(0.02, 8.0);
+            let by = ui.ctx().options(|o| o.input_options.scroll_zoom_speed) * 0.8;
+            let new = (self.zoom * pinch * (scroll * by).exp()).clamp(0.02, 8.0);
             // Keep what is under the pointer in place.
             let from_centre = p - rect.center() - self.pan;
             self.pan += from_centre * (1.0 - new / self.zoom);
