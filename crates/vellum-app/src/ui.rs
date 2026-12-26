@@ -98,6 +98,9 @@ enum Side {
     Calendar,
 }
 
+const SIDES: [(Side, char, &str); 4] =
+    [(Side::Files, icon::FOLDER, "Files"), (Side::Tags, icon::TAGS, "Tags"), (Side::Bookmarks, icon::BOOKMARK, "Bookmarks"), (Side::Calendar, icon::CALENDAR, "Calendar")];
+
 /// Contents of the side panel, gathered again only after a change.
 #[derive(Default)]
 struct Lists {
@@ -240,10 +243,10 @@ impl App {
             vault_input: String::new(),
             vault_error: None,
             phone: None,
+            wheel: Wheel::default(),
             vim: Vim::default(),
         };
         if let Some(vault) = vault {
-            wheel: Wheel::default(),
             app.vault_input = vault.to_string_lossy().into_owned();
             app.open_vault(ctx, &vault);
         }
@@ -572,7 +575,7 @@ impl App {
         let Some(w) = &mut self.workspace else { return };
         let shown = !w.tabs.is_empty();
         let side = |space: i8| egui::Frame::new().fill(c.side).inner_margin(egui::Margin::symmetric(space, 0));
-        egui::Panel::left("ribbon").exact_size(44.0).resizable(false).frame(side(8)).show(ui, |ui| ribbon(ui, self.left, self.graph.is_some(), &self.sync, actions));
+        egui::Panel::left("ribbon").exact_size(44.0).resizable(false).frame(side(8)).show(ui, |ui| ribbon(ui, &mut self.left, &mut self.side, actions));
         if self.left {
             egui::Panel::left("files").default_size(260.0).size_range(180.0..=480.0).frame(side(8)).show(ui, |ui| {
                 self.side_panel(ui, actions);
@@ -613,27 +616,45 @@ impl App {
 
     /// Files, tags and so on, with the vault below.
     fn side_panel(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        let Some(w) = &mut self.workspace else { return };
         let strip = egui::Rect::from_min_size(ui.max_rect().min, egui::vec2(ui.available_width(), kit::STRIP));
-        kit::drag_area(ui, strip, "drag files");
-        ui.allocate_ui_with_layout(strip.size(), egui::Layout::left_to_right(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            for (side, icon, name) in [(Side::Files, icon::FOLDER, "Files"), (Side::Tags, icon::TAGS, "Tags"), (Side::Bookmarks, icon::BOOKMARK, "Bookmarks"), (Side::Calendar, icon::CALENDAR, "Calendar")] {
-                if kit::button(ui, icon, name, self.side == side).clicked() {
-                    self.side = side;
-                }
-            }
-            if kit::button(ui, icon::SEARCH, "Search in all notes (Ctrl+Shift+F)", false).clicked() {
-                actions.push(Action::Run(Command::Search));
-            }
-        });
+        if kit::phone(ui) {
+            // There is no left edge for these.
+            ui.allocate_ui_with_layout(strip.size(), egui::Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                views(ui, &mut true, &mut self.side, actions);
+            });
+        } else {
+            self.side_title(ui, strip, actions);
+        }
+        let Some(w) = &mut self.workspace else { return };
         egui::Panel::bottom("vault").exact_size(44.0).resizable(false).frame(egui::Frame::new()).show(ui, |ui| vault_menu(ui, w, self.settings_file.as_deref(), actions));
         ui.spacing_mut().item_spacing.y = 1.0;
+        if kit::phone(ui) && self.side == Side::Files {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                file_buttons(ui, actions);
+            });
+            ui.add_space(6.0);
+        }
         match self.side {
             Side::Files => files(ui, w, actions),
             Side::Tags => tags(ui, &self.lists, actions),
             Side::Bookmarks => bookmarks(ui, &self.lists, w, actions),
             Side::Calendar => calendar(ui, &mut self.lists, w, actions),
+        }
+    }
+
+    /// Says what the panel shows, and moves the window.
+    fn side_title(&self, ui: &mut Ui, strip: egui::Rect, actions: &mut Vec<Action>) {
+        kit::drag_area(ui, strip, "drag files");
+        let (_, top) = ui.allocate_exact_size(strip.size(), Sense::hover());
+        let name = SIDES.iter().find(|s| s.0 == self.side).map_or("", |s| s.2);
+        let c = kit::colors(ui);
+        let text = kit::galley(ui, name, theme::bold(13.0), c.muted, strip.width());
+        ui.painter().galley(egui::pos2(strip.left() + 8.0, strip.center().y - text.size().y / 2.0), text, c.muted);
+        if self.side == Side::Files {
+            // Dropping here moves something out of its folder.
+            drop_target(ui, &top, "", actions);
         }
     }
 
@@ -1280,6 +1301,7 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.wheel.apply(ctx, raw, self.settings.scroll_speed.clamp(0.1, 10.0));
         if let Some(phone) = &mut self.phone {
             phone.input(ctx, raw);
         }
@@ -1301,7 +1323,6 @@ impl Lists {
         }
         if let Some(tab) = w.tab().filter(|t| t.version != self.count.1 || t.path != self.count.0) {
             self.count = (tab.path.clone(), tab.version, tab.text.split_whitespace().count(), tab.text.chars().count());
-        self.wheel.apply(ctx, raw, self.settings.scroll_speed.clamp(0.1, 10.0));
         }
     }
 }
@@ -1344,7 +1365,6 @@ fn shortcuts(ctx: &egui::Context, bindings: &[(Modifiers, Key, Command)], overla
     });
 }
 
-/// The buttons along the left edge.
 /// How long until a vault is synced by itself: soon after changes, and every few minutes, since
 /// other devices do not say when they have something new.
 fn wait(last: Option<Duration>, changed: Option<Duration>, failed: bool) -> Duration {
@@ -1362,23 +1382,46 @@ fn how(place: Option<&Place>, root: &Path, settings: Option<&Path>, delete_many:
     }
 }
 
-fn ribbon(ui: &mut Ui, left: bool, graph: bool, sync: &Sync, actions: &mut Vec<Action>) {
+/// The buttons along the left edge: what the sidebar shows, and what is often done with files.
+/// Everything else is in the command palette.
+fn ribbon(ui: &mut Ui, left: &mut bool, side: &mut Side, actions: &mut Vec<Action>) {
     ui.spacing_mut().item_spacing.y = 6.0;
     ui.add_space(6.0);
-    let mut item = |ui: &mut Ui, icon, name: &str, on, command| {
-        if kit::button(ui, icon, name, on).clicked() {
-            actions.push(Action::Run(command));
-        }
-    };
-    item(ui, icon::PANEL_LEFT, if left { "Hide left sidebar" } else { "Show left sidebar" }, false, Command::LeftPanel);
+    if kit::button(ui, icon::PANEL_LEFT, if *left { "Hide left sidebar" } else { "Show left sidebar" }, false).clicked() {
+        *left = !*left;
+    }
     ui.add_space(8.0);
-    item(ui, icon::FILE_TEXT, "Open quick switcher (Ctrl+O)", false, Command::Switcher);
-    item(ui, icon::GIT_FORK, "Graph view (Ctrl+G)", graph, Command::Graph);
-    item(ui, icon::LAYOUT_DASHBOARD, "Create new canvas", false, Command::NewCanvas);
-    item(ui, icon::TABLE, "Create new base", false, Command::NewBase);
-    item(ui, icon::CALENDAR_DAYS, "Open today's daily note", false, Command::DailyNote);
-    item(ui, icon::TERMINAL, "Open command palette (Ctrl+P)", false, Command::Palette);
-    item(ui, icon::REFRESH_CW, "Sync", sync.is_running(), Command::Sync);
+    views(ui, left, side, actions);
+    ui.add_space(4.0);
+    let (line, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(line.x_range().shrink(5.0), line.center().y, egui::Stroke::new(1.0, kit::colors(ui).line));
+    ui.add_space(4.0);
+    file_buttons(ui, actions);
+}
+
+/// What the sidebar can show. On a computer, the one that is shown already hides it.
+fn views(ui: &mut Ui, left: &mut bool, side: &mut Side, actions: &mut Vec<Action>) {
+    for (which, icon, name) in SIDES {
+        let on = *left && *side == which;
+        if kit::button(ui, icon, name, on).clicked() {
+            (*left, *side) = (!on, which);
+        }
+    }
+    if kit::button(ui, icon::SEARCH, "Search in all notes (Ctrl+Shift+F)", false).clicked() {
+        actions.push(Action::Run(Command::Search));
+    }
+}
+
+fn file_buttons(ui: &mut Ui, actions: &mut Vec<Action>) {
+    for (icon, name, action) in [
+        (icon::SQUARE_PEN, "New note (Ctrl+N)", Action::Run(Command::NewNote)),
+        (icon::FOLDER_PLUS, "New folder", Action::Run(Command::NewFolder)),
+        (icon::REFRESH_CW, "Look for changes", Action::Scan),
+    ] {
+        if kit::button(ui, icon, name, false).clicked() {
+            actions.push(action);
+        }
+    }
 }
 
 /// The name of the vault, which leads to the others, and the settings.
@@ -1414,22 +1457,6 @@ fn vault_menu(ui: &mut Ui, w: &Workspace, settings: Option<&Path>, actions: &mut
 }
 
 fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
-    let header = ui.horizontal(|ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for (icon, name, action) in [
-            (icon::SQUARE_PEN, "New note (Ctrl+N)", Action::Run(Command::NewNote)),
-            (icon::FOLDER_PLUS, "New folder", Action::Run(Command::NewFolder)),
-            (icon::REFRESH_CW, "Look for changes", Action::Scan),
-        ] {
-            if kit::button(ui, icon, name, false).clicked() {
-                actions.push(action);
-            }
-        }
-    });
-    // Dropping here moves something out of its folder.
-    drop_target(ui, &header.response, "", actions);
-    ui.add_space(6.0);
     if w.is_loading() {
         kit::empty(ui, "Reading your notes…");
         return;
@@ -2151,6 +2178,13 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                 if phone {
                     return;
                 }
+                kit::wide_setting(ui, "Scroll speed", "Of wheels and touchpads.", |ui| {
+                    let mut speed = f64::from(new.scroll_speed);
+                    let text = format!("{speed:.1}×");
+                    if kit::slider(ui, &mut speed, 0.4..=3.0, 0.1, "Scroll speed", &text).changed() {
+                        new.scroll_speed = speed as f32;
+                    }
+                });
                 kit::setting(ui, "Line numbers", "", |ui| kit::own(ui, &mut new.line_numbers, new.vault.line_numbers, "Line numbers"));
                 let about = "Edit with the keys of Vim. Your own ones go in the file .obsidian.vimrc in the vault.";
                 kit::setting(ui, "Vim mode", about, |ui| kit::own(ui, &mut new.vim, new.vault.vim, "Vim mode"));
@@ -2176,13 +2210,6 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                     let text = if minutes == 0.0 { "Only when asked".into() } else { minutes.to_string() };
                     if kit::slider(ui, &mut minutes, 0.0..=60.0, 1.0, "Minutes between syncs", &text).changed() {
                         plugins.sync_minutes = minutes as _;
-                    }
-                });
-                kit::wide_setting(ui, "Scroll speed", "Of wheels and touchpads.", |ui| {
-                    let mut speed = f64::from(new.scroll_speed);
-                    let text = format!("{speed:.1}×");
-                    if kit::slider(ui, &mut speed, 0.4..=3.0, 0.1, "Scroll speed", &text).changed() {
-                        new.scroll_speed = speed as f32;
                     }
                 });
             }
@@ -3170,13 +3197,19 @@ mod tests {
         assert!(h.query_by_label("Show right sidebar").is_none(), "it is about a note");
         app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
         h.run_steps(3);
-        assert!(h.query_by_label("Files").is_some() && h.query_by_label("Outline").is_none());
+        assert!(h.query_by_label("Switch vault").is_some() && h.query_by_label("Outline").is_none());
         h.get_by_label("Show right sidebar").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Files").is_none() && h.query_by_label("Outline").is_some());
+        assert!(h.query_by_label("Switch vault").is_none() && h.query_by_label("Outline").is_some());
         h.get_by_label("Hide right sidebar").click();
         h.run_steps(3);
-        assert!(h.query_by_label("Files").is_none() && h.query_by_label("Outline").is_none());
+        assert!(h.query_by_label("Switch vault").is_none() && h.query_by_label("Outline").is_none());
+        // What is in the left one can be chosen at the edge, and the same again hides it.
+        for (name, shown) in [("Tags", true), ("Files", true), ("Files", false)] {
+            h.get_by_label(name).click();
+            h.run_steps(3);
+            assert_eq!(h.query_by_label("Switch vault").is_some(), shown, "{name}");
+        }
     }
 
     #[test]
@@ -4068,39 +4101,6 @@ mod tests {
         }
     }
 
-    /// `VELLUM_SHOTS=dir cargo test screenshots -- --ignored` renders the window to PNG files.
-    #[test]
-    #[ignore = "writes images for a person to look at"]
-    fn screenshots() {
-        let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
-        let d = vault();
-        let mut h = start_at(d.path(), [1200.0, 1150.0], 1.5);
-        h.state_mut().as_mut().unwrap().workspace.as_mut().unwrap().open("Welcome.md", None);
-        h.get_by_label("Projects").click();
-        h.run_steps(6);
-        h.render().unwrap().save(out.join("editor.png")).unwrap();
-        let links = workspace(&h).tab().unwrap().text.find("## Links").unwrap();
-        app(&mut h).workspace.as_mut().unwrap().tabs[0].fold(links);
-        h.hover_at(egui::pos2(600.0, 125.0));
-        h.run_steps(6);
-        h.render().unwrap().save(out.join("fold.png")).unwrap();
-        app(&mut h).workspace.as_mut().unwrap().tabs[0].fold(links);
-        press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
-        type_text(&mut h, "welcome");
-        until(&mut h, |w| w.found.as_ref().is_some_and(|f| f.query == "welcome"));
-        h.render().unwrap().save(out.join("search.png")).unwrap();
-        press(&mut h, Modifiers::NONE, Key::Escape);
-
-        let picture = image::RgbImage::from_fn(300, 90, |x, y| image::Rgb([(x * 255 / 300) as u8, (y * 255 / 90) as u8, 140]));
-        picture.save(d.path().join("sky.png")).unwrap();
-        fs::write(
-            d.path().join("Show.md"),
-            "---\ntags: [demo, reading]\nup: \"[[Welcome]]\"\n---\n# Reading view\n\nWith **bold**, *italic*, ==highlight==, `code`, a [[Welcome|link]], #tag and $e^{i\\pi} = -1$.\n\n\
-             > [!tip] A callout\n> with a body\n\n> [!warning]- Folded\n> hidden\n\n1. one\n2. two\n   - [ ] open\n   - [x] done\n\n| Name | Value |\n|--|--:|\n| **a** | 1 |\n| b | [[Welcome]] |\n\n\
-             ```rust\n// a comment\nfn main() { println!(\"hi {}\", 42); }\n```\n\n![[sky.png|200]]\n\n![[Projects/Engine]]\n",
-        )
-        .unwrap();
-        app(&mut h).workspace.as_mut().unwrap().scan();
     /// `cargo test --release scrolling_time -- --ignored --nocapture`
     #[test]
     #[ignore = "measures time"]
@@ -4142,6 +4142,39 @@ mod tests {
         }
     }
 
+    /// `VELLUM_SHOTS=dir cargo test screenshots -- --ignored` renders the window to PNG files.
+    #[test]
+    #[ignore = "writes images for a person to look at"]
+    fn screenshots() {
+        let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
+        let d = vault();
+        let mut h = start_at(d.path(), [1200.0, 1150.0], 1.5);
+        h.state_mut().as_mut().unwrap().workspace.as_mut().unwrap().open("Welcome.md", None);
+        h.get_by_label("Projects").click();
+        h.run_steps(6);
+        h.render().unwrap().save(out.join("editor.png")).unwrap();
+        let links = workspace(&h).tab().unwrap().text.find("## Links").unwrap();
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].fold(links);
+        h.hover_at(egui::pos2(600.0, 125.0));
+        h.run_steps(6);
+        h.render().unwrap().save(out.join("fold.png")).unwrap();
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].fold(links);
+        press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+        type_text(&mut h, "welcome");
+        until(&mut h, |w| w.found.as_ref().is_some_and(|f| f.query == "welcome"));
+        h.render().unwrap().save(out.join("search.png")).unwrap();
+        press(&mut h, Modifiers::NONE, Key::Escape);
+
+        let picture = image::RgbImage::from_fn(300, 90, |x, y| image::Rgb([(x * 255 / 300) as u8, (y * 255 / 90) as u8, 140]));
+        picture.save(d.path().join("sky.png")).unwrap();
+        fs::write(
+            d.path().join("Show.md"),
+            "---\ntags: [demo, reading]\nup: \"[[Welcome]]\"\n---\n# Reading view\n\nWith **bold**, *italic*, ==highlight==, `code`, a [[Welcome|link]], #tag and $e^{i\\pi} = -1$.\n\n\
+             > [!tip] A callout\n> with a body\n\n> [!warning]- Folded\n> hidden\n\n1. one\n2. two\n   - [ ] open\n   - [x] done\n\n| Name | Value |\n|--|--:|\n| **a** | 1 |\n| b | [[Welcome]] |\n\n\
+             ```rust\n// a comment\nfn main() { println!(\"hi {}\", 42); }\n```\n\n![[sky.png|200]]\n\n![[Projects/Engine]]\n",
+        )
+        .unwrap();
+        app(&mut h).workspace.as_mut().unwrap().scan();
         until(&mut h, |w| w.index.find("Show.md").is_some() && w.index.find("sky.png").is_some());
         app(&mut h).workspace.as_mut().unwrap().open("Show.md", None);
         for _ in 0..20 {

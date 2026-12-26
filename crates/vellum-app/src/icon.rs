@@ -11,7 +11,6 @@ pub const SETTINGS: char = '\u{e154}';
 pub const TERMINAL: char = '\u{e181}';
 pub const GIT_FORK: char = '\u{e28d}';
 pub const CALENDAR_DAYS: char = '\u{e2b9}';
-pub const LAYOUT_DASHBOARD: char = '\u{e1c1}';
 pub const REFRESH_CW: char = '\u{e145}';
 pub const PANEL_LEFT: char = '\u{e12a}';
 pub const PANEL_RIGHT: char = '\u{e431}';
