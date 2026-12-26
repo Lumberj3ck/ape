@@ -14,7 +14,7 @@ use vellum_app::ui::{App, Ask, Edit, Message, Phone};
 use winit::platform::android::activity::AndroidApp;
 
 /// What Java says goes in here, also before the app runs and while it starts anew.
-static SAY: Mutex<Option<(Sender<Message>, egui::Context, f32)>> = Mutex::new(None);
+static SAY: Mutex<Option<(Sender<Message>, egui::Context, AndroidApp)>> = Mutex::new(None);
 static EARLY: Mutex<Vec<Said>> = Mutex::new(Vec::new());
 
 struct Said {
@@ -36,8 +36,10 @@ pub extern "system" fn Java_app_vellum_Main_say<'a>(mut env: EnvUnowned<'a>, _: 
     }
 }
 
-fn pass((say, ctx, scale): &(Sender<Message>, egui::Context, f32), said: Said) {
+fn pass((say, ctx, android): &(Sender<Message>, egui::Context, AndroidApp), said: Said) {
     let n = said.n;
+    // It can be changed in the settings of the phone while the app runs.
+    let scale = android.config().density().map_or(1.0, |d| d as f32 / 160.0);
     let points = |pixels: i32| pixels as f32 / scale;
     let message = match said.what.as_str() {
         "touch" => {
@@ -118,13 +120,12 @@ fn android_main(android: AndroidApp) {
         "vellum",
         options,
         Box::new(move |cc| {
-            let scale = android.config().density().map_or(1.0, |d| d as f32 / 160.0);
             let settings = vellum_app::settings::folder();
             // The vault used last, if it is still there.
             let last = settings.as_ref().and_then(|f| std::fs::read_to_string(f.join("last-vault")).ok()).map(PathBuf::from).filter(|p| p.is_dir());
             let mut app = App::new(&cc.egui_ctx, last, settings.map(|f| f.join("settings.json")));
             app.on_phone(&cc.egui_ctx, Phone::new(files.join("vaults"), inbox, move |ask| hear(&vm, &activity, ask)));
-            let state = (say, cc.egui_ctx.clone(), scale);
+            let state = (say, cc.egui_ctx.clone(), android.clone());
             let mut place = SAY.lock().unwrap();
             EARLY.lock().unwrap().drain(..).for_each(|said| pass(&state, said));
             *place = Some(state);
