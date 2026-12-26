@@ -20,6 +20,7 @@ use crate::reader::{self, Click, Reader};
 use crate::settings::{data_folder, OpenTab, Session, Settings, Theme, save_session, sessions, write};
 use crate::theme::{self, Look};
 use crate::tables::{self, Table};
+use crate::vim::{self, Effect, Vim};
 use crate::workspace::{DailyNames, RowKind, Workspace, has_view};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
 use jiff::civil::Date;
@@ -72,6 +73,7 @@ pub struct App {
     vault_error: Option<String>,
     /// Set if this is a phone.
     phone: Option<Phone>,
+    vim: Vim,
 }
 
 /// A second note next to the active one.
@@ -230,6 +232,7 @@ impl App {
             vault_input: String::new(),
             vault_error: None,
             phone: None,
+            vim: Vim::default(),
         };
         if let Some(vault) = vault {
             app.vault_input = vault.to_string_lossy().into_owned();
@@ -250,6 +253,7 @@ impl App {
             (w.vault, self.settings.vault) = (new.clone(), new);
             self.bindings = commands::bindings(&self.settings);
             theme::paint(ctx, self.settings.accent());
+            self.vim.numbers = self.settings.line_numbers().then_some(false);
         }
     }
 
@@ -280,6 +284,7 @@ impl App {
                 self.session = self.settings_file.as_ref().and_then(|f| sessions(f).remove(&w.root)).unwrap_or_default();
                 self.workspace = Some(w);
                 self.read_obsidian(&context);
+                self.set_up_vim();
                 self.open_session();
                 if let Some(w) = self.workspace.as_mut().filter(|_| !self.session.recent.is_empty()) {
                     w.recent = self.session.recent.clone();
@@ -294,6 +299,43 @@ impl App {
                 if let Some(w) = &mut self.workspace {
                     w.error = self.vault_error.clone();
                 }
+            }
+        }
+    }
+
+    fn uses_vim(&self) -> bool {
+        self.phone.is_none() && self.settings.vim()
+    }
+
+    /// Takes the user's own keys from the file that people have for this in Obsidian as well.
+    fn set_up_vim(&mut self) {
+        self.vim.numbers = self.settings.line_numbers().then_some(false);
+        let Some(w) = self.workspace.as_mut().filter(|_| self.phone.is_none() && self.settings.vim()) else { return };
+        let file = std::fs::read_to_string(w.root.join(".obsidian.vimrc")).unwrap_or_default();
+        let unknown = self.vim.configure(&file);
+        if let Some(first) = unknown.first() {
+            let more = if unknown.len() > 1 { format!(", and {} more", unknown.len() - 1) } else { String::new() };
+            w.notice = Some(format!("Vellum does not know this line in .obsidian.vimrc: {first}{more}"));
+        }
+    }
+
+    /// Does what Vim's keys asked for.
+    fn after_vim(&mut self, effects: Vec<Effect>, actions: &mut Vec<Action>) {
+        for effect in effects {
+            let Some(w) = &mut self.workspace else { return };
+            match effect {
+                Effect::Run(command) => actions.push(Action::Run(command)),
+                Effect::Open(name) => actions.push(Action::Click(Click::Vault(name))),
+                Effect::Say(text) => w.notice = Some(text).filter(|t| !t.is_empty()),
+                Effect::Fold { all: true, open } => actions.push(Action::Run(if open == Some(false) { Command::FoldAll } else { Command::UnfoldAll })),
+                Effect::Fold { open, .. } => {
+                    let folded = w.tab().and_then(|t| t.note.headings.iter().rfind(|h| h.offset as usize <= t.cursor).map(|h| t.folds.contains(&(h.offset as usize))));
+                    if open.is_none() || folded == open {
+                        actions.push(Action::Run(Command::Fold));
+                    }
+                }
+                // The editor does these itself.
+                Effect::Copy(_) | Effect::Paste | Effect::Scroll(_) | Effect::ScrollBy(_) | Effect::Show(_) => {}
             }
         }
     }
@@ -464,7 +506,16 @@ impl App {
 
         let mut actions = Vec::new();
         if self.dialog.is_none() {
-            shortcuts(&ctx, &self.bindings, self.overlay.is_some(), &mut actions);
+            // Keys that the user did not choose give way to Vim's.
+            let editor = w.tab().map(|t| egui::Id::new(("editor", &t.path)));
+            let vim = (editor.is_some() && ctx.memory(|m| m.focused()) == editor && self.vim.takes_keys() && self.phone.is_none() && self.settings.vim()).then_some(&self.vim);
+            let own = &self.settings.hotkeys;
+            let given = |modifiers: Modifiers, key: Key, command: Command| {
+                let name = key.name();
+                let letter = name.chars().next().filter(|_| name.len() == 1 && modifiers == Modifiers::COMMAND);
+                vim.is_some_and(|v| letter.is_some_and(|l| v.wants(l.to_ascii_lowercase()))) && !COMMANDS.iter().any(|c| c.command == command && own.contains_key(c.id))
+            };
+            shortcuts(&ctx, &self.bindings, self.overlay.is_some(), &given, &mut actions);
         }
         for file in ctx.input(|i| i.raw.dropped_files.clone()) {
             if let Some(path) = file.path {
@@ -540,10 +591,14 @@ impl App {
                 tabs(ui, w, self.graph.is_some(), !right, actions);
                 messages(ui, w, actions);
             }
+            if self.uses_vim() {
+                vim::view::prompt(ui, &self.vim, &c);
+            }
             self.notes(ui, look, second, actions);
         });
-        if let Some(w) = self.workspace.as_ref().filter(|_| self.graph.is_none()) {
-            status(&ctx, w, &self.lists, self.host.as_ref(), &self.sync, &c, actions);
+        if let Some(w) = self.workspace.as_ref().filter(|_| self.graph.is_none() && !self.vim.is_asking()) {
+            let vim = Some(&self.vim).filter(|_| self.uses_vim() && w.tab().is_some_and(|t| !t.reading && !t.is_canvas()));
+            status(&ctx, w, vim, &self.lists, self.host.as_ref(), &self.sync, &c, actions);
         }
     }
 
@@ -576,6 +631,8 @@ impl App {
     /// The open note, or two of them, or the graph.
     fn notes(&mut self, ui: &mut Ui, look: &Look, second: Option<usize>, actions: &mut Vec<Action>) {
         let c = look.colors;
+        let uses_vim = self.uses_vim();
+        let numbers = if uses_vim { self.vim.numbers } else { self.settings.line_numbers().then_some(false) }.filter(|_| self.phone.is_none());
         let Some(w) = &mut self.workspace else { return };
         let side = self.split.as_ref().map_or(0, |s| s.active);
         let active = w.active;
@@ -602,6 +659,7 @@ impl App {
             if let (Some(second), Some(split)) = (second, &self.split) {
                 shown.insert(1 - split.active, second);
             }
+            let mut vim = Some(&mut self.vim).filter(|_| uses_vim);
             let (readers, editors, canvases, addons) = (&mut self.readers, &mut self.editors, &mut self.canvases, &mut self.addons);
             let split = shown.len() > 1;
             if split {
@@ -627,7 +685,9 @@ impl App {
                     } else if tab.reading {
                         reader::show(ui, tab, &mut readers[side], &mut env).map(Action::Click)
                     } else {
-                        editor::show(ui, tab, &mut editors[side], &mut env, active, focus).map(|o| match o {
+                        editors[side].numbers = numbers;
+                        let vim = if active { vim.as_deref_mut() } else { None };
+                        editor::show(ui, tab, &mut editors[side], &mut env, active, focus, vim).map(|o| match o {
                             Outcome::Follow => Action::Run(Command::Follow),
                             Outcome::Click(click) => Action::Click(click),
                         })
@@ -642,6 +702,8 @@ impl App {
         } else {
             nothing_open(ui, &self.settings, actions);
         }
+        let effects = self.editors.iter_mut().flat_map(|e| std::mem::take(&mut e.effects)).collect();
+        self.after_vim(effects, actions);
     }
 
     fn apply(&mut self, ctx: &egui::Context, action: Action) {
@@ -852,6 +914,7 @@ impl App {
         theme::apply(ctx, self.settings.theme);
         theme::paint(ctx, self.settings.accent());
         self.addons = self.find_addons();
+        self.set_up_vim();
         let Some(w) = &mut self.workspace else { return };
         w.open_reading = self.settings.reading();
         if let Some(Err(e)) = self.settings_file.as_ref().map(|f| self.settings.save(f)) {
@@ -1241,11 +1304,11 @@ fn open(w: &Workspace, path: &str) -> Action {
     }
 }
 
-fn shortcuts(ctx: &egui::Context, bindings: &[(Modifiers, Key, Command)], overlay: bool, actions: &mut Vec<Action>) {
+fn shortcuts(ctx: &egui::Context, bindings: &[(Modifiers, Key, Command)], overlay: bool, given: &dyn Fn(Modifiers, Key, Command) -> bool, actions: &mut Vec<Action>) {
     ctx.input_mut(|i| {
         for &(modifiers, key, command) in bindings {
             let opens = matches!(command, Command::Palette | Command::Switcher | Command::Search);
-            if (!overlay || opens) && i.consume_key(modifiers, key) {
+            if (!overlay || opens) && !given(modifiers, key, command) && i.consume_key(modifiers, key) {
                 actions.push(Action::Run(command));
             }
         }
@@ -1595,11 +1658,12 @@ fn context(ui: &mut Ui, w: &Workspace, form: &mut Form, look: &Look, actions: &m
 }
 
 /// In the corner, so that it takes no line of its own.
-fn status(ctx: &egui::Context, w: &Workspace, lists: &Lists, host: Option<&Host>, sync: &Sync, c: &theme::Colors, actions: &mut Vec<Action>) {
+#[allow(clippy::too_many_arguments)]
+fn status(ctx: &egui::Context, w: &Workspace, vim: Option<&Vim>, lists: &Lists, host: Option<&Host>, sync: &Sync, c: &theme::Colors, actions: &mut Vec<Action>) {
     let tab = w.tab().filter(|t| !t.is_plain());
     let host = host.filter(|h| !h.ended());
     let failed = if let Some(Err(e)) = &sync.last { Some(e) } else { None };
-    if tab.is_none() && host.is_none() && failed.is_none() && !sync.is_running() {
+    if tab.is_none() && vim.is_none() && host.is_none() && failed.is_none() && !sync.is_running() {
         return;
     }
     egui::Area::new("status".into()).anchor(egui::Align2::RIGHT_BOTTOM, [0.0, 0.0]).order(egui::Order::Middle).show(ctx, |ui| {
@@ -1608,6 +1672,9 @@ fn status(ctx: &egui::Context, w: &Workspace, lists: &Lists, host: Option<&Host>
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 14.0;
                 let small = |text: String, color| RichText::new(text).size(12.0).color(color);
+                if let Some(vim) = vim {
+                    vim::view::mode(ui, vim, c);
+                }
                 if let Some(host) = host {
                     let text = if host.full_access { "Plugins running with full access" } else { "Plugins running" };
                     if ui.add(egui::Label::new(small(text.into(), c.muted)).sense(Sense::click())).clicked() {
@@ -2053,6 +2120,12 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                 kit::setting(ui, "Live preview", "Hide Markdown punctuation except where the cursor is.", |ui| kit::own(ui, &mut new.live_preview, new.vault.live, "Live preview"));
                 kit::setting(ui, "Open notes for reading", "New tabs start in the reading view.", |ui| kit::own(ui, &mut new.open_in_reading_view, new.vault.reading, "Open notes for reading"));
                 kit::setting(ui, "Pictures from the web", "Show them in notes. The sites they are on can see when you do.", |ui| kit::toggle(ui, &mut new.web_pictures, "Pictures from the web"));
+                if phone {
+                    return;
+                }
+                kit::setting(ui, "Line numbers", "", |ui| kit::own(ui, &mut new.line_numbers, new.vault.line_numbers, "Line numbers"));
+                let about = "Edit with the keys of Vim. Your own ones go in the file .obsidian.vimrc in the vault.";
+                kit::setting(ui, "Vim mode", about, |ui| kit::own(ui, &mut new.vim, new.vault.vim, "Vim mode"));
             }
             Page::Sync => {
                 let last = if around.place.is_some() { around.sync.last.as_ref() } else { None };
@@ -3416,6 +3489,111 @@ mod tests {
         click(&mut h, empty, 2);
         type_text(&mut h, "x");
         assert!(!workspace(&h).tab().unwrap().dirty);
+    }
+
+    /// Types letters as a keyboard does, with a key for each.
+    fn keys(h: &mut Test, text: &str) {
+        for c in text.chars() {
+            if let Some(key) = Key::from_name(&c.to_uppercase().to_string()) {
+                h.event(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            }
+            h.event(egui::Event::Text(c.to_string()));
+            h.step();
+        }
+        h.run_steps(3);
+    }
+
+    #[test]
+    fn vim_mode() {
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join(".obsidian")).unwrap();
+        fs::write(d.path().join(".obsidian/app.json"), r#"{"vimMode": true, "showLineNumber": true}"#).unwrap();
+        fs::write(d.path().join(".obsidian.vimrc"), "imap jk <Esc>\nnmap Q :obcommand switcher:open<CR>\n").unwrap();
+        fs::write(d.path().join("a.md"), "one two\nthree\n# Part\nin it\n# Other\n[[b]]\n").unwrap();
+        fs::write(d.path().join("b.md"), "other\n").unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("a.md", None);
+        app(&mut h).focus_editor = true;
+        h.run_steps(4);
+        let text = |h: &Test| workspace(h).tab().unwrap().text.clone();
+        keys(&mut h, "dw");
+        assert!(text(&h).starts_with("two\nthree"), "{}", text(&h));
+        keys(&mut h, "ihey ");
+        assert!(text(&h).starts_with("hey two\n"));
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        keys(&mut h, "x");
+        assert!(text(&h).starts_with("heytwo\n"));
+        keys(&mut h, "Aabjk");
+        assert!(text(&h).starts_with("heytwoab\n"), "{}", text(&h));
+        assert_eq!(app(&mut h).vim.mode, vim::Mode::Normal);
+        press(&mut h, Modifiers::COMMAND, Key::R);
+        keys(&mut h, "uu");
+        assert!(text(&h).starts_with("hey two\n"), "{}", text(&h));
+        // What is selected here is what other commands work with.
+        keys(&mut h, "0vee");
+        assert_eq!(workspace(&h).tab().unwrap().selection, 0..7);
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert_eq!(workspace(&h).tab().unwrap().selection, 6..6);
+        // Folded sections are passed by, and opened by searching.
+        keys(&mut h, "/Part");
+        assert!(app(&mut h).vim.is_asking());
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        keys(&mut h, "zcj");
+        assert!(text(&h)[workspace(&h).tab().unwrap().cursor..].starts_with("Other"));
+        keys(&mut h, "/in it");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert!(workspace(&h).tab().unwrap().folds.is_empty());
+        keys(&mut h, "G0k0gd");
+        assert_eq!(workspace(&h).tab().unwrap().path, "b.md");
+        // It takes this one from the app, but not the others.
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        assert!(!workspace(&h).tab().unwrap().reading);
+        keys(&mut h, "Q");
+        assert!(app(&mut h).overlay.is_some());
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        press(&mut h, Modifiers::COMMAND, Key::P);
+        assert!(app(&mut h).overlay.is_some());
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        keys(&mut h, ":q");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(workspace(&h).tab().unwrap().path, "a.md");
+        let off = Settings { vim: Some(false), ..app(&mut h).settings.clone() };
+        let ctx = h.ctx.clone();
+        app(&mut h).change_settings(&ctx, off);
+        app(&mut h).focus_editor = true;
+        h.run_steps(3);
+        type_text(&mut h, "dw");
+        assert!(text(&h).contains("dw"));
+    }
+
+    #[test]
+    #[ignore = "writes pictures to VELLUM_SHOTS"]
+    fn screenshots_of_vim() {
+        let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
+        let d = vault();
+        let mut h = start_at(d.path(), [1100.0, 760.0], 1.5);
+        let on = Settings { vim: Some(true), line_numbers: Some(true), ..Settings::default() };
+        let ctx = h.ctx.clone();
+        app(&mut h).change_settings(&ctx, on);
+        app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
+        app(&mut h).focus_editor = true;
+        h.run_steps(4);
+        let shot = |h: &mut Test, typed: &str, name: &str| {
+            keys(h, typed);
+            h.run_steps(8);
+            h.render().unwrap().save(out.join(format!("vim-{name}.png"))).unwrap();
+        };
+        shot(&mut h, "jjw", "normal");
+        shot(&mut h, "Vjjjj", "lines");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        press(&mut h, Modifiers::COMMAND, Key::Q);
+        shot(&mut h, "jjjjll", "block");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        shot(&mut h, "/text", "search");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        shot(&mut h, ":set rnu", "prompt");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        shot(&mut h, "G", "end");
     }
 
     #[test]

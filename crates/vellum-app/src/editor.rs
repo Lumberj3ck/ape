@@ -8,6 +8,7 @@ use crate::kit::{self, Behind};
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::tables::{self, Table};
 use crate::theme::{Look, bold};
+use crate::vim::{Effect, Mode, Vim, view::View};
 use crate::workspace::{Tab, list_marker, plain_spans};
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use eframe::egui::{self, Color32, FontFamily, FontId, Key, Modifiers, Sense, Stroke, Ui};
@@ -33,6 +34,14 @@ pub struct Editor {
     pub current: Option<Range<usize>>,
     /// Set to scroll to the current match.
     pub reveal: bool,
+    /// Whether lines have their numbers next to them, and if so, whether these are counted from
+    /// the cursor.
+    pub numbers: Option<bool>,
+    view: View,
+    /// What Vim's keys want from the app.
+    pub effects: Vec<Effect>,
+    /// What the last search with these keys found, for a version of the note.
+    lit: Option<(Version, String, Vec<Range<usize>>)>,
 }
 
 /// The styled text from the last frame, so that an unchanged note is not styled again.
@@ -106,10 +115,26 @@ pub enum Outcome {
     Click(Click),
 }
 
-pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, active: bool, focus: bool) -> Option<Outcome> {
-    let Editor { styled, parts, heights, memory, suggestions, found, current, reveal } = state;
+pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, active: bool, focus: bool, mut vim: Option<&mut Vim>) -> Option<Outcome> {
+    let Editor { styled, parts, heights, memory, suggestions, found, current, reveal, numbers, view, effects, lit } = state;
     let look = env.look;
     let id = egui::Id::new(("editor", &tab.path));
+    let focused = ui.memory(|m| m.has_focus(id));
+    if focused && let Some(vim) = &mut vim {
+        let hidden = fold::hidden(&tab.text, &tab.note.headings, &tab.folds);
+        let laid = styled.as_ref().filter(|s| s.key.0 == id).and_then(|s| Some((&*s.galley.as_ref()?.galley, s.job.text.as_str())));
+        effects.extend(view.feed(ui, id, vim, tab, laid, &hidden));
+        if vim.mode != Mode::Insert {
+            *suggestions = None;
+        }
+        let regex = vim.lit();
+        let source = regex.as_ref().map_or("", |r| r.as_str());
+        if lit.as_ref().is_none_or(|l| l.0 != (id, tab.version) || l.1 != source) {
+            let all = regex.iter().flat_map(|r| r.find_iter(&tab.text)).filter(|m| !m.is_empty()).map(|m| m.range()).collect();
+            *lit = Some(((id, tab.version), source.to_owned(), all));
+        }
+    }
+    let writing = vim.as_ref().is_none_or(|v| v.mode == Mode::Insert);
     // What a command changed since the last frame can be undone on its own.
     if let Some(old) = styled.as_ref().filter(|s| s.key.0 == id && s.key.1 != tab.version && s.job.text != tab.text)
         && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
@@ -120,8 +145,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         state.store(ui.ctx(), id);
         fold::shift(&mut tab.folds, &old.job.text, &tab.text);
     }
-    let focused = ui.memory(|m| m.has_focus(id));
-    if focused {
+    if focused && writing {
         keys(ui, tab, suggestions, &env.vault.indent);
     }
     // The lines being edited show their Markdown.
@@ -136,13 +160,13 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     let line = tab.line(tab.cursor.min(tab.text.len()));
     let raw = mark(&tab.text[line.clone()]).filter(|(r, _)| {
         let at = tab.cursor.saturating_sub(line.start);
-        focused && r.start < at && at < r.end
+        focused && if writing { r.start < at && at < r.end } else { r.start <= at && at <= r.end }
     });
     let raw = raw.map(|_| line.start);
     // What is looked for must not stay hidden.
     if !tab.folds.is_empty() {
         let match_ = current.as_ref().filter(|_| *reveal).map(|m| m.start);
-        for at in [tab.jump, tab.select.as_ref().map(|s| s.end), match_].into_iter().flatten() {
+        for at in [tab.jump, tab.select.as_ref().map(|s| s.end), match_, view.shows()].into_iter().flatten() {
             fold::open(&mut tab.folds, &tab.text, &tab.note.headings, at);
         }
     }
@@ -156,7 +180,8 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     let known = parts.as_ref().filter(|_| live).map(|p| p.1.clone()).unwrap_or_default();
 
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
-        let width = (ui.available_width() - if kit::phone(ui) { 44.0 } else { 56.0 }).clamp(120.0, look.width);
+        let gutter = numbers.map_or(0.0, |_| look.size * 0.6 * (tab.text.matches('\n').count() + 1).to_string().len() as f32 + 26.0);
+        let width = (ui.available_width() - if kit::phone(ui) { 44.0 } else { 56.0 } - gutter * 2.0).clamp(120.0, look.width);
         let place = |parts: &[Part], shown: &Range<usize>| -> Vec<(Part, f32)> {
             let away = parts.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
             let line = (look.size * 1.55).round();
@@ -212,6 +237,11 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 galley
             };
             let under = ui.painter().add(egui::Shape::Noop);
+            let block = ui.painter().add(egui::Shape::Noop);
+            if !writing {
+                // A block is drawn instead.
+                ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
+            }
             let line_height = ui.fonts_mut(|f| f.row_height(&egui::FontSelection::Default.resolve(ui.style())));
             let mut output = egui::TextEdit::multiline(&mut tab.text)
                 .id(id)
@@ -282,7 +312,19 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             } else if active && focus {
                 output.response.request_focus();
             }
-            mark_found(ui, tab, found, current.as_ref(), &output, look);
+            if let Some(vim) = &vim {
+                // Escape ends a mode, not the editing.
+                let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+                ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+                view.draw(ui, vim, tab, &output.galley, output.galley_pos, block, look, focused);
+            }
+            match lit.as_ref().filter(|l| found.is_empty() && vim.is_some() && l.0 == (id, tab.version)) {
+                Some((_, _, all)) => mark_found(ui, tab, all, all.iter().find(|m| m.contains(&tab.cursor)), &output, look),
+                None => mark_found(ui, tab, found, current.as_ref(), &output, look),
+            }
+            if let Some(relative) = *numbers {
+                count_lines(ui, tab, relative, &output, look);
+            }
             if std::mem::take(reveal) && let Some(m) = current {
                 let at = CCursor::new(tab.text[..tab.text.floor_char_boundary(m.start)].chars().count());
                 ui.scroll_to_rect(output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2()), Some(egui::Align::Center));
@@ -306,7 +348,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 }
                 return Some(Outcome::Click(click));
             }
-            if output.response.has_focus() {
+            if output.response.has_focus() && writing {
                 update(suggestions, tab, env.index, env.vault);
                 let at = CCursor::new(tab.text[..tab.cursor].chars().count());
                 let line = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
@@ -348,6 +390,28 @@ fn mark_found(ui: &Ui, tab: &Tab, found: &[Range<usize>], current: Option<&Range
             }
             left.next();
         }
+        start = end;
+    }
+}
+
+/// Writes the numbers of lines next to them.
+fn count_lines(ui: &Ui, tab: &Tab, relative: bool, output: &egui::text_edit::TextEditOutput, look: &Look) {
+    let here = tab.text[..tab.text.floor_char_boundary(tab.cursor)].matches('\n').count();
+    let (mut n, mut new) = (0, true);
+    let mut start = 0;
+    for row in &output.galley.rows {
+        let rest = &tab.text[start..];
+        let end = start + rest.char_indices().nth(row.char_count_including_newline().0).map_or(rest.len(), |(i, _)| i);
+        let rect = row.rect().translate(output.galley_pos.to_vec2());
+        // Lines in what is drawn as one block, or folded, have no height.
+        if new && rect.height() > 4.0 && ui.is_rect_visible(rect.expand2(egui::vec2(4000.0, 0.0))) {
+            let number = if relative && n != here { n.abs_diff(here) } else { n + 1 };
+            let color = if n == here { look.colors.text } else { look.colors.dim };
+            let at = egui::pos2(output.galley_pos.x - 24.0, rect.top() + (look.size * 0.775).min(rect.height() / 2.0));
+            ui.painter().text(at, egui::Align2::RIGHT_CENTER, number, FontId::monospace(look.size * 0.8), color);
+        }
+        new = row.ends_with_newline;
+        n += usize::from(new);
         start = end;
     }
 }

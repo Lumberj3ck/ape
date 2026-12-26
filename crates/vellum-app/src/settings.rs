@@ -29,6 +29,9 @@ pub struct Settings {
     pub accent: Option<String>,
     /// Load pictures that are not in the vault. Their sites can see when.
     pub web_pictures: bool,
+    /// Vim's keys in the editor.
+    pub vim: Option<bool>,
+    pub line_numbers: Option<bool>,
     /// Command ids and their keys, where they differ from the usual ones. Empty means none.
     pub hotkeys: BTreeMap<String, String>,
     /// By the path of the vault.
@@ -105,6 +108,8 @@ impl Default for Settings {
             open_in_reading_view: None,
             accent: None,
             web_pictures: true,
+            vim: None,
+            line_numbers: None,
             hotkeys: BTreeMap::new(),
             plugins: BTreeMap::new(),
             vault: Obsidian::default(),
@@ -119,6 +124,14 @@ impl Settings {
 
     pub fn reading(&self) -> bool {
         self.open_in_reading_view.unwrap_or(self.vault.reading)
+    }
+
+    pub fn vim(&self) -> bool {
+        self.vim.unwrap_or(self.vault.vim)
+    }
+
+    pub fn line_numbers(&self) -> bool {
+        self.line_numbers.unwrap_or(self.vault.line_numbers)
     }
 
     pub fn accent(&self) -> Option<&str> {

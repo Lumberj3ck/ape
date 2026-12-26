@@ -25,5 +25,6 @@ mod tables;
 mod theme;
 pub mod touch;
 pub mod ui;
+mod vim;
 mod workspace;
 

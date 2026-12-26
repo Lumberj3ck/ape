@@ -51,7 +51,8 @@ app runs on Android 11 and newer.
 Editor with live preview, reading view, tables, callouts, embeds, section folding, find and
 replace, properties as a form, tags, backlinks, outline, bookmarks, quick switcher, search with
 Obsidian's operators, graph, canvas, Bases (table, cards, list, board), daily
-notes, templates, split view, saved workspaces, earlier versions, PDF export, changeable keys.
+notes, templates, split view, saved workspaces, earlier versions, PDF export, changeable keys,
+Vim mode.
 
 Besides Markdown, notes can have typeset formulas (`$…$`, `$$…$$`), Mermaid diagrams, footnotes,
 `query` blocks, task boxes in other states (`[/]`, `[-]`, `[>]`, `[!]`, `[?]`), and the common HTML
@@ -68,7 +69,7 @@ never written there. What is chosen in Vellum's own settings goes first.
 
 | | |
 |--|--|
-| Editor | live preview or source, reading view first, readable line length, strict line breaks, tabs or spaces |
+| Editor | Vim keys, line numbers, live preview or source, reading view first, readable line length, strict line breaks, tabs or spaces |
 | Files and links | shortest, relative or whole paths, `[[ ]]` or Markdown links, where new notes go, excluded files, deleted files to `.trash` or the system's trash |
 | Others | accent colour, hotkeys of commands that exist here, types of properties |
 
@@ -76,6 +77,15 @@ Not read: themes and CSS snippets, fonts, and deleting files for good (they go t
 
 `vellum 'obsidian://open?vault=Notes&file=Plan'` follows such an address, also with `new`, `search`
 and `daily`. The vault has to be one that was opened before.
+
+## Vim mode
+
+Turned on in Settings, Editor, or by the vault. It has motions with counts, operators, text objects,
+visual mode by characters, lines and blocks, registers, marks, macros, `.`, search, `:s` and other
+commands. `:w`, `:q`, `:e` and `:sp` work on notes, and `gd` or `gf` follows a link.
+
+The file `.obsidian.vimrc` in the vault is read as in the plugin Vimrc Support: `map` and its kin,
+`let mapleader`, `set`, and `exmap name obcommand …` for the commands of the app.
 
 ## Sync between devices
 
@@ -138,6 +148,7 @@ notes, so existing notes keep working.
 | Adding a line to today's note (`Ctrl+Shift+N`) | QuickAdd | other targets, macros |
 | Renaming a tag everywhere (right click on it) | Tag Wrangler | |
 | Tidying up a note | Linter | everything but empty lines and spaces |
+| Vim mode with `.obsidian.vimrc` | Vimrc Support | `jsfile`, `jscommand` |
 | Recent notes first in the quick switcher | Recent Files | a list of its own |
 
 A query with something that is missing says so instead of showing a wrong answer. Not started:
@@ -218,7 +229,7 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 
 - Obsidian Sync and Publish, which are private services. An app for iPhones.
 - Obsidian themes and CSS snippets in the native app. The plugin window has them.
-- Vim mode, several windows, slides, audio recording, a map view for Bases,
+- Several windows, slides, audio recording, a map view for Bases,
   building Bases filters from a menu (edit them as text with `Ctrl+E`).
 - Fast typing in notes near 1 MB.
 - On computers, only Linux has been tried.
