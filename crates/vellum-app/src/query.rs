@@ -6,9 +6,10 @@ use crate::{icon, reader};
 use eframe::egui::{self, CursorIcon, RichText, Sense, Ui, vec2};
 use jiff::ZonedDateTime;
 use jiff::civil::Date;
-use std::sync::Arc;
+use std::path::Path;
+use std::sync::{Arc, mpsc};
 use vellum_core::tasks::{Answer, Query, Task, When};
-use vellum_core::{Index, Shown, dataview};
+use vellum_core::{Hit, Index, Shown, dataview, search};
 
 /// How many tasks are drawn before asking.
 const MANY: usize = 100;
@@ -45,6 +46,76 @@ impl State {
 
     pub fn result(&self) -> Option<&Result<Shown, String>> {
         self.made.as_ref().map(|m| &m.result)
+    }
+}
+
+/// Notes, and lines in them.
+type Found = Vec<(String, Vec<Hit>)>;
+
+/// What a `query` block finds.
+#[derive(Default)]
+pub struct Search {
+    source: String,
+    index: Option<Arc<Index>>,
+    receiver: Option<mpsc::Receiver<Found>>,
+    found: Option<Found>,
+    whole: bool,
+}
+
+impl Search {
+    /// Returns the path and the place that were clicked.
+    pub fn show(&mut self, ui: &mut Ui, source: &str, root: &Path, index: &Arc<Index>, look: &Look) -> Option<(String, usize)> {
+        /// Notes that are listed before asking.
+        const NOTES: usize = 20;
+        if self.source != source || self.index.as_ref().is_none_or(|i| !Arc::ptr_eq(i, index)) {
+            (self.source, self.index) = (source.to_owned(), Some(index.clone()));
+            let (sender, receiver) = mpsc::channel();
+            self.receiver = Some(receiver);
+            let (root, index, source, ctx) = (root.to_owned(), index.clone(), source.trim().to_owned(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                let mut found: Vec<_> = search(&root, &index, &source).into_iter().map(|r| (index.entries[r.entry].path.clone(), r.hits)).collect();
+                found.sort_by_key(|f| f.0.to_lowercase());
+                let _ = sender.send(found);
+                ctx.request_repaint();
+            });
+        }
+        if let Some(found) = self.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
+            (self.found, self.receiver) = (Some(found), None);
+        }
+        let (c, size) = (&look.colors, look.size);
+        let mut chosen = None;
+        egui::Frame::new().stroke(egui::Stroke::new(1.0, c.line)).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let Some(found) = &self.found else {
+                ui.add(egui::Spinner::new());
+                return;
+            };
+            let small = |text: String| RichText::new(text).size(size - 2.5).color(c.dim);
+            let results = if found.len() == 1 { "1 note".into() } else { format!("{} notes", found.len()) };
+            ui.label(small(format!("{}  ·  {results}", source.trim())));
+            for (path, hits) in found.iter().take(if self.whole { usize::MAX } else { NOTES }) {
+                ui.add_space(5.0);
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let name = RichText::new(name.strip_suffix(".md").unwrap_or(name)).size(size).color(c.accent);
+                if ui.add(egui::Label::new(name).sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    chosen = Some((path.clone(), hits.first().map_or(0, |h| h.offset)));
+                }
+                for hit in hits.iter().filter(|h| !h.text.is_empty()) {
+                    let line = RichText::new(&hit.text).size(size - 1.5).color(c.muted);
+                    if ui.add(egui::Label::new(line).sense(Sense::click()).truncate()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        chosen = Some((path.clone(), hit.offset));
+                    }
+                }
+            }
+            if found.len() > NOTES && !self.whole {
+                ui.add_space(6.0);
+                if ui.button(format!("Show all {}", found.len())).clicked() {
+                    self.whole = true;
+                }
+            }
+        });
+        chosen
     }
 }
 

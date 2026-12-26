@@ -23,6 +23,8 @@ pub struct Settings {
     /// Hide Markdown punctuation except on the line being edited.
     pub live_preview: bool,
     pub open_in_reading_view: bool,
+    /// Load pictures that are not in the vault. Their sites can see when.
+    pub web_pictures: bool,
     /// Command ids and their keys, where they differ from the usual ones. Empty means none.
     pub hotkeys: BTreeMap<String, String>,
     /// By the path of the vault.
@@ -94,6 +96,7 @@ impl Default for Settings {
             line_width: 720.0,
             live_preview: true,
             open_in_reading_view: false,
+            web_pictures: true,
             hotkeys: BTreeMap::new(),
             plugins: BTreeMap::new(),
         }

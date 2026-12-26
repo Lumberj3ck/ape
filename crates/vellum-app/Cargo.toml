@@ -15,7 +15,12 @@ path = "src/main.rs"
 eframe = { version = "0.35.0", default-features = false, features = ["glow", "default_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 jiff = "1.1.1"
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
 qrcode = { version = "0.15.0", default-features = false }
+ratex-layout = "0.1.16"
+ratex-parser = "0.1.16"
+ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+ratex-types = "0.1.16"
 resvg = "0.51.0"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }

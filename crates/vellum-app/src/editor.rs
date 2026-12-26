@@ -2,6 +2,7 @@
 
 use crate::addons::Addons;
 use crate::fold;
+use crate::formula;
 use crate::kit::{self, Behind};
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::tables::{self, Table};
@@ -57,7 +58,7 @@ struct Laid {
 type Version = (egui::Id, u64);
 
 /// The note, its version, the lines with the cursor, and how it looks.
-type Key4 = (egui::Id, u64, Range<usize>, (Color32, u32, bool));
+type Key4 = (egui::Id, u64, Range<usize>, Option<usize>, (Color32, u32, bool));
 
 /// Something that looks better drawn than as Markdown, such as a table.
 #[derive(Clone)]
@@ -68,17 +69,17 @@ struct Part {
     key: u64,
 }
 
-/// A formula drawn before the place it is written at.
+/// A formula drawn where it is written.
 struct Formula {
     at: usize,
-    shown: String,
+    tex: String,
 }
 
 /// A bullet, or a checkbox with the place of its `[ ]`.
 #[derive(Clone, Debug, PartialEq)]
 struct Mark {
     at: usize,
-    task: Option<(bool, usize)>,
+    task: Option<(char, usize)>,
     quote: bool,
 }
 
@@ -127,6 +128,13 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     } else {
         usize::MAX..usize::MAX
     };
+    // Bullets and boxes are drawn on the line with the cursor too, unless it is in them.
+    let line = tab.line(tab.cursor.min(tab.text.len()));
+    let raw = mark(&tab.text[line.clone()]).filter(|(r, _)| {
+        let at = tab.cursor.saturating_sub(line.start);
+        focused && r.start < at && at < r.end
+    });
+    let raw = raw.map(|_| line.start);
     // What is looked for must not stay hidden.
     if !tab.folds.is_empty() {
         let match_ = current.as_ref().filter(|_| *reveal).map(|m| m.start);
@@ -152,11 +160,11 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             let height = |p: &Part| heights.get(&p.key).copied().unwrap_or_else(|| line * tab.text[p.range.clone()].lines().count().max(1) as f32);
             away.map(|p| (p.clone(), height(p))).collect()
         };
-        let key = (id, tab.version, shown.clone(), (look.colors.text, look.size.to_bits(), look.live));
+        let key = (id, tab.version, shown.clone(), raw, (look.colors.text, look.size.to_bits(), look.live));
         let drawn = with_folds(place(&known, &shown), &folded);
         let same = |s: &Styled| s.key == key && s.drawn.len() == drawn.len() && s.drawn.iter().zip(&drawn).all(|(a, b)| a.1 == b.1 && a.0.range == b.0.range);
         if !styled.as_ref().is_some_and(same) {
-            let (job, marks, formulas) = style(&tab.text, &tab.spans, &shown, &drawn, look, &|t| formula_width(ui, t, look));
+            let (job, marks, formulas) = style(&tab.text, &tab.spans, (&shown, raw), &drawn, look, &|t| formula_size(ui, t, look));
             *styled = Some(Styled { key, drawn, marks, formulas, job, galley: None });
         }
         let styled = styled.as_mut().unwrap();
@@ -179,7 +187,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                     let away = away.map(|p| (p.clone(), heights_known.get(&p.key).copied().unwrap_or(line))).collect();
                     fold::shift(folds, &styled.job.text, text);
                     styled.drawn = with_folds(away, &fold::hidden(text, &note.headings, folds));
-                    (styled.job, styled.marks, styled.formulas) = style(text, &spans, &shown, &styled.drawn, look, &|t| formula_width(ui, t, look));
+                    (styled.job, styled.marks, styled.formulas) = style(text, &spans, (&shown, raw), &styled.drawn, look, &|t| formula_size(ui, t, look));
                     styled.galley = None;
                     fresh = Some((note, spans, new));
                 }
@@ -340,13 +348,9 @@ fn mark_found(ui: &Ui, tab: &Tab, found: &[Range<usize>], current: Option<&Range
     }
 }
 
-fn formula(ui: &Ui, text: &str, look: &Look) -> Arc<egui::Galley> {
-    let format = TextFormat { italics: true, line_height: Some((look.size * 1.55).round()), ..TextFormat::simple(FontId::proportional(look.size), look.colors.text) };
-    ui.fonts_mut(|f| f.layout_job(LayoutJob::single_section(text.to_owned(), format)))
-}
-
-fn formula_width(ui: &Ui, text: &str, look: &Look) -> f32 {
-    formula(ui, text, look).size().x
+/// How wide a formula in a line is, and how high its line has to be.
+fn formula_size(ui: &Ui, tex: &str, look: &Look) -> Option<(f32, f32)> {
+    formula::get(ui.ctx(), tex, false).map(|f| (f.width * look.size, formula::line_height(&f, look.size)))
 }
 
 /// Adds folded sections to the parts, as parts of no height with nothing in them.
@@ -427,11 +431,9 @@ fn draw(
         }
         while let Some(f) = formulas.next_if(|f| f.at < end) {
             if visible {
-                let galley = formula(ui, &f.shown, look);
-                let right = rect.left() + row.x_offset(tab.text[start..f.at].chars().count().into());
-                // Without its room, at the start of a line, there is only the margin.
-                let at = egui::pos2(right - galley.size().x, rect.bottom() - galley.size().y);
-                ui.painter().galley(at, galley, look.colors.text);
+                // Its room comes after the first letter.
+                let left = rect.left() + row.x_offset(tab.text[start..f.at].chars().count().into());
+                formula::paint(ui, &f.tex, false, egui::pos2(left, formula::baseline(row, origin.y, look.size)), look.size, look.colors.text);
             }
         }
         while let Some(mark) = marks.next_if(|m| m.at < end) {
@@ -442,16 +444,15 @@ fn draw(
             let x = |at: usize| rect.left() + row.x_offset(tab.text[start..at].chars().count().into());
             match mark.task {
                 Some((done, offset)) => {
-                    let (left, right) = (x(mark.at), x((offset + 3).min(end)));
-                    let square = egui::Rect::from_center_size(egui::pos2((left + right) / 2.0, rect.center().y) - lift, egui::Vec2::splat(look.size * 0.95));
-                    reader::checkbox(ui.painter(), square, done, &look.colors);
+                    let square = egui::Rect::from_center_size(egui::pos2(x(mark.at) + look.size * 0.56, rect.center().y) - lift, egui::Vec2::splat(look.size * 0.95));
+                    reader::task_box(ui.painter(), square, done, &look.colors);
                     let response = ui.interact(square.expand(2.0), output.response.id.with(offset), Sense::click());
                     if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         click = Some(Click::Task(offset));
                     }
                 }
                 None => {
-                    let middle = egui::pos2((x(mark.at) + x(mark.at + 1)) / 2.0, rect.center().y);
+                    let middle = egui::pos2(x(mark.at) + look.size * 0.56, rect.center().y);
                     ui.painter().circle_filled(middle - lift, look.size * 0.16, look.colors.dim);
                 }
             }
@@ -468,11 +469,13 @@ fn draw(
 fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> {
     let wanted = |b: &Block| match b {
         Block::Table { .. } | Block::Callout { .. } | Block::Math(_) | Block::Properties(_) | Block::Rule => true,
-        Block::Code { language, .. } => matches!(language.as_str(), "base" | "tasks" | "dataview") || addons.draws(language),
+        Block::Code { language, .. } => matches!(language.as_str(), "base" | "tasks" | "dataview" | "mermaid" | "query") || addons.draws(language),
         Block::Paragraph(text) => !text.is_empty() && text.iter().all(|t| matches!(t, Inline::Embed { .. } | Inline::Break)),
         _ => false,
     };
-    let all = sections.into_iter().filter(|(range, blocks)| !range.is_empty() && blocks.iter().any(wanted));
+    // A line with more than HTML in it is a paragraph, and changed where it is.
+    let html = |r: &Range<usize>, blocks: &[Block]| text[r.clone()].starts_with('<') && !matches!(blocks, [Block::Paragraph(_)]);
+    let all = sections.into_iter().filter(|(range, blocks)| !range.is_empty() && (html(range, blocks) || blocks.iter().any(wanted)));
     all.map(|(range, blocks)| {
         let mut hasher = DefaultHasher::new();
         text[range.clone()].hash(&mut hasher);
@@ -580,8 +583,13 @@ fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index) {
             let other = index.entries.get(from).and_then(|_| index.entries[index.resolve(name, from)?].note.as_ref());
             let note = if name.is_empty() { Some(&tab.note) } else { other };
             let wanted = query.to_lowercase();
+            if let Some(id) = wanted.strip_prefix('^') {
+                let ids = note.into_iter().flat_map(|n| &n.blocks).filter(|b| b.to_lowercase().contains(id));
+                ids.take(8).map(|b| (format!("^{b}"), "Block".into())).collect()
+            } else {
             let headings = note.into_iter().flat_map(|n| &n.headings).filter(|h| h.text.to_lowercase().contains(&wanted));
             headings.take(8).map(|h| (h.text.replace(['#', '|', '^', '[', ']'], " ").trim().to_owned(), format!("H{}", h.level))).collect()
+            }
         }
         Some(_) => {
             let names = fuzzy(index, query, 8).into_iter().map(|i| {
@@ -639,12 +647,16 @@ fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Re
     }
 }
 
+/// How far the text of a list item is from its bullet's left side, in parts of the text size.
+const INDENT: f32 = 1.45;
+
 fn byte_offset(text: &str, chars: usize) -> usize {
     text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
 }
 
-/// Styles Markdown. `drawn` has the parts to leave room for, in order, with their heights.
-fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)], look: &Look, width: &dyn Fn(&str) -> f32) -> (LayoutJob, Vec<Mark>, Vec<Formula>) {
+/// Styles Markdown. `active` is what shows its punctuation, and the start of the line that does so
+/// even for its bullet. `drawn` has the parts to leave room for, in order, with their heights.
+fn style(text: &str, spans: &[Span], (active, raw): (&Range<usize>, Option<usize>), drawn: &[(Part, f32)], look: &Look, size: &dyn Fn(&str) -> Option<(f32, f32)>) -> (LayoutJob, Vec<Mark>, Vec<Formula>) {
     let mut job = LayoutJob::default();
     // Empty sections would only take time.
     let add = |job: &mut LayoutJob, text: &str, format: TextFormat| {
@@ -662,6 +674,8 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
     // Whether the last span was in a block of code, and what it is written in.
     let (mut fenced, mut language) = (false, "");
     let mut drawn = drawn.iter().peekable();
+    // Where the line of a finished task ends.
+    let mut done = 0;
     for span in spans {
         let mut normal = format(&span.style, look);
         // Columns only line up if every letter is as wide as the others.
@@ -698,11 +712,10 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
             };
             let away = end < active.start || active.end < at;
             if look.live && span.style.math && away && end == span.range.end && at == span.range.start && !text[at..end].contains('\n') {
-                let shown = crate::math::plain(text[at..end].trim_matches('$'));
-                if !shown.trim().is_empty() && !shown.contains('\n') {
-                    // The formula is drawn in front of what it is written as.
-                    job.append(&text[at..end], width(&shown), TextFormat { line_height: normal.line_height, ..tiny.clone() });
-                    formulas.push(Formula { at, shown });
+                let tex = text[at..end].trim_matches('$');
+                if let Some((width, height)) = size(tex) {
+                    formula::placeholder(&mut job, &text[at..end], width, height);
+                    formulas.push(Formula { at, tex: tex.to_owned() });
                     at = end;
                     continue;
                 }
@@ -716,7 +729,19 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                 at = end;
                 continue;
             }
-            if !look.live || !span.style.markup {
+            if look.live && span.style.hide && away && !text[at..end].contains('\n') {
+                add(&mut job, &text[at..end], TextFormat { line_height: normal.line_height, ..tiny.clone() });
+                at = end;
+                continue;
+            }
+            if !look.live || !span.style.markup || span.style.quiet {
+                if at < done && !span.style.markup {
+                    let end = end.min(done);
+                    let struck = TextFormat { color: look.colors.dim, strikethrough: Stroke::new(1.0, look.colors.dim), ..normal.clone() };
+                    add(&mut job, &text[at..end], struck);
+                    at = end;
+                    continue;
+                }
                 add(&mut job, &text[at..end], normal.clone());
                 at = end;
                 continue;
@@ -729,7 +754,11 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                 let whole_line = new_line && text[at + content.len()..].chars().next().is_none_or(|c| matches!(c, '\n' | '\r'));
                 let plain = active.start <= at && at <= active.end;
                 let hidden = if whole_line || keep || plain { content.len() } else { hidden_from(content, new_line) };
-                let mark = if new_line && !plain { mark(content) } else { None };
+                let mark = if new_line { mark(content) } else { None };
+                if let Some((_, Some(('x' | 'X' | '-', _)))) = mark {
+                    done = at + text[at..].find('\n').unwrap_or(text.len() - at);
+                }
+                let mark = mark.filter(|_| raw != Some(at));
                 if new_line && !plain && content.trim_start().starts_with('>') {
                     // A line is drawn here instead.
                     marks.push(Mark { at, task: None, quote: true });
@@ -739,12 +768,17 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
                     continue;
                 }
                 let from = mark.as_ref().map_or(0, |(r, _)| {
-                    let r = r.start.min(hidden)..r.end.min(hidden);
-                    // A bullet or box is drawn here instead.
-                    add(&mut job, &piece[..r.start], normal.clone());
-                    add(&mut job, &piece[r.clone()], TextFormat { color: Color32::TRANSPARENT, ..normal.clone() });
-                    r.end
+                    let indent = TextFormat { extra_letter_spacing: if piece.starts_with(' ') { look.size * 0.2 } else { 0.0 }, ..normal.clone() };
+                    add(&mut job, &piece[..r.start], indent);
+                    // A bullet or box is drawn here instead, with the same room for all of them.
+                    // It cannot come before the first letter of a line.
+                    let end = r.end + usize::from(piece[r.end..].starts_with(' '));
+                    let none = TextFormat { line_height: normal.line_height, ..tiny.clone() };
+                    add(&mut job, &piece[r.start..end - 1], none.clone());
+                    job.append(&piece[end - 1..end], look.size * INDENT, none);
+                    end
                 });
+                let hidden = hidden.max(from);
                 marks.extend(mark.map(|(r, task)| Mark { at: at + r.start, task: task.map(|(done, offset)| (done, at + offset)), quote: false }));
                 add(&mut job, &piece[from..hidden], normal.clone());
                 add(&mut job, &piece[hidden..content.len()], TextFormat { line_height: normal.line_height, ..tiny.clone() });
@@ -757,17 +791,21 @@ fn style(text: &str, spans: &[Span], active: &Range<usize>, drawn: &[(Part, f32)
 }
 
 /// A bullet at the start of a line, together with a checkbox if there is one: where it is, and
-/// whether the task is done and where its `[ ]` starts.
+/// what is in the box and where its `[ ]` starts.
 #[allow(clippy::type_complexity)]
-fn mark(line: &str) -> Option<(Range<usize>, Option<(bool, usize)>)> {
+fn mark(line: &str) -> Option<(Range<usize>, Option<(char, usize)>)> {
     let marker = list_marker(line);
     let bullet = !marker.is_empty() && matches!(line.as_bytes()[marker.start], b'-' | b'*' | b'+') && !line[..marker.start].contains('>');
     if !bullet {
         return None;
     }
-    match line.as_bytes()[marker.end..] {
-        [b'[', state @ (b' ' | b'x' | b'X'), b']', ..] => Some((marker.start..marker.end + 3, Some((state != b' ', marker.end)))),
-        _ => Some((marker.start..marker.start + 1, None)),
+    let state = line[marker.end..].strip_prefix('[').and_then(|r| r.chars().next()).filter(|c| {
+        let after = &line[marker.end + 1 + c.len_utf8()..];
+        !matches!(c, '[' | ']') && (after == "]" || after.starts_with("] "))
+    });
+    match state {
+        Some(state) => Some((marker.start..marker.end + 2 + state.len_utf8(), Some((state, marker.end)))),
+        None => Some((marker.start..marker.start + 1, None)),
     }
 }
 
@@ -776,8 +814,8 @@ fn hidden_from(piece: &str, new_line: bool) -> usize {
     let mut start = 0;
     if new_line {
         start = list_marker(piece).end;
-        if piece[start..].starts_with('[') && piece.get(start + 2..start + 3) == Some("]") {
-            start += 3;
+        if let Some(c) = piece[start..].strip_prefix('[').and_then(|r| r.chars().next()) && piece[start + 1 + c.len_utf8()..].starts_with(']') {
+            start += 2 + c.len_utf8();
         }
     }
     let rest = &piece[start..];
@@ -791,6 +829,8 @@ fn format(s: &Style, look: &Look) -> TextFormat {
     let size = if s.heading > 0 { look.heading(s.heading) } else { look.size };
     let color = if s.markup {
         c.dim
+    } else if let Some([r, g, b]) = s.color {
+        Color32::from_rgb(r, g, b)
     } else if s.link || s.tag {
         c.accent
     } else if s.heading > 0 || s.strong {
@@ -813,9 +853,19 @@ fn format(s: &Style, look: &Look) -> TextFormat {
         strikethrough: if s.strike { Stroke::new(1.0, color) } else { Stroke::NONE },
         ..Default::default()
     };
+    if s.raised || s.lowered {
+        format.font_id.size *= 0.75;
+        format.line_height = Some((size * 1.2).round());
+        format.valign = if s.raised { egui::Align::TOP } else { egui::Align::BOTTOM };
+    }
+    if s.key {
+        format.font_id = FontId::monospace(size - 2.5);
+    }
     if s.highlight && !s.markup {
         kit::behind(&mut format, Behind::Highlight);
-    } else if s.code && !s.markup {
+    } else if s.underline && !s.markup {
+        kit::behind(&mut format, Behind::Under);
+    } else if (s.code || s.key) && !s.markup {
         kit::behind(&mut format, Behind::Code);
     }
     format
@@ -829,43 +879,44 @@ mod tests {
 
     #[test]
     fn live_preview_hides_only_punctuation_elsewhere() {
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
+        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
         let shown = |text: &str, active: Range<usize>| -> String {
-            let (job, ..) = style(text, &spans(text), &active, &[], &look, &|_| 5.0);
+            let (job, ..) = style(text, &spans(text), (&active, None), &[], &look, &|_| Some((5.0, 23.0)));
             assert_eq!(job.text, text);
             job.sections.iter().filter(|s| s.format.font_id.size > 1.0).map(|s| &text[s.byte_range.start.0..s.byte_range.end.0]).collect()
         };
         let away = usize::MAX..usize::MAX;
         for (text, want) in [
             ("# Big **b**\n", "Big b\n"),
-            ("- **a** [[N|shown]] [w](u)\n- [ ] ~~x~~", "- a shown w\n- [ ] x"),
+            ("- **a** [[N|shown]] [w](u)\n- [ ] ~~x~~", "a shown w\nx"),
             ("---\n\n***\n\n> q\n", "---\n\n***\n\n> q\n"),
             ("---\na: b\n---\n\n| a | *b* |\n|--|--|\n", "---\na: b\n---\n\n| a | b |\n|--|--|\n"),
             ("```rs\nx\n```\n", "```rs\nx\n```\n"),
             ("a ==b== `c` ``d`e``\n\nT\n===\n", "a b c d`e\n\nT\n===\n"),
-            ("![[p.png]] [^1]\n\n[^1]: *n*", "![[p.png]] [^1]\n\n[^1]: n"),
+            ("![[p.png]] [^1]\n\n[^1]: *n*", "![[p.png]] 1\n\n[^1]: n"),
+            ("- [/] a <u>b</u><br>c", "a b<br>c"),
         ] {
             assert_eq!(shown(text, away.clone()), want, "{text:?}");
         }
         assert_eq!(shown("**a**\n**b**\n", 6..11), "a\n**b**\n");
         assert_eq!(shown("a $x^2$ b\n$y$ $ $", 11..12), "a  b\n$y$ $ $");
-        let (_, _, formulas) = style("a $x^2$ b", &spans("a $x^2$ b"), &away, &[], &look, &|_| 5.0);
-        assert_eq!(formulas.iter().map(|f| (f.at, f.shown.as_str())).collect::<Vec<_>>(), [(2, "x²")]);
+        let (_, _, formulas) = style("a $x^2$ b", &spans("a $x^2$ b"), (&away, None), &[], &look, &|_| Some((5.0, 23.0)));
+        assert_eq!(formulas.iter().map(|f| (f.at, f.tex.as_str())).collect::<Vec<_>>(), [(2, "x^2")]);
     }
 
     #[test]
     fn parts_and_marks() {
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
+        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
         let text = "---\na: é\n---\n- [x] t\n  * b\n1. n\n\n| a |\n|--|\n| **b** |\n\n![[p.png]]\n\nsee ![[p.png]]\n\n```x\ny\n```\n***";
         let parts = find_parts(text, sections(text), &Addons::default());
         let found: Vec<&str> = parts.iter().map(|p| &text[p.range.clone()]).collect();
         assert_eq!(found, ["---\na: é\n---", "| a |\n|--|\n| **b** |", "![[p.png]]", "***"]);
         let drawn: Vec<_> = parts.into_iter().map(|p| (p, 50.0)).collect();
-        let (job, marks, _) = style(text, &spans(text), &(usize::MAX..usize::MAX), &drawn, &look, &|_| 5.0);
+        let (job, marks, _) = style(text, &spans(text), (&(usize::MAX..usize::MAX), None), &drawn, &look, &|_| Some((5.0, 23.0)));
         assert_eq!(job.text, text);
         assert_eq!(job.sections.iter().filter(|s| s.format.line_height == Some(50.0)).count(), 4);
         let at = |t: &str| text.find(t).unwrap();
-        assert_eq!(marks, [Mark { at: at("- [x]"), task: Some((true, at("[x]"))), quote: false }, Mark { at: at("* b"), task: None, quote: false }]);
+        assert_eq!(marks, [Mark { at: at("- [x]"), task: Some(('x', at("[x]"))), quote: false }, Mark { at: at("* b"), task: None, quote: false }]);
     }
 
     /// `cargo test --release steps -- --ignored --nocapture`
@@ -874,7 +925,7 @@ mod tests {
     fn steps() {
         let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| 1 | 2 |\n\n> [!tip] Tip\n> body\n\n";
         let mut text = part.repeat(100 * 1024 / part.len());
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
+        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         for _ in 0..4 {
@@ -892,7 +943,7 @@ mod tests {
                 let parts = find_parts(&text, sections(&text), &Addons::default());
                 lap("parts");
                 let drawn: Vec<_> = parts.into_iter().map(|p| (p, 50.0)).collect();
-                let (mut job, ..) = style(&text, &spans, &(0..10), &drawn, &look, &|_| 5.0);
+                let (mut job, ..) = style(&text, &spans, (&(0..10), None), &drawn, &look, &|_| Some((5.0, 23.0)));
                 println!("{} spans, {} sections", spans.len(), job.sections.len());
                 lap("style");
                 job.wrap.max_width = 700.0;

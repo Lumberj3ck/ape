@@ -1,7 +1,9 @@
-//! Pictures from the vault, read and decoded in the background.
+//! Pictures from the vault and the web, and diagrams, made in the background.
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, Vec2};
+use crate::theme::Look;
+use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions, Vec2};
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -10,6 +12,10 @@ use std::{io, thread};
 
 /// How long a picture is kept after it was last shown.
 const KEEP: Duration = Duration::from_secs(60);
+/// The same for those from the web, which would have to be loaded again.
+const KEEP_LONGER: Duration = Duration::from_secs(1800);
+/// The largest file that is loaded from the web, in bytes.
+const LARGEST: u64 = 25 << 20;
 /// Larger pictures are scaled down, to keep memory use reasonable.
 const MAX_SIDE: u32 = 2048;
 
@@ -24,6 +30,7 @@ type Loaded = (PathBuf, Result<ColorImage, String>);
 
 struct Known {
     version: i64,
+    keep: Duration,
     picture: Picture,
     shown: Instant,
 }
@@ -49,6 +56,30 @@ pub fn is_picture(path: &str) -> bool {
 impl Images {
     /// `version` changes when the file does, which loads it again.
     pub fn get(&mut self, ctx: &egui::Context, path: &Path, version: i64) -> &Picture {
+        let file = path.to_owned();
+        self.make(ctx, path, version, KEEP, move || read(&file).map_err(|e| e.to_string()))
+    }
+
+    pub fn web(&mut self, ctx: &egui::Context, url: &str) -> &Picture {
+        let address = url.to_owned();
+        self.make(ctx, Path::new(url), 0, KEEP_LONGER, move || {
+            let bytes = vellum_sync::fetch(&address, LARGEST)?;
+            decode(&bytes, false).map_err(|e| e.to_string())
+        })
+    }
+
+    /// A Mermaid diagram.
+    pub fn diagram(&mut self, ctx: &egui::Context, source: &str, look: &Look) -> &Picture {
+        let mut hasher = DefaultHasher::new();
+        (source, look.colors.panel, look.colors.accent).hash(&mut hasher);
+        let (source, look) = (source.to_owned(), *look);
+        self.make(ctx, Path::new(&format!("mermaid:{:x}", hasher.finish())), 0, KEEP, move || {
+            let svg = mermaid_rs_renderer::render_strict(&source, options(&look)).map_err(|e| e.to_string())?;
+            draw(svg.as_bytes()).map_err(|e| e.to_string())
+        })
+    }
+
+    fn make(&mut self, ctx: &egui::Context, path: &Path, version: i64, keep: Duration, make: impl FnOnce() -> Result<ColorImage, String> + Send + 'static) -> &Picture {
         while let Ok((path, result)) = self.receiver.try_recv() {
             let picture = match result {
                 Ok(image) => {
@@ -63,11 +94,11 @@ impl Images {
         }
         let now = Instant::now();
         if self.known.get(path).is_none_or(|k| k.version != version) {
-            self.known.retain(|_, k| now - k.shown < KEEP);
-            self.known.insert(path.to_owned(), Known { version, picture: Picture::Loading, shown: now });
+            self.known.retain(|_, k| now - k.shown < k.keep);
+            self.known.insert(path.to_owned(), Known { version, keep, picture: Picture::Loading, shown: now });
             let (path, sender, ctx) = (path.to_owned(), self.sender.clone(), ctx.clone());
             thread::spawn(move || {
-                let result = read(&path).map_err(|e| e.to_string());
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make)).unwrap_or_else(|_| Err("it could not be drawn".into()));
                 let _ = sender.send((path, result));
                 ctx.request_repaint();
             });
@@ -78,29 +109,87 @@ impl Images {
     }
 }
 
-/// Draws an SVG picture. Files that it refers to are not read, since they could be anywhere.
-fn draw(path: &Path) -> io::Result<ColorImage> {
+/// How diagrams look.
+fn options(look: &Look) -> mermaid_rs_renderer::RenderOptions {
+    let c = &look.colors;
+    let dark = c.panel.r() < 128;
+    let hex = |c: Color32| format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b());
+    let mut theme = if dark { mermaid_rs_renderer::Theme::dark() } else { mermaid_rs_renderer::Theme::modern() };
+    theme.font_family = "Inter, sans-serif".into();
+    theme.font_size = 14.0;
+    theme.background = hex(c.panel);
+    theme.edge_label_background = hex(c.panel);
+    for (own, color) in [
+        (&mut theme.primary_color, c.code), (&mut theme.primary_text_color, c.text), (&mut theme.primary_border_color, c.accent), (&mut theme.line_color, c.muted),
+        (&mut theme.secondary_color, c.active), (&mut theme.tertiary_color, c.side), (&mut theme.cluster_background, c.side), (&mut theme.cluster_border, c.line),
+        (&mut theme.text_color, c.text), (&mut theme.sequence_actor_fill, c.code), (&mut theme.sequence_actor_border, c.accent), (&mut theme.sequence_actor_line, c.dim),
+        (&mut theme.sequence_note_fill, c.active), (&mut theme.sequence_note_border, c.dim), (&mut theme.sequence_activation_fill, c.active), (&mut theme.sequence_activation_border, c.dim),
+        (&mut theme.pie_title_text_color, c.bright), (&mut theme.pie_legend_text_color, c.text), (&mut theme.pie_stroke_color, c.panel), (&mut theme.pie_outer_stroke_color, c.line),
+    ] {
+        *own = hex(color);
+    }
+    mermaid_rs_renderer::RenderOptions { theme, ..Default::default() }
+}
+
+/// Reads an SVG picture. Files that it refers to are not read, since they could be anywhere.
+fn tree(svg: &[u8]) -> io::Result<usvg::Tree> {
     // Finding all fonts takes long, so it is done once, and only for pictures with text.
-    static FONTS: std::sync::LazyLock<usvg::FontdbResolver> = std::sync::LazyLock::new(usvg::FontdbResolver::system);
+    static FONTS: std::sync::LazyLock<usvg::FontdbResolver> = std::sync::LazyLock::new(|| {
+        usvg::FontdbResolver::new(|| {
+            let mut all = usvg::fontdb::Database::new();
+            all.load_system_fonts();
+            if cfg!(target_os = "android") {
+                all.load_fonts_dir("/system/fonts");
+            }
+            all.load_font_data(crate::theme::INTER.to_vec());
+            all.load_font_data(crate::theme::INTER_BOLD.to_vec());
+            all.set_sans_serif_family("Inter");
+            all
+        })
+    });
     let image_href = usvg::ImageHrefResolver { resolve_string: Box::new(|_, _, _| None), ..Default::default() };
     let options = usvg::Options { max_depth: 200, ..Default::default() };
-    let tree = usvg::Tree::from_data(&std::fs::read(path)?, &options, &usvg::Resolvers { image_href, font: &*FONTS }).map_err(io::Error::other)?;
+    usvg::Tree::from_data(svg, &options, &usvg::Resolvers { image_href, font: &*FONTS }).map_err(io::Error::other)
+}
+
+fn image(pixels: &tiny_skia::Pixmap) -> ColorImage {
+    ColorImage::from_rgba_premultiplied([pixels.width() as usize, pixels.height() as usize], pixels.data())
+}
+
+fn draw(svg: &[u8]) -> io::Result<ColorImage> {
+    let tree = tree(svg)?;
     let size = tree.size();
     // Sharp on dense screens, too.
     let scale = (MAX_SIDE as f32 / size.width().max(size.height())).min(2.0);
     let side = |n: f32| (n * scale).round().clamp(1.0, MAX_SIDE as f32) as u32;
     let mut pixels = tiny_skia::Pixmap::new(side(size.width()), side(size.height())).ok_or(io::ErrorKind::InvalidData)?;
     resvg::render(&tree, tiny_skia::Transform::from_scale(scale, scale), &mut pixels.as_mut());
-    let mut image = ColorImage::from_rgba_premultiplied([pixels.width() as usize, pixels.height() as usize], pixels.data());
+    let mut image = image(&pixels);
     image.source_size = egui::vec2(size.width(), size.height());
     Ok(image)
 }
 
+/// Draws an SVG picture as it is, moved down by a part of a pixel, on a surface of a given size.
+pub fn render(svg: &[u8], size: [f32; 2], down: f32) -> io::Result<ColorImage> {
+    let tree = tree(svg)?;
+    let side = |n: f32| n.clamp(1.0, MAX_SIDE as f32 * 2.0) as u32;
+    let mut pixels = tiny_skia::Pixmap::new(side(size[0]), side(size[1])).ok_or(io::ErrorKind::InvalidData)?;
+    // Formulas are measured in points, of which there are three for four pixels.
+    resvg::render(&tree, tiny_skia::Transform::from_scale(0.75, 0.75).post_translate(0.0, down), &mut pixels.as_mut());
+    Ok(image(&pixels))
+}
+
 fn read(path: &Path) -> io::Result<ColorImage> {
-    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-        return draw(path);
+    decode(&std::fs::read(path)?, path.extension().is_some_and(|e| e.eq_ignore_ascii_case("svg")))
+}
+
+fn decode(bytes: &[u8], svg: bool) -> io::Result<ColorImage> {
+    // The web does not say what a file is by its name.
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(600)]);
+    if svg || start.contains("<svg") {
+        return draw(bytes);
     }
-    let image = image::ImageReader::open(path)?.with_guessed_format()?.decode().map_err(io::Error::other)?;
+    let image = image::ImageReader::new(io::Cursor::new(bytes)).with_guessed_format()?.decode().map_err(io::Error::other)?;
     let full = egui::vec2(image.width() as f32, image.height() as f32);
     let image = if image.width().max(image.height()) > MAX_SIDE { image.thumbnail(MAX_SIDE, MAX_SIDE) } else { image };
     let image = image.to_rgba8();
@@ -128,6 +217,9 @@ mod tests {
         // Other files are not shown.
         assert_eq!(image.pixels[30], egui::Color32::TRANSPARENT);
         assert!(try_it("<svg").is_err());
+        let look = Look { colors: crate::theme::DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
+        let svg = mermaid_rs_renderer::render_strict("flowchart TD\n A[Start] --> B{Is it?}", options(&look)).unwrap();
+        assert!(draw(svg.as_bytes()).unwrap().size[1] > 100);
         assert!(try_it(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}", "<g>".repeat(50_000))).is_err());
     }
 }

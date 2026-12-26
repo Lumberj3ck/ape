@@ -695,6 +695,8 @@ impl App {
                     return;
                 }
                 Click::At(path, at) => return self.apply(ctx, Action::Open(path, Some(at))),
+                // Only the reading view has a place to go to, and it does that itself.
+                Click::Notes => {}
                 Click::Task(at) => {
                     if let Some(tab) = w.tabs.get_mut(w.active) {
                         tab.toggle_task(at);
@@ -1979,6 +1981,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
             Page::Editor => {
                 kit::setting(ui, "Live preview", "Hide Markdown punctuation except where the cursor is.", |ui| kit::toggle(ui, &mut new.live_preview, "Live preview"));
                 kit::setting(ui, "Open notes for reading", "New tabs start in the reading view.", |ui| kit::toggle(ui, &mut new.open_in_reading_view, "Open notes for reading"));
+                kit::setting(ui, "Pictures from the web", "Show them in notes. The sites they are on can see when you do.", |ui| kit::toggle(ui, &mut new.web_pictures, "Pictures from the web"));
             }
             Page::Sync => {
                 let last = if around.place.is_some() { around.sync.last.as_ref() } else { None };
@@ -2910,6 +2913,82 @@ mod tests {
         let today = ZonedDateTime::now().date();
         assert_eq!(fs::read_to_string(d.path().join(format!("{today}.md"))).unwrap(), "- first\n- [ ] second\n");
         assert_eq!(workspace(&h).tab().unwrap().path, "One.md", "it does not open");
+    }
+
+    #[test]
+    fn more_markdown() {
+        let d = vault();
+        let text = "a[^1]\n\n- [/] begun\n\n<details><summary>More</summary>\n\ninside [[Welcome]]\n\n</details>\n\n```query\ntomatoes\n```\n\n![[Paper.pdf]]\n\n[^1]: note\n";
+        fs::write(d.path().join("M.md"), text).unwrap();
+        fs::write(d.path().join("Paper.pdf"), "").unwrap();
+        let mut h = start(d.path());
+        until(&mut h, |w| w.index.find("Paper.pdf").is_some());
+        app(&mut h).workspace.as_mut().unwrap().open("M.md", None);
+        for reading in [false, true] {
+            app(&mut h).workspace.as_mut().unwrap().tabs[0].reading = reading;
+            for _ in 0..200 {
+                std::thread::sleep(Duration::from_millis(5));
+                h.step();
+                if h.query_by_label("tomatoes and [[Welcome#Links]]").is_some() {
+                    break;
+                }
+            }
+            h.get_by_label("tomatoes and [[Welcome#Links]]");
+            h.get_by_role_and_label(egui::accesskit::Role::Link, "Paper.pdf");
+        }
+        h.get_by_label("Garden").click();
+        h.run_steps(4);
+        assert_eq!(workspace(&h).tab().unwrap().path, "Projects/Garden.md");
+        let w = app(&mut h).workspace.as_mut().unwrap();
+        w.open("M.md", None);
+        let at = text.find("[/]").unwrap();
+        w.tabs[w.active].toggle_task(at);
+        assert!(w.tab().unwrap().text.contains("- [ ] begun"));
+        w.tabs[w.active].toggle_task(at);
+        assert!(w.tab().unwrap().text.contains("- [x] begun"));
+    }
+
+    /// Pictures of everything that can be written in a note, in the folder `VELLUM_SHOTS`.
+    #[test]
+    #[ignore = "writes pictures to VELLUM_SHOTS"]
+    fn screenshots_of_markdown() {
+        let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
+        let d = vault();
+        fs::write(d.path().join("Math.md"), concat!(
+            "# Formulas\n\nEuler wrote $e^{i\\pi} + 1 = 0$, and $\\frac{a}{b}$ stands in a line, with $\\sum_{k=1}^{n} k = \\frac{n(n+1)}{2}$ too.\n\n",
+            "$$\n\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}\n$$\n\n",
+            "$$\nA = \\begin{pmatrix} 1 & 2 \\\\ 3 & 4 \\end{pmatrix}, \\qquad f(x) = \\begin{cases} x^2 & x > 0 \\\\ 0 & \\text{otherwise} \\end{cases}\n$$\n\n",
+            "A note[^1] and a second one[^why] with ^[one written in the line].\n\n",
+            "Water is H<sub>2</sub>O, a square is x<sup>2</sup>, press <kbd>Ctrl</kbd>+<kbd>P</kbd>, <u>underlined</u>, <mark>marked</mark> and <span style=\"color:#e06c75\">red</span>.\n\n",
+            "- a bullet\n- [ ] open\n- [x] done with **bold**\n- [/] begun\n- [-] given up\n- [>] moved\n- [!] important\n- [?] question\n\n",
+            "<details><summary>More about it</summary>\n\nHidden **text**.\n\n</details>\n\n",
+            "Text %%a comment%% goes on. ^block\n\n",
+            "[^1]: The first, with *emphasis*.\n[^why]: Because.\n")).unwrap();
+        fs::write(d.path().join("Charts.md"), concat!(
+            "# Diagrams\n\n```mermaid\ngraph LR\n  A[Idea] --> B{Good?}\n  B -->|yes| C[Build]\n  B -->|no| A\n```\n\n",
+            "```mermaid\nsequenceDiagram\n  Phone->>Bucket: changed files\n  Bucket-->>Desktop: new files\n```\n\n",
+            "```mermaid\nnonsense here\n```\n\n",
+            "```query\nwelcome\n```\n\n![[Paper.pdf]]\n\n> [!abstract] In short\n> A summary.\n")).unwrap();
+        fs::write(d.path().join("Paper.pdf"), "%PDF-1.4").unwrap();
+        let mut h = start_at(d.path(), [1100.0, 1250.0], 1.5);
+        until(&mut h, |w| w.index.find("Paper.pdf").is_some());
+        let shot = |h: &mut Test, name: &str| {
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_millis(15));
+                h.run_steps(1);
+            }
+            h.render().unwrap().save(out.join(format!("markdown-{name}.png"))).unwrap();
+        };
+        for (note, name) in [("Math.md", "math"), ("Charts.md", "charts")] {
+            app(&mut h).workspace.as_mut().unwrap().open(note, None);
+            shot(&mut h, &format!("{name}-live"));
+            press(&mut h, Modifiers::COMMAND, Key::E);
+            shot(&mut h, name);
+            command(&mut h, "light dark");
+            shot(&mut h, &format!("{name}-light"));
+            command(&mut h, "light dark");
+            press(&mut h, Modifiers::COMMAND, Key::E);
+        }
     }
 
     /// Pictures of the features that came from plugins, in the folder `VELLUM_SHOTS`.

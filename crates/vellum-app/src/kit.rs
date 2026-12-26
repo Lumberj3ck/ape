@@ -313,10 +313,15 @@ pub enum Behind {
     Highlight = 1002,
     /// Lines of code, with a box as wide as the text can be.
     Block = 1003,
+    /// A line under the text. The toolkit's own is at the bottom of the line.
+    Under = 1004,
 }
 
 pub fn boxes(ui: &Ui, galley: &Galley, at: Pos2, width: f32, c: &Colors) -> Shape {
-    let kind = |f: &TextFormat| [Behind::Code, Behind::Highlight, Behind::Block].into_iter().find(|b| *b as u32 as f32 == f.expand_bg);
+    let kind = |f: &TextFormat| {
+        let kind = [Behind::Code, Behind::Highlight, Behind::Block, Behind::Under].into_iter().find(|b| *b as u32 as f32 == f.expand_bg);
+        kind.map(|k| (k, f.color))
+    };
     let mut sections = galley.job.sections.iter().map(|s| (s.byte_range.end.0, kind(&s.format))).peekable();
     if !galley.job.sections.iter().any(|s| kind(&s.format).is_some()) {
         return Shape::Noop;
@@ -339,9 +344,14 @@ pub fn boxes(ui: &Ui, galley: &Galley, at: Pos2, width: f32, c: &Colors) -> Shap
         if rect.top() > seen.bottom() {
             break;
         }
-        let (mut run, mut whole): (Option<(Behind, Rect)>, bool) = (None, false);
-        let flush = |run: &mut Option<(Behind, Rect)>, shapes: &mut Vec<Shape>| {
-            if let Some((what, r)) = run.take() {
+        type Run = ((Behind, Color32), Rect);
+        let (mut run, mut whole): (Option<Run>, bool) = (None, false);
+        let flush = |run: &mut Option<Run>, shapes: &mut Vec<Shape>| {
+            if let Some(((what, color), r)) = run.take() {
+                if what == Behind::Under {
+                    shapes.push(Shape::hline(r.x_range(), r.bottom() - r.height() * 0.1, Stroke::new(1.0, color)));
+                    return;
+                }
                 let color = if what == Behind::Code { c.code } else { c.highlight };
                 shapes.push(Shape::rect_filled(r.expand2(vec2(if what == Behind::Code { 3.0 } else { 1.0 }, 1.5)), CornerRadius::same(4), color));
             }
@@ -349,8 +359,9 @@ pub fn boxes(ui: &Ui, galley: &Galley, at: Pos2, width: f32, c: &Colors) -> Shap
         for glyph in &row.glyphs {
             let what = kind_at(byte);
             byte += glyph.chr.len_utf8();
-            whole |= what == Some(Behind::Block);
-            match what.filter(|w| *w != Behind::Block && rect.bottom() > seen.top()) {
+            let block = what.is_some_and(|w| w.0 == Behind::Block);
+            whole |= block;
+            match what.filter(|_| !block && rect.bottom() > seen.top()) {
                 Some(what) => {
                     let base = rect.top() + glyph.pos.y - glyph.font_ascent;
                     let g = Rect::from_min_size(pos2(rect.left() + glyph.pos.x, base), vec2(glyph.advance_width, glyph.font_height));
@@ -367,7 +378,7 @@ pub fn boxes(ui: &Ui, galley: &Galley, at: Pos2, width: f32, c: &Colors) -> Shap
         }
         flush(&mut run, &mut shapes);
         if row.ends_with_newline {
-            whole |= row.glyphs.is_empty() && kind_at(byte) == Some(Behind::Block);
+            whole |= row.glyphs.is_empty() && kind_at(byte).is_some_and(|w| w.0 == Behind::Block);
             byte += 1;
         }
         if whole {

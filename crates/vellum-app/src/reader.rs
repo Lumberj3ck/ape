@@ -3,6 +3,7 @@
 use crate::addons::Addons;
 use crate::base;
 use crate::fold;
+use crate::formula;
 use crate::icon;
 use crate::kit::{self, Behind};
 use crate::query;
@@ -17,7 +18,7 @@ use std::ops::Range;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
-use vellum_core::{Align, Block, Index, Inline, Item, Look as Style, Shown, Target, Value, document, parse};
+use vellum_core::{Align, Block, Footnote, Index, Inline, Item, Look as Style, Shown, Target, Value, document, document_with, parse};
 
 /// Notes inside notes inside notes.
 const DEPTH: usize = 4;
@@ -27,6 +28,8 @@ pub struct Reader {
     shown: Option<(String, u64, Shared)>,
     /// Heights of blocks at a width, so that those out of sight need no layout.
     heights: HashMap<usize, (f32, f32)>,
+    /// Whether to go to the footnotes.
+    down: bool,
     memory: Memory,
 }
 
@@ -51,6 +54,7 @@ pub struct Memory {
     cells: HashMap<egui::Id, f32>,
     bases: HashMap<egui::Id, base::State>,
     queries: HashMap<egui::Id, query::State>,
+    searches: HashMap<egui::Id, query::Search>,
 }
 
 /// The mouse, for blocks that lie on something else that handles it.
@@ -62,7 +66,7 @@ pub struct Pointer {
 
 /// Draws blocks on top of something else, such as a card. Text cannot be selected there.
 pub fn blocks(ui: &mut Ui, blocks: &[Block], env: &mut Env, memory: &mut Memory, from: Option<usize>, pointer: Pointer) -> Option<Click> {
-    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(pointer), whole: false };
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(pointer), whole: false, all: blocks, done: false };
     ui.spacing_mut().item_spacing.y = 0.0;
     draw.blocks(ui, blocks);
     draw.click
@@ -71,7 +75,7 @@ pub fn blocks(ui: &mut Ui, blocks: &[Block], env: &mut Env, memory: &mut Memory,
 /// Fills a card with a picture or a note.
 pub fn file(ui: &mut Ui, entry: usize, part: Option<&str>, env: &mut Env, memory: &mut Memory, pointer: Pointer) -> Option<Click> {
     let target = env.index.entries[entry].path.clone();
-    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from: Some(entry), look: env.look, memory, depth: 0, click: None, over: Some(pointer), whole: true };
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from: Some(entry), look: env.look, memory, depth: 0, click: None, over: Some(pointer), whole: true, all: &[], done: false };
     ui.spacing_mut().item_spacing.y = 0.0;
     draw.entry(ui, entry, part, "", &target);
     draw.click
@@ -79,7 +83,7 @@ pub fn file(ui: &mut Ui, entry: usize, part: Option<&str>, env: &mut Env, memory
 
 /// Shows what a link leads to while the mouse rests on it.
 pub fn preview(response: &egui::Response, target: &str, env: &mut Env, memory: &mut Memory, from: Option<usize>) {
-    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(Pointer::default()), whole: true };
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(Pointer::default()), whole: true, all: &[], done: false };
     draw.preview(response, target);
 }
 
@@ -91,6 +95,8 @@ pub enum Click {
     Tag(String),
     /// A file by its path in the vault, and a part of it or nothing.
     File(String, String),
+    /// The footnotes at the end.
+    Notes,
     /// The byte offset of a checkbox.
     Task(usize),
     /// A task in any note: its path, where it is, and what it says.
@@ -112,7 +118,7 @@ pub fn base(ui: &mut Ui, tab: &Tab, reader: &mut Reader, env: &mut Env) -> Optio
 pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> Option<Click> {
     let look = env.look;
     if reader.shown.as_ref().is_none_or(|(p, v, _)| *p != tab.path || *v != tab.version) {
-        reader.shown = Some((tab.path.clone(), tab.version, Rc::new(document(&tab.text))));
+        reader.shown = Some((tab.path.clone(), tab.version, Rc::new(document_with(&tab.text, look.strict))));
         reader.heights.clear();
     }
     let blocks = reader.shown.as_ref().unwrap().2.clone();
@@ -121,11 +127,12 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
         // The last heading at or before the place asked for.
         blocks.iter().rposition(|b| matches!(b, Block::Heading { offset, .. } if *offset <= at)).unwrap_or(0)
     });
+    let jump = if std::mem::take(&mut reader.down) { Some(blocks.len() - 1) } else { jump };
     let from = env.index.find(&tab.path);
     let mut toggle = None;
     // The level of the folded heading that hides what comes.
     let mut under = None;
-    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look, memory: &mut reader.memory, depth: 0, click: None, over: None, whole: false };
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look, memory: &mut reader.memory, depth: 0, click: None, over: None, whole: false, all: &blocks, done: false };
     egui::ScrollArea::vertical().id_salt(("reader", &tab.path)).auto_shrink(false).show(ui, |ui| {
         let space = ui.available_width();
         let width = (space - 56.0).clamp(120.0, look.width);
@@ -174,7 +181,11 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
             });
         });
     });
-    let click = draw.click;
+    let mut click = draw.click;
+    if click == Some(Click::Notes) {
+        (reader.down, click) = (true, None);
+        ui.ctx().request_repaint();
+    }
     if let Some(at) = toggle {
         tab.fold(at);
         ui.ctx().request_repaint();
@@ -196,6 +207,10 @@ struct Draw<'a> {
     over: Option<Pointer>,
     /// Whether a file fills the whole space, without a line and title of its own.
     whole: bool,
+    /// The whole note, with its footnotes at the end.
+    all: &'a [Block],
+    /// Whether this is about something that is done.
+    done: bool,
 }
 
 impl Draw<'_> {
@@ -254,6 +269,15 @@ impl Draw<'_> {
             }
             Block::Callout { kind, title, folded, body } => self.callout(ui, kind, title, *folded, body),
             Block::Code { language, text } if language == "base" => self.base(ui, text, None, false),
+            Block::Code { language, text } if language == "query" => {
+                let id = ui.id().with("search");
+                let mut search = self.memory.searches.remove(&id).unwrap_or_default();
+                if let Some((path, at)) = search.show(ui, text, self.root, self.index, self.look) {
+                    self.click = Some(Click::At(path, at));
+                }
+                self.memory.searches.insert(id, search);
+            }
+            Block::Code { language, text } if language == "mermaid" => self.diagram(ui, text),
             Block::Code { language, text } if matches!(language.as_str(), "tasks" | "dataview") => self.query(ui, language, text),
             Block::Code { language, text } => {
                 // An add-on's answer can hold a block for another one, but not without end.
@@ -353,14 +377,49 @@ impl Draw<'_> {
                     crate::touch::wide(ui, shown.inner_rect);
                 }
             }
-            Block::Math(tex) => {
-                ui.vertical_centered(|ui| ui.add(egui::Label::new(RichText::new(crate::math::plain(tex)).size(size + 2.0).color(c.text)).selectable(self.over.is_none())));
-            }
-            Block::Html(html) => {
-                let text = without_tags(html);
-                if !text.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(text).size(size)).selectable(self.over.is_none()));
+            Block::Math(tex) => match formula::get(ui.ctx(), tex, true) {
+                Some(formula) => {
+                    let space = ui.available_width();
+                    let full = formula.width * size;
+                    // One that is a little too wide is made smaller, and others can be moved.
+                    let size = if full > space { size * (space / full).max(0.7) } else { size };
+                    let area = vec2(formula.width * size, (formula.height + formula.depth) * size + 8.0);
+                    let draw = |ui: &mut Ui| {
+                        let (rect, response) = ui.allocate_exact_size(vec2(area.x.max(space), area.y), Sense::click());
+                        let at = pos2(rect.center().x - area.x / 2.0, rect.top() + 4.0 + formula.height * size);
+                        formula::paint(ui, tex, true, at, size, c.text);
+                        if self.over.is_none() {
+                            response.context_menu(|ui| {
+                                if ui.button("Copy as TeX").clicked() {
+                                    ui.ctx().copy_text(tex.clone());
+                                    ui.close();
+                                }
+                            });
+                        }
+                    };
+                    if area.x > space + 1.0 {
+                        let shown = egui::ScrollArea::horizontal().show(ui, draw);
+                        crate::touch::wide(ui, shown.inner_rect);
+                    } else {
+                        draw(ui);
+                    }
                 }
+                None => {
+                    ui.vertical_centered(|ui| ui.add(egui::Label::new(RichText::new(crate::math::plain(tex)).size(size + 2.0).color(c.text)).selectable(self.over.is_none())));
+                }
+            },
+            Block::Footnotes(all) => {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), size), Sense::hover());
+                ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, c.line));
+                let smaller = Look { size: size - 1.5, ..*self.look };
+                let mut inner = Draw { look: &smaller, addons: self.addons, memory: self.memory, click: None, ..*self };
+                for (i, note) in all.iter().enumerate() {
+                    let item = Item { task: None, blocks: note.blocks.clone() };
+                    ui.push_id(i, |ui| inner.item(ui, &item, Some(i as u64 + 1)));
+                    ui.add_space(size * 0.2);
+                }
+                let click = inner.click;
+                self.click = self.click.take().or(click);
             }
             Block::Rule => {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
@@ -384,7 +443,7 @@ impl Draw<'_> {
             match (item.task, number) {
                 (Some((done, offset)), _) => {
                     let square = egui::Rect::from_center_size(middle, egui::Vec2::splat(size * 0.95));
-                    checkbox(painter, square, done, &c);
+                    task_box(painter, square, done, &c);
                     if clickable && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                         self.click = Some(Click::Task(offset));
                     }
@@ -405,7 +464,12 @@ impl Draw<'_> {
                     if i > 0 && close {
                         ui.add_space(size * 0.2);
                     }
+                    // What is below a task can still be open.
+                    let done = i == 0 && matches!(item.task, Some(('x' | 'X' | '-', _)));
+                    let before = self.done;
+                    self.done = done || (before && item.task.is_none());
                     ui.push_id(i, |ui| self.block(ui, block, close));
+                    self.done = before;
                 }
             });
         });
@@ -418,7 +482,8 @@ impl Draw<'_> {
             "question" | "help" | "faq" | "warning" | "caution" | "attention" => Color32::from_rgb(230, 145, 40),
             "failure" | "fail" | "missing" | "danger" | "error" | "bug" => Color32::from_rgb(229, 83, 80),
             "example" => Color32::from_rgb(140, 110, 220),
-            "quote" | "cite" => Color32::from_rgb(140, 145, 150),
+            "quote" | "cite" | "details" => Color32::from_rgb(140, 145, 150),
+            "abstract" | "summary" | "tldr" => Color32::from_rgb(30, 170, 200),
             _ => Color32::from_rgb(66, 140, 220),
         };
         let sign = match kind {
@@ -431,6 +496,7 @@ impl Draw<'_> {
             "example" => icon::LIST,
             "quote" | "cite" => icon::QUOTE,
             "todo" => icon::SQUARE_CHECK,
+            "abstract" | "summary" | "tldr" => icon::TEXT,
             _ => icon::INFO,
         };
         let id = ui.id().with("fold");
@@ -444,7 +510,9 @@ impl Draw<'_> {
                     let (rect, _) = ui.allocate_exact_size(vec2(size + 2.0, (self.look.size * 1.55).round()), Sense::hover());
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, sign, kit::icon_font(size), color);
                 };
-                sign_at(ui, sign, size * 1.1);
+                if kind != "details" {
+                    sign_at(ui, sign, size * 1.1);
+                }
                 if folded.is_some() {
                     sign_at(ui, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }, size * 0.9);
                 }
@@ -474,11 +542,24 @@ impl Draw<'_> {
             match part {
                 Inline::Text { text, look, link } => {
                     let start = run.chars;
-                    let shown = if look.math { crate::math::plain(text) } else { text.clone() };
-                    run.add(&shown, self.format(look, link.is_some(), size, strong));
+                    if look.math && let Some(formula) = formula::get(ui.ctx(), text, false) {
+                        let format = self.format(look, link.is_some(), size, strong);
+                        // It is copied as it is written.
+                        let source = format!("${text}$");
+                        formula::placeholder(&mut run.job, &source, formula.width * size, formula::line_height(&formula, size));
+                        run.chars += source.chars().count();
+                        run.formulas.push((start, text.clone(), size, format.color));
+                    } else {
+                        let shown = if look.math { crate::math::plain(text) } else { text.clone() };
+                        run.add(&shown, self.format(look, link.is_some(), size, strong));
+                    }
                     let click = match link {
                         Some(Target::Vault(t)) => Some(Click::Vault(t.clone())),
                         Some(Target::Web(t)) => Some(Click::Web(t.clone())),
+                        Some(Target::Note(name)) => {
+                            run.notes.push((start..run.chars, name.clone()));
+                            Some(Click::Notes)
+                        }
                         None if look.tag => Some(Click::Tag(text.trim_start_matches('#').to_owned())),
                         None => None,
                     };
@@ -520,6 +601,24 @@ impl Draw<'_> {
                 self.preview(&response, &target);
             }
         }
+        if let (Some((range, Click::Notes)), 0) = (under, self.depth)
+            && let Some((_, name)) = run.notes.iter().find(|n| n.0 == *range)
+            && let Some(Block::Footnotes(all)) = self.all.last()
+            && let Some(Footnote { blocks, .. }) = all.iter().find(|n| n.name == *name)
+        {
+            response.clone().on_hover_ui_at_pointer(|ui| {
+                ui.set_max_width(440.0);
+                let mut inner = Draw { depth: DEPTH - 1, over: Some(Pointer::default()), addons: self.addons, memory: self.memory, click: None, ..*self };
+                inner.blocks(ui, blocks);
+            });
+        }
+        for (start, tex, size, color) in &run.formulas {
+            // Its room comes after the first letter.
+            if let Some((row, left)) = formula::place(&galley, *start) {
+                let row = &galley.rows[row];
+                formula::paint(ui, tex, false, pos2(at.x + left, formula::baseline(row, at.y, *size)), *size, *color);
+            }
+        }
         ui.painter().add(kit::boxes(ui, &galley, at, galley.size().x, &self.look.colors));
         if self.over.is_some() {
             ui.painter().galley(at, galley, self.look.colors.text);
@@ -530,8 +629,12 @@ impl Draw<'_> {
 
     fn format(&self, style: &Style, link: bool, size: f32, strong: bool) -> TextFormat {
         let c = &self.look.colors;
-        let color = if link || style.tag {
+        let color = if let Some([r, g, b]) = style.color {
+            Color32::from_rgb(r, g, b)
+        } else if link || style.tag {
             c.accent
+        } else if self.done {
+            c.dim
         } else if strong || style.strong {
             c.bright
         } else {
@@ -548,12 +651,22 @@ impl Draw<'_> {
             line_height: Some((size * 1.55).round()),
             color,
             italics: style.emphasis || style.math,
-            strikethrough: if style.strike { Stroke::new(1.0, color) } else { Stroke::NONE },
+            strikethrough: if style.strike || self.done { Stroke::new(1.0, color) } else { Stroke::NONE },
             ..Default::default()
         };
+        if style.raised || style.lowered {
+            format.font_id.size *= 0.75;
+            format.line_height = Some((size * 1.2).round());
+            format.valign = if style.raised { egui::Align::TOP } else { egui::Align::BOTTOM };
+        }
+        if style.key {
+            format.font_id = FontId::monospace(size - 2.5);
+        }
         if style.highlight {
             kit::behind(&mut format, Behind::Highlight);
-        } else if style.code {
+        } else if style.underline {
+            kit::behind(&mut format, Behind::Under);
+        } else if style.code || style.key {
             kit::behind(&mut format, Behind::Code);
         }
         format
@@ -628,10 +741,79 @@ impl Draw<'_> {
         self.click = self.click.take().or(click);
     }
 
+    fn diagram(&mut self, ui: &mut Ui, source: &str) {
+        match self.memory.images.diagram(ui.ctx(), source, self.look) {
+            Picture::Loading => {
+                ui.add(egui::Spinner::new());
+            }
+            Picture::Ready(texture, full) => {
+                let size = *full * (ui.available_width() / full.x.max(1.0)).min(1.0);
+                ui.vertical_centered(|ui| ui.add(egui::Image::new((texture.id(), size))));
+            }
+            Picture::Failed(why) => {
+                let why = format!("This diagram cannot be drawn: {why}");
+                Frame::new().fill(self.look.colors.code).corner_radius(8).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(RichText::new(why).color(ui.visuals().warn_fg_color));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(source.trim_end()).monospace().color(self.look.colors.muted));
+                });
+            }
+        }
+    }
+
+    /// A picture with the size that its label asks for: `![[a.png|100]]` or `|100x50`.
+    fn picture(ui: &mut Ui, texture: &egui::TextureHandle, full: egui::Vec2, label: &str, whole: bool) -> egui::Response {
+        let label = label.rsplit('|').next().unwrap_or(label);
+        let (w, h) = label.split_once('x').map_or((label, None), |(w, h)| (w, Some(h)));
+        let size = match (w.trim().parse::<f32>().ok(), h.map(|h| h.trim().parse::<f32>())) {
+            (Some(w), Some(Ok(h))) => vec2(w, h),
+            (Some(w), None) => full * (w / full.x),
+            _ => full,
+        };
+        let space = ui.available_size();
+        let size = if whole { full * (space.x / full.x).min(space.y / full.y) } else { size * (space.x / size.x.max(1.0)).min(1.0) };
+        ui.add(egui::Image::new((texture.id(), size)).corner_radius(4))
+    }
+
+    /// A file that has no picture, to be opened with another program.
+    fn card(&mut self, ui: &mut Ui, name: &str, about: &str, click: Click) {
+        let c = self.look.colors;
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 46.0), Sense::click());
+        ui.painter().rect(rect, 8.0, if response.hovered() { c.hover } else { c.code }, Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
+        ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::FILE_TEXT, kit::icon_font(19.0), c.muted);
+        let title = kit::galley(ui, name, FontId::proportional(14.0), c.text, rect.width() - 60.0);
+        ui.painter().galley(pos2(rect.left() + 46.0, rect.top() + 6.0), title, c.text);
+        ui.painter().text(pos2(rect.left() + 46.0, rect.bottom() - 7.0), egui::Align2::LEFT_BOTTOM, about, FontId::proportional(11.5), c.dim);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Link, true, name));
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            self.click = Some(click);
+        }
+    }
+
     fn embed(&mut self, ui: &mut Ui, target: &Target, label: &str) {
         let target = match target {
-            // Loading it would tell the site that this note was read.
-            Target::Web(url) => return self.link(ui, if label.is_empty() { url } else { label }, Click::Web(url.clone())),
+            Target::Web(url) => {
+                let page = ["youtube.com/", "youtu.be/", "vimeo.com/", "twitter.com/", "x.com/"].iter().any(|s| url.contains(s));
+                if self.look.web && !page {
+                    match self.memory.images.web(ui.ctx(), url) {
+                        Picture::Loading => {
+                            ui.add(egui::Spinner::new());
+                            return;
+                        }
+                        Picture::Ready(texture, full) => {
+                            let (texture, full) = (texture.clone(), *full);
+                            Self::picture(ui, &texture, full, label, self.whole);
+                            return;
+                        }
+                        Picture::Failed(_) => {}
+                    }
+                }
+                let name = label.rsplit('|').next_back().filter(|l| l.parse::<f32>().is_err() && !l.is_empty()).unwrap_or(url);
+                let site = url.split("//").nth(1).and_then(|u| u.split('/').next()).unwrap_or("On the web");
+                return self.card(ui, name, site, Click::Web(url.clone()));
+            }
+            Target::Note(_) => return,
             Target::Vault(target) => target,
         };
         let (name, part) = target.split_once('#').map_or((target.as_str(), None), |(n, p)| (n, Some(p)));
@@ -659,7 +841,9 @@ impl Draw<'_> {
                 return;
             }
             if !is_picture(&entry.path) {
-                return self.link(ui, &format!("📎 {}", entry.path), Click::Vault(target.to_owned()));
+                let name = entry.path.rsplit('/').next().unwrap_or(&entry.path);
+                let kind = name.rsplit_once('.').map_or("File".into(), |(_, e)| format!("{} file", e.to_uppercase()));
+                return self.card(ui, name, &kind, Click::Vault(target.to_owned()));
             }
             match self.memory.images.get(ui.ctx(), &self.root.join(&entry.path), version) {
                 Picture::Loading => {
@@ -669,18 +853,8 @@ impl Draw<'_> {
                     ui.colored_label(c.dim, format!("{}: {why}", entry.path));
                 }
                 Picture::Ready(texture, full) => {
-                    let full = *full;
-                    // `![[a.png|100]]` or `|100x50`.
-                    let label = label.rsplit('|').next().unwrap_or(label);
-                    let (w, h) = label.split_once('x').map_or((label, None), |(w, h)| (w, Some(h)));
-                    let size = match (w.trim().parse::<f32>().ok(), h.map(|h| h.trim().parse::<f32>())) {
-                        (Some(w), Some(Ok(h))) => vec2(w, h),
-                        (Some(w), None) => full * (w / full.x),
-                        _ => full,
-                    };
-                    let space = ui.available_size();
-                    let size = if self.whole { full * (space.x / full.x).min(space.y / full.y) } else { size * (space.x / size.x.max(1.0)).min(1.0) };
-                    ui.add(egui::Image::new((texture.id(), size)).corner_radius(4));
+                    let (texture, full) = (texture.clone(), *full);
+                    Self::picture(ui, &texture, full, label, self.whole);
                 }
             }
             return;
@@ -692,7 +866,7 @@ impl Draw<'_> {
         if self.memory.embeds.get(&key).is_none_or(|(v, _)| *v != version) {
             let blocks = std::fs::read_to_string(self.root.join(&entry.path)).ok().and_then(|text| {
                 let range = part.map_or(Some(0..text.len()), |p| section(&parse(&text), &text, p))?;
-                let mut blocks = document(&text[range]);
+                let mut blocks = document_with(&text[range], self.look.strict);
                 blocks.retain(|b| !matches!(b, Block::Properties(_)));
                 Some(Rc::new(blocks))
             });
@@ -705,9 +879,10 @@ impl Draw<'_> {
             if !whole {
                 self.link(ui, &if let Some(p) = part { format!("{} › {}", entry.name(), p.trim_start_matches('^')) } else { entry.name().to_owned() }, Click::Vault(target.to_owned()));
             }
-            let mut inner = Draw { from: Some(found), depth: self.depth + 1, whole: false, addons: self.addons, memory: self.memory, click: None, ..*self };
+            let all = blocks.as_ref().map_or(&[][..], |b| b.as_slice());
+            let mut inner = Draw { from: Some(found), depth: self.depth + 1, whole: false, all, done: false, addons: self.addons, memory: self.memory, click: None, ..*self };
             match blocks {
-                Some(blocks) => inner.blocks(ui, &blocks),
+                Some(ref blocks) => inner.blocks(ui, blocks),
                 None => {
                     ui.colored_label(c.dim, "This part of the note was not found");
                 }
@@ -732,12 +907,49 @@ pub fn checkbox(painter: &egui::Painter, square: egui::Rect, done: bool, c: &cra
     }
 }
 
+/// The box of a task. Besides the usual two, there are signs for tasks that are begun, given up,
+/// moved and so on.
+pub fn task_box(painter: &egui::Painter, square: Rect, state: char, c: &crate::theme::Colors) {
+    let sign = |icon: char, color| _ = painter.text(square.center(), egui::Align2::CENTER_CENTER, icon, kit::icon_font(square.width() * 1.05), color);
+    let orange = Color32::from_rgb(230, 145, 40);
+    match state {
+        ' ' => checkbox(painter, square, false, c),
+        'x' | 'X' => checkbox(painter, square, true, c),
+        '/' => {
+            painter.rect_filled(Rect::from_min_max(square.min, pos2(square.center().x, square.bottom())), 3.0, c.accent);
+            painter.rect_stroke(square, 3.0, Stroke::new(1.5, c.accent), egui::StrokeKind::Inside);
+        }
+        '-' => {
+            painter.rect_filled(square, 3.0, c.dim);
+            painter.hline(square.x_range().shrink(square.width() * 0.24), square.center().y, Stroke::new(1.8, c.panel));
+        }
+        '>' => sign(icon::ARROW_RIGHT, c.accent),
+        '<' => sign(icon::CALENDAR, c.accent),
+        '!' => sign(icon::TRIANGLE_ALERT, orange),
+        '?' => sign(icon::CIRCLE_HELP, orange),
+        'b' => sign(icon::BOOKMARK, c.accent),
+        'i' => sign(icon::INFO, c.accent),
+        '"' => sign(icon::QUOTE, c.muted),
+        'I' | 'f' => sign(icon::FLAME, orange),
+        'u' => sign(icon::ARROW_UP, c.accent),
+        'd' => sign(icon::ARROW_DOWN, c.accent),
+        other => {
+            painter.rect_stroke(square, 3.0, Stroke::new(1.5, c.accent), egui::StrokeKind::Inside);
+            painter.text(square.center(), egui::Align2::CENTER_CENTER, other, bold(square.width() * 0.72), c.accent);
+        }
+    }
+}
+
 /// Text drawn together, and what its parts do when clicked.
 #[derive(Default)]
 struct Run {
     job: LayoutJob,
     chars: usize,
     links: Vec<(Range<usize>, Click)>,
+    /// Numbers of footnotes, with their names.
+    notes: Vec<(Range<usize>, String)>,
+    /// Where they are, and their size and color.
+    formulas: Vec<(usize, String, f32, Color32)>,
 }
 
 impl Run {
@@ -745,20 +957,6 @@ impl Run {
         self.job.append(text, 0.0, format);
         self.chars += text.chars().count();
     }
-}
-
-fn without_tags(html: &str) -> String {
-    let mut out = String::new();
-    let mut rest = html;
-    while let Some(start) = rest.find('<') {
-        out.push_str(&rest[..start]);
-        let Some(end) = rest[start..].find(if rest[start..].starts_with("<!--") { "-->" } else { ">" }) else { break };
-        rest = &rest[start + end + if rest[start..].starts_with("<!--") { 3 } else { 1 }..];
-    }
-    if !rest.contains('<') {
-        out.push_str(rest);
-    }
-    out.trim().to_owned()
 }
 
 const KEYWORDS: &str = " abstract and as async await begin bool break case catch char class const continue def default defer del delete do done double elif else elseif elsif end enum except export extends extern false False fi final finally float fn for foreach from func function global go goto if impl implements import in int interface is lambda let local long loop match mod module mut new nil None not null or package pass private protected pub public raise ref return select self short signed static string struct super switch then this throw trait true True try type typedef typeof union unless unsafe unsigned until use using var virtual void where while with yield SELECT FROM WHERE INSERT INTO UPDATE DELETE JOIN LEFT RIGHT INNER ON GROUP BY ORDER HAVING LIMIT CREATE TABLE AND OR NOT NULL AS SET VALUES ";
@@ -821,16 +1019,11 @@ mod tests {
 
     #[test]
     fn highlighting_keeps_all_text() {
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true };
+        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
         for (language, text) in [("rust", "let a = 'x'; // é\nfn b<'a>() { \"q\\\"\" }"), ("py", "# c\nx = 'it''s' + \"\n1.5e3"), ("js", "`a\nb` /* x"), ("c", "'"), ("", "a")] {
             let job = highlight(language, text, &look);
             assert_eq!(job.text, text);
         }
         assert_eq!(highlight("rust", "let x = 1", &look).sections.len(), 3);
-    }
-
-    #[test]
-    fn html_becomes_its_text() {
-        assert_eq!(without_tags("<div class=\"a\">é <b>x</b><!-- <no> --></div>\n<broken"), "é x");
     }
 }

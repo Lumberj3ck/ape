@@ -7,10 +7,12 @@ mod engine;
 pub mod fake;
 mod livesync;
 mod s3;
+mod web;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 pub use crypt::Cipher;
+pub use web::fetch;
 pub use engine::{Report, Run, Stop, run};
 use serde::{Deserialize, Serialize};
 

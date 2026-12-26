@@ -71,12 +71,19 @@ pub struct Look {
     pub size: f32,
     pub width: f32,
     pub live: bool,
+    /// Whether pictures from the web are loaded.
+    pub web: bool,
+    /// Whether lines only end where the text says so.
+    pub strict: bool,
 }
+
+pub const INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.otf");
+pub const INTER_BOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.otf");
 
 impl Look {
     pub fn new(ctx: &egui::Context, settings: &Settings) -> Look {
         let colors = if ctx.theme() == egui::Theme::Dark { DARK } else { LIGHT };
-        Look { colors, size: settings.text_size, width: settings.line_width, live: settings.live_preview }
+        Look { colors, size: settings.text_size, width: settings.line_width, live: settings.live_preview, web: settings.web_pictures, strict: false }
     }
 
     pub fn heading(&self, level: u8) -> f32 {
@@ -94,8 +101,8 @@ pub fn install(ctx: &egui::Context) {
     let mut add = |name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     };
-    add("inter", include_bytes!("../fonts/Inter-Regular.otf"));
-    add("inter-bold", include_bytes!("../fonts/Inter-SemiBold.otf"));
+    add("inter", INTER);
+    add("inter-bold", INTER_BOLD);
     add("icons", include_bytes!("../fonts/Lucide-subset.ttf"));
     // Brings code to the same line as the text around it.
     if let Some(code) = fonts.font_data.get_mut("Hack") {

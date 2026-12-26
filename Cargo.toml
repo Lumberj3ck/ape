@@ -7,10 +7,11 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.92"
 
+# Formulas and diagrams come from anywhere. If drawing one fails, the notes that are open must not
+# be lost, so a panic only ends its own thread.
 [profile.release]
 lto = "thin"
 codegen-units = 4
-panic = "abort"
 strip = true
 
 # Unoptimised layout and parsing make debug builds misleadingly slow.

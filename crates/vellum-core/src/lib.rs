@@ -4,6 +4,7 @@ mod base;
 mod dataview;
 pub mod dates;
 mod document;
+mod html;
 mod index;
 mod ops;
 mod parse;
@@ -16,7 +17,7 @@ mod tidy;
 
 pub use base::{Base, Column, Group, Line, Link as BaseLink, Table, Val, View};
 pub use dataview::{Shown, dataview};
-pub use document::{Align, Block, Inline, Item, Look, Section, Target, analyse, body_start, document, sections};
+pub use document::{Align, Block, Inline, Item, Look, Section, Target, Footnote, analyse, body_start, document, document_with, sections};
 pub use index::{Backlink, Entry, Index, vault_id};
 pub use ops::{Renamed, create_folder, fill_template, is_note, link_to, rename, trash};
 pub use parse::{Heading, Link, Note, parse};

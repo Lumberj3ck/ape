@@ -119,6 +119,14 @@ pub fn parse(src: &str) -> Note {
                     h.text.push_str(&code);
                 }
             }
+            Event::Start(Tag::Item) => {
+                if let Some((state, at, after)) = task_state(body, range) {
+                    let done = state == '-';
+                    if done { note.tasks_done += 1 } else { note.tasks_open += 1 }
+                    let line = body[after..].lines().next().unwrap_or("");
+                    note.tasks.push(crate::tasks::Item { done, text: line.trim().to_owned(), offset: (body_start + at) as u32 });
+                }
+            }
             Event::TaskListMarker(done) => {
                 if done { note.tasks_done += 1 } else { note.tasks_open += 1 }
                 let line = body[range.end..].lines().next().unwrap_or("");
@@ -129,6 +137,21 @@ pub fn parse(src: &str) -> Note {
     }
     flush(body, run, &mut note);
     note
+}
+
+/// Finds a box in a list item that Markdown does not know, such as `[/]` or `[-]`: what is in it,
+/// where it is, and where the text after it starts.
+pub(crate) fn task_state(body: &str, item: Range<usize>) -> Option<(char, usize, usize)> {
+    let text = body.get(item.clone())?;
+    let marker = text.trim_start_matches(|c: char| c.is_ascii_digit() || "-*+.)".contains(c));
+    let rest = marker.trim_start_matches([' ', '\t']);
+    let state = rest.strip_prefix('[')?.chars().next()?;
+    let after = &rest[1 + state.len_utf8()..];
+    if matches!(state, ' ' | 'x' | 'X' | '[' | ']' | '^' | '\n') || !after.starts_with("] ") {
+        return None;
+    }
+    let at = item.start + text.len() - rest.len();
+    Some((state, at, at + state.len_utf8() + 3))
 }
 
 fn push_link(note: &mut Note, kind: LinkType, dest: &str, embed: bool, base: usize, range: Range<usize>) {
@@ -381,10 +404,11 @@ mod tests {
 
     #[test]
     fn headings_blocks_tasks() {
-        let n = parse("## A *b* `c`\n\npara text ^blk-1\n\n2^10\n\n- [ ] t\n- [x] d\n- [X] e\n");
+        let n = parse("## A *b* `c`\n\npara text ^blk-1\n\n2^10\n\n- [ ] t\n- [x] d\n- [X] e\n- [/] f\n- [-] g\n");
         assert_eq!((n.headings[0].level, n.headings[0].text.as_str()), (2, "A b c"));
         assert_eq!(n.blocks, ["blk-1"]);
-        assert_eq!((n.tasks_open, n.tasks_done), (1, 2));
+        assert_eq!((n.tasks_open, n.tasks_done), (2, 3));
+        assert_eq!(n.tasks[3].text, "f");
     }
 
     #[test]

@@ -159,8 +159,9 @@ impl Tab {
             return self.replace(line, &new, at..at);
         }
         let after = &text[marker.end..];
-        let (range, new) = match after.as_bytes() {
-            [b'[', state, b']', ..] => (marker.end + 1..marker.end + 2, if *state == b' ' { "x" } else { " " }),
+        let state = after.strip_prefix('[').and_then(|r| r.chars().next()).filter(|c| after[1 + c.len_utf8()..].starts_with(']'));
+        let (range, new) = match state {
+            Some(state) => (marker.end + 1..marker.end + 1 + state.len_utf8(), if state == ' ' { "x" } else { " " }),
             _ if marker.is_empty() => (marker.end..marker.end, "- [ ] "),
             _ => (marker.end..marker.end, "[ ] "),
         };

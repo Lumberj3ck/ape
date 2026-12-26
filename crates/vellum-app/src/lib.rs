@@ -8,6 +8,7 @@ mod commands;
 mod editor;
 mod find;
 mod fold;
+mod formula;
 mod graph;
 mod icon;
 mod images;

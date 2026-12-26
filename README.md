@@ -53,6 +53,11 @@ replace, properties as a form, tags, backlinks, outline, bookmarks, quick switch
 Obsidian's operators, graph, canvas, Bases (table, cards, list, board), daily
 notes, templates, split view, saved workspaces, earlier versions, PDF export, changeable keys.
 
+Besides Markdown, notes can have typeset formulas (`$…$`, `$$…$$`), Mermaid diagrams, footnotes,
+`query` blocks, task boxes in other states (`[/]`, `[-]`, `[>]`, `[!]`, `[?]`), and the common HTML
+tags, such as `<details>`, `<kbd>`, `<sub>` and `<u>`. Pictures from the web are loaded, which tells
+the sites that you look at them; Settings, Editor turns that off.
+
 `Ctrl+P` lists every command. The window has no frame from the desktop: drag it by the strip along
 the top, and resize it at its edges.
 
@@ -173,7 +178,7 @@ from a virtual display without a graphics card, and other programs were running.
 | Load the saved index / check for changes | 50 ms / 45 ms |
 | Quick switcher, each key | 3 ms |
 | Search in all text | 32–48 ms |
-| Key press in a note of 10 KB / 100 KB / 1 MB | 2 ms / 13 ms / 190 ms |
+| Key press in a note of 10 KB / 100 KB / 1 MB | 2 ms / 16 ms / 185 ms |
 
 Obsidian was not measured, so these are not a comparison.
 
@@ -196,9 +201,7 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 ## Not there
 
 - Obsidian Sync and Publish, which are private services. An app for iPhones.
-- In the native app: pictures from the web (shown as links, since loading them tells the site),
-  Obsidian themes, Mermaid diagrams, fully typeset formulas (shown as plain characters). The
-  plugin window has the last three.
+- Obsidian themes and CSS snippets in the native app. The plugin window has them.
 - Vim mode, several windows, slides, audio recording, a map view for Bases,
   building Bases filters from a menu (edit them as text with `Ctrl+E`).
 - Fast typing in notes near 1 MB.
