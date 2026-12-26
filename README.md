@@ -59,6 +59,14 @@ Besides Markdown, notes can have typeset formulas (`$…$`, `$$…$$`), Mermaid 
 tags, such as `<details>`, `<kbd>`, `<sub>` and `<u>`. Pictures from the web are loaded, which tells
 the sites that you look at them; Settings, Editor turns that off.
 
+Selected text has buttons above it for bold, links and so on, and the mark next to a heading changes
+its level. A picture goes to a side with `![[a.png#left|300]]`, `#right` or `#center`, or with the
+same words as in `![[a.png|right|300]]`, and the text after it goes next to it.
+
+There are 29 themes in Settings, Appearance, or with the command “Choose theme”: one is used while the
+window is light and one while it is dark. The look, and all themes but Vellum Light and Vellum Dark,
+are after [MarkText](https://github.com/marktext/marktext).
+
 `Ctrl+P` lists every command. The window has no frame from the desktop: drag it by the strip along
 the top, and resize it at its edges.
 
@@ -73,7 +81,7 @@ never written there. What is chosen in Vellum's own settings goes first.
 | Files and links | shortest, relative or whole paths, `[[ ]]` or Markdown links, where new notes go, excluded files, deleted files to `.trash` or the system's trash |
 | Others | accent colour, hotkeys of commands that exist here, types of properties |
 
-Not read: themes and CSS snippets, fonts, and deleting files for good (they go to the system's trash).
+Not read: themes and CSS snippets (Vellum has its own themes), fonts, and deleting files for good (they go to the system's trash).
 
 `vellum 'obsidian://open?vault=Notes&file=Plan'` follows such an address, also with `new`, `search`
 and `daily`. The vault has to be one that was opened before.
@@ -158,6 +166,9 @@ Excalidraw drawings, Templater scripts, AI plugins.
 **Licences.** Every plugin belongs to its author. Code may be taken over from MIT, ISC, BSD and
 Apache plugins if their notice is kept. GPL and AGPL code would put this whole app under that
 licence once it is distributed. Without a licence, nothing may be copied.
+
+The colours of the themes are from MarkText (MIT), and notes are in Open Sans (Apache 2.0). Both
+licences are in `crates/vellum-app/fonts`.
 
 ## Community plugins
 
