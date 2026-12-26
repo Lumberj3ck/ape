@@ -1,5 +1,6 @@
 //! The graph of notes and links between them.
 
+use crate::obsidian::Ignored;
 use crate::theme::Look;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui, Vec2, vec2};
 use std::collections::HashMap;
@@ -17,6 +18,7 @@ pub struct Graph {
     index: Arc<Index>,
     /// Only this note and those linked to it.
     around: Option<String>,
+    ignored: Ignored,
     nodes: Vec<Node>,
     edges: Vec<(u32, u32)>,
     /// How much things still move; 0 when settled.
@@ -30,8 +32,8 @@ pub struct Graph {
 }
 
 impl Graph {
-    pub fn new(index: Arc<Index>, around: Option<String>) -> Graph {
-        let mut g = Graph { index, around, nodes: Vec::new(), edges: Vec::new(), heat: 1.0, pan: Vec2::ZERO, zoom: 0.0, moved: false, dragged: None };
+    pub fn new(index: Arc<Index>, around: Option<String>, ignored: Ignored) -> Graph {
+        let mut g = Graph { index, around, ignored, nodes: Vec::new(), edges: Vec::new(), heat: 1.0, pan: Vec2::ZERO, zoom: 0.0, moved: false, dragged: None };
         g.build(&HashMap::new());
         g
     }
@@ -59,7 +61,8 @@ impl Graph {
         }
         pairs.sort_unstable();
         pairs.dedup();
-        let mut shown: Vec<bool> = index.entries.iter().map(|e| e.note.is_some()).collect();
+        pairs.retain(|(a, b)| !self.ignored.has(&index.entries[*a].path) && !self.ignored.has(&index.entries[*b].path));
+        let mut shown: Vec<bool> = index.entries.iter().map(|e| e.note.is_some() && !self.ignored.has(&e.path)).collect();
         if let Some(centre) = self.around.as_ref().and_then(|p| index.find(p)) {
             shown.fill(false);
             shown[centre] = true;
@@ -319,7 +322,7 @@ mod tests {
             fs::write(d.path().join(format!("{i:02}.md")), format!("[[{hub:02}]]")).unwrap();
         }
         let index = Arc::new(Index::scan(d.path(), None).unwrap());
-        let mut g = Graph::new(index.clone(), None);
+        let mut g = Graph::new(index.clone(), None, Ignored::default());
         assert_eq!((g.nodes.len(), g.edges.len()), (60, 58));
         assert!(!g.moved);
         while g.heat > 0.0 {
@@ -331,8 +334,8 @@ mod tests {
             all.iter().sum::<f32>() / all.len() as f32
         };
         assert!(mean(&|a, b| a / 30 == b / 30) * 1.3 < mean(&|a, b| a / 30 != b / 30));
-        assert_eq!(Graph::new(index.clone(), Some("01.md".into())).nodes.len(), 2);
-        assert_eq!(Graph::new(index, Some("00.md".into())).nodes.len(), 30);
+        assert_eq!(Graph::new(index.clone(), Some("01.md".into()), Ignored::default()).nodes.len(), 2);
+        assert_eq!(Graph::new(index, Some("00.md".into()), Ignored::default()).nodes.len(), 30);
     }
 
     #[test]

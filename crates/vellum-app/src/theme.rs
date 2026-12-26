@@ -64,6 +64,38 @@ pub const LIGHT: Colors = Colors {
     selection: rgb(0xbfe3d9),
 };
 
+/// The usual colors with another accent, made light or dark enough to be read. It is given as
+/// six hexadecimal digits.
+pub fn colors(dark: bool, accent: Option<&str>) -> Colors {
+    let usual = if dark { DARK } else { LIGHT };
+    let Some(wanted) = accent.and_then(|a| u32::from_str_radix(a, 16).ok()).map(rgb) else { return usual };
+    let mix = |a: Color32, b: Color32, part: f32| a.lerp_to_gamma(b, part);
+    let mut accent = wanted;
+    for step in 1..=20 {
+        if contrast(accent, usual.panel) >= 4.0 {
+            break;
+        }
+        accent = mix(wanted, if dark { Color32::WHITE } else { Color32::BLACK }, step as f32 / 20.0);
+    }
+    Colors { accent, selection: mix(usual.panel, accent, if dark { 0.38 } else { 0.28 }), ..usual }
+}
+
+/// How well one color can be read on another, from 1 to 21.
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let light = |c: Color32| {
+        let c = egui::Rgba::from(c);
+        0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
+    };
+    let (a, b) = (light(a), light(b));
+    a.max(b) / a.min(b)
+}
+
+/// The colors in use.
+pub fn now(ctx: &egui::Context) -> Colors {
+    let dark = ctx.theme() == egui::Theme::Dark;
+    ctx.data(|d| d.get_temp::<[Colors; 2]>(egui::Id::new("colors"))).map_or(if dark { DARK } else { LIGHT }, |c| c[usize::from(dark)])
+}
+
 /// How notes are drawn.
 #[derive(Clone, Copy)]
 pub struct Look {
@@ -82,8 +114,8 @@ pub const INTER_BOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.otf");
 
 impl Look {
     pub fn new(ctx: &egui::Context, settings: &Settings) -> Look {
-        let colors = if ctx.theme() == egui::Theme::Dark { DARK } else { LIGHT };
-        Look { colors, size: settings.text_size, width: settings.line_width, live: settings.live_preview, web: settings.web_pictures, strict: false }
+        let width = if settings.vault.narrow { settings.line_width } else { f32::INFINITY };
+        Look { colors: now(ctx), size: settings.text_size, width, live: settings.live(), web: settings.web_pictures, strict: settings.vault.strict }
     }
 
     pub fn heading(&self, level: u8) -> f32 {
@@ -95,29 +127,9 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// Call once, before anything is drawn.
-pub fn install(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    let mut add = |name: &str, bytes: &'static [u8]| {
-        fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
-    };
-    add("inter", INTER);
-    add("inter-bold", INTER_BOLD);
-    add("icons", include_bytes!("../fonts/Lucide-subset.ttf"));
-    // Brings code to the same line as the text around it.
-    if let Some(code) = fonts.font_data.get_mut("Hack") {
-        Arc::make_mut(code).tweak.y_offset_factor += 0.1;
-    }
-    let normal = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
-    // The fonts that were there stay as a fallback, mostly for symbols.
-    let mut strong = normal.clone();
-    normal.insert(0, "inter".into());
-    strong.insert(0, "inter-bold".into());
-    fonts.families.insert(FontFamily::Name("bold".into()), strong);
-    fonts.families.insert(FontFamily::Name("icons".into()), vec!["icons".into(), "inter".into()]);
-    fonts.families.get_mut(&FontFamily::Monospace).unwrap().push("inter".into());
-    ctx.set_fonts(fonts);
-    for (theme, c) in [(egui::Theme::Dark, DARK), (egui::Theme::Light, LIGHT)] {
+/// Gives everything its colors.
+pub fn paint(ctx: &egui::Context, accent: Option<&str>) {
+    for (theme, c) in [(egui::Theme::Dark, colors(true, accent)), (egui::Theme::Light, colors(false, accent))] {
         ctx.style_mut_of(theme, |s| {
             let v = &mut s.visuals;
             v.panel_fill = c.panel;
@@ -144,6 +156,36 @@ pub fn install(ctx: &egui::Context) {
                 (w.expansion, w.corner_radius) = (0.0, 6.into());
                 w.bg_stroke = Stroke::new(1.0, edge);
             }
+        });
+    }
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("colors"), [colors(false, accent), colors(true, accent)]));
+}
+
+/// Call once, before anything is drawn.
+pub fn install(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let mut add = |name: &str, bytes: &'static [u8]| {
+        fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+    };
+    add("inter", INTER);
+    add("inter-bold", INTER_BOLD);
+    add("icons", include_bytes!("../fonts/Lucide-subset.ttf"));
+    // Brings code to the same line as the text around it.
+    if let Some(code) = fonts.font_data.get_mut("Hack") {
+        Arc::make_mut(code).tweak.y_offset_factor += 0.1;
+    }
+    let normal = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+    // The fonts that were there stay as a fallback, mostly for symbols.
+    let mut strong = normal.clone();
+    normal.insert(0, "inter".into());
+    strong.insert(0, "inter-bold".into());
+    fonts.families.insert(FontFamily::Name("bold".into()), strong);
+    fonts.families.insert(FontFamily::Name("icons".into()), vec!["icons".into(), "inter".into()]);
+    fonts.families.get_mut(&FontFamily::Monospace).unwrap().push("inter".into());
+    ctx.set_fonts(fonts);
+    paint(ctx, None);
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.style_mut_of(theme, |s| {
             s.spacing.interact_size.y = 26.0;
             s.spacing.item_spacing.y = 4.0;
             s.spacing.button_padding = vec2(10.0, 5.0);

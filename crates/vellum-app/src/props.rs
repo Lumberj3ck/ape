@@ -4,6 +4,7 @@ use crate::reader::{Click, checkbox};
 use crate::theme::Colors;
 use crate::{icon, kit};
 use crate::workspace::Tab;
+use std::collections::BTreeMap;
 use eframe::egui::{self, Key, RichText, Sense, Ui, vec2};
 use vellum_core::{Value, fields};
 
@@ -17,13 +18,14 @@ pub struct Form {
     adding: Option<String>,
 }
 
-pub fn show(ui: &mut Ui, tab: &Tab, form: &mut Form, colors: &Colors) -> Option<Click> {
+/// `types` says what kind of value each property has, for those without one.
+pub fn show(ui: &mut Ui, tab: &Tab, form: &mut Form, types: &BTreeMap<String, String>, colors: &Colors) -> Option<Click> {
     let now = (tab.path.clone(), tab.version);
     if form.seen.as_ref() != Some(&now) {
         if form.seen.as_ref().is_some_and(|s| s.0 != now.0) {
             (form.typed, form.adding) = (None, None);
         }
-        form.all = fields(&tab.text).into_iter().map(|f| (f.name, f.value)).collect();
+        form.all = fields(&tab.text).into_iter().map(|f| (f.value == Value::Null).then(|| empty(types, &f.name)).map_or((f.name.clone(), f.value), |v| (f.name, v))).collect();
         form.seen = Some(now);
     }
     let mut click = None;
@@ -101,10 +103,12 @@ pub fn show(ui: &mut Ui, tab: &Tab, form: &mut Form, colors: &Colors) -> Option<
             let name = name.trim().to_owned();
             let new = !name.is_empty() && !ui.input(|i| i.key_pressed(Key::Escape)) && !form.all.iter().any(|p| p.0 == name);
             if new {
-                // These are always lists.
-                let list = matches!(name.as_str(), "tags" | "aliases" | "cssclasses");
-                click = set(&name, Some(if list { Value::List(Vec::new()) } else { Value::Null }));
-                form.typed = Some((name, list.then_some(0), String::new()));
+                let value = empty(types, &name);
+                let list = matches!(value, Value::List(_));
+                if !matches!(value, Value::Bool(_)) {
+                    form.typed = Some((name.clone(), list.then_some(0), String::new()));
+                }
+                click = set(&name, Some(value));
             }
             form.adding = None;
         } else if !input.has_focus() {
@@ -116,6 +120,17 @@ pub fn show(ui: &mut Ui, tab: &Tab, form: &mut Form, colors: &Colors) -> Option<
     }
     ui.add_space(14.0);
     click
+}
+
+/// What a property with nothing in it is.
+fn empty(types: &BTreeMap<String, String>, name: &str) -> Value {
+    match types.get(name).map(String::as_str) {
+        Some("checkbox") => Value::Bool(false),
+        Some("multitext" | "tags" | "aliases") => Value::List(Vec::new()),
+        // These are always lists.
+        None if matches!(name, "tags" | "aliases" | "cssclasses") => Value::List(Vec::new()),
+        _ => Value::Null,
+    }
 }
 
 fn is_date(text: &str) -> bool {

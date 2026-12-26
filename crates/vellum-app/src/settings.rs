@@ -1,5 +1,6 @@
 //! What the user can change. Kept in `~/.config/vellum/settings.json`.
 
+use crate::obsidian::Obsidian;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,19 +17,25 @@ pub enum Theme {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// What has no value is as the vault says, which can be set in Obsidian.
 pub struct Settings {
     pub theme: Theme,
     pub text_size: f32,
     pub line_width: f32,
     /// Hide Markdown punctuation except on the line being edited.
-    pub live_preview: bool,
-    pub open_in_reading_view: bool,
+    pub live_preview: Option<bool>,
+    pub open_in_reading_view: Option<bool>,
+    /// Six hexadecimal digits.
+    pub accent: Option<String>,
     /// Load pictures that are not in the vault. Their sites can see when.
     pub web_pictures: bool,
     /// Command ids and their keys, where they differ from the usual ones. Empty means none.
     pub hotkeys: BTreeMap<String, String>,
     /// By the path of the vault.
     pub plugins: BTreeMap<PathBuf, Plugins>,
+    /// What the open vault says.
+    #[serde(skip)]
+    pub vault: Obsidian,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -94,16 +101,30 @@ impl Default for Settings {
             theme: Theme::default(),
             text_size: 15.5,
             line_width: 720.0,
-            live_preview: true,
-            open_in_reading_view: false,
+            live_preview: None,
+            open_in_reading_view: None,
+            accent: None,
             web_pictures: true,
             hotkeys: BTreeMap::new(),
             plugins: BTreeMap::new(),
+            vault: Obsidian::default(),
         }
     }
 }
 
 impl Settings {
+    pub fn live(&self) -> bool {
+        self.live_preview.unwrap_or(self.vault.live)
+    }
+
+    pub fn reading(&self) -> bool {
+        self.open_in_reading_view.unwrap_or(self.vault.reading)
+    }
+
+    pub fn accent(&self) -> Option<&str> {
+        self.accent.as_deref().or(self.vault.accent.as_deref()).filter(|a| !a.is_empty())
+    }
+
     /// A missing file means the usual settings. A damaged one is an error, so that it is not
     /// silently replaced.
     pub fn load(file: &Path) -> io::Result<Settings> {

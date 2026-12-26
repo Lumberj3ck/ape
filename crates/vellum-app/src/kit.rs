@@ -1,7 +1,7 @@
 //! The parts that the window is made of, drawn here so that they look like one thing.
 
 use crate::icon;
-use crate::theme::{Colors, DARK, LIGHT, bold};
+use crate::theme::{self, Colors, bold};
 use eframe::egui::{self, Align2, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Galley, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextWrapMode, Ui, ViewportCommand, WidgetInfo, WidgetText, WidgetType, pos2, vec2};
 use egui::epaint::text::TextFormat;
 
@@ -24,7 +24,7 @@ pub fn row(ui: &Ui) -> f32 {
 }
 
 pub fn colors(ui: &Ui) -> Colors {
-    if ui.visuals().dark_mode { DARK } else { LIGHT }
+    theme::now(ui.ctx())
 }
 
 pub fn icon_font(size: f32) -> FontId {
@@ -197,6 +197,16 @@ pub fn wide_setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnc
     inner
 }
 
+/// A switch for something that is as the vault says until it is used.
+pub fn own(ui: &mut Ui, value: &mut Option<bool>, vault: bool, name: &str) -> Response {
+    let mut on = value.unwrap_or(vault);
+    let response = toggle(ui, &mut on, name);
+    if response.changed() {
+        *value = Some(on);
+    }
+    response
+}
+
 /// A setting: what it is on the left, and what changes it on the right.
 pub fn setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     let c = colors(ui);
@@ -228,7 +238,7 @@ pub fn line(ui: &mut Ui) {
 /// The button that does what a dialog is for.
 pub fn primary(ui: &mut Ui, text: &str) -> Response {
     let c = colors(ui);
-    let on = if c.accent.r() as u32 + c.accent.g() as u32 + c.accent.b() as u32 > 380 { Color32::from_rgb(18, 28, 25) } else { Color32::WHITE };
+    let on = if c.accent.r() as u32 + c.accent.g() as u32 * 2 + c.accent.b() as u32 / 2 > 480 { Color32::from_rgb(18, 24, 24) } else { Color32::WHITE };
     ui.add(egui::Button::new(egui::RichText::new(text).color(on)).fill(c.accent)).on_hover_cursor(CursorIcon::PointingHand)
 }
 

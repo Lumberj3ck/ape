@@ -6,15 +6,16 @@ use std::{env, fs};
 use vellum_app::{settings, ui};
 
 const HELP: &str = "\
-Usage: vellum [--startup-time] [VAULT]
+Usage: vellum [--startup-time] [VAULT | obsidian://ADDRESS]
 
-Opens VAULT, or the vault used last.
+Opens VAULT, or the vault used last. An address that Obsidian would open works as well.
 
   --startup-time  Print the time from launch to the first frame, then exit";
 
 fn main() -> ExitCode {
     let started = Instant::now();
     let mut vault = None;
+    let mut address = None;
     let mut measure = false;
     for arg in env::args_os().skip(1) {
         match arg.to_str() {
@@ -27,6 +28,7 @@ fn main() -> ExitCode {
                 eprintln!("Unknown option {a}\n\n{HELP}");
                 return ExitCode::FAILURE;
             }
+            Some(a) if vellum_app::obsidian::address(a).is_some() => address = Some(a.to_owned()),
             _ => vault = Some(PathBuf::from(arg)),
         }
     }
@@ -47,6 +49,9 @@ fn main() -> ExitCode {
         Box::new(move |cc| {
             let mut app = ui::App::new(&cc.egui_ctx, vault, settings::folder().map(|f| f.join("settings.json")));
             app.measure_from = measure.then_some(started);
+            if let Some(address) = address {
+                app.follow_address(&cc.egui_ctx, &address);
+            }
             Ok(Box::new(app))
         }),
     );

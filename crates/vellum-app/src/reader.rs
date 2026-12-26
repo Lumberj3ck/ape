@@ -6,6 +6,7 @@ use crate::fold;
 use crate::formula;
 use crate::icon;
 use crate::kit::{self, Behind};
+use crate::obsidian::Obsidian;
 use crate::query;
 use crate::images::{Images, Picture, is_picture};
 use crate::theme::{Look, bold};
@@ -41,6 +42,8 @@ pub struct Env<'a> {
     pub root: &'a Path,
     pub index: &'a Arc<Index>,
     pub look: &'a Look,
+    /// What Obsidian's settings say.
+    pub vault: &'a Obsidian,
 }
 
 /// What stays while blocks are drawn.

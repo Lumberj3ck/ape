@@ -2,6 +2,7 @@
 
 use crate::fold;
 use crate::canvas;
+use crate::obsidian::{NewNotes, Obsidian};
 use crate::settings::write as write_file;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
@@ -11,7 +12,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use vellum_core::{
-    Index, Link, Note, SaveError, SearchResult, Span, Stamp, body_start, create, create_folder, fill_template, field_edit, is_note, link_to, load, parse, rename, save, search,
+    Index, Link, Note, SaveError, SearchResult, Span, Stamp, body_start, create, create_folder, fill_template, field_edit, is_note, load, parse, rename, save, search,
     dates, spans, trash,
 };
 
@@ -378,6 +379,8 @@ pub struct Found {
 pub struct Workspace {
     pub root: PathBuf,
     pub index: Arc<Index>,
+    /// What Obsidian's settings say.
+    pub vault: Obsidian,
     pub tabs: Vec<Tab>,
     pub active: usize,
     /// Visible lines of the file tree.
@@ -421,6 +424,7 @@ impl Workspace {
         let mut w = Workspace {
             root,
             index: Arc::default(),
+            vault: Obsidian::default(),
             tabs: Vec::new(),
             active: 0,
             rows: Vec::new(),
@@ -536,10 +540,11 @@ impl Workspace {
             return;
         }
         self.searching = true;
-        let (root, index) = (self.root.clone(), self.index.clone());
+        let (root, index, ignored) = (self.root.clone(), self.index.clone(), self.vault.ignored.clone());
         let (sender, wake) = (self.sender.clone(), self.wake.clone());
         thread::spawn(move || {
-            let results = search(&root, &index, &query);
+            let mut results = search(&root, &index, &query);
+            results.retain(|r| !ignored.has(&index.entries[r.entry].path));
             let _ = sender.send(Message::Found(query, index, results));
             wake();
         });
@@ -717,7 +722,10 @@ impl Workspace {
             None if from.is_none() || !self.loaded => {
                 self.error = Some("The vault is still being indexed; try again in a moment".into());
             }
-            None if link.wiki && !link.embed => self.create(&link.target),
+            None if link.wiki && !link.embed => {
+                let name = self.place_for(&link.target);
+                self.create(&name);
+            }
             None => self.error = Some(format!("{} does not exist", link.target)),
         }
         None
@@ -822,7 +830,7 @@ impl Workspace {
                 return;
             }
         }
-        if let Err(e) = trash(&self.root, path) {
+        if let Err(e) = trash(&self.root, path, self.vault.own_trash) {
             return self.error = Some(format!("Could not move {path} to the trash: {e}"));
         }
         for i in (0..self.tabs.len()).rev() {
@@ -1091,8 +1099,8 @@ impl Workspace {
                 self.refresh_now();
                 let tab = &self.tabs[self.active];
                 let link = match (self.index.find(&path), self.index.find(&tab.path)) {
-                    (Some(target), Some(from)) => link_to(&self.index, target, from),
-                    _ => path.clone(),
+                    (Some(target), Some(from)) => self.vault.links.to(&self.index, target, from),
+                    _ => format!("[[{path}]]"),
                 };
                 let tab = &mut self.tabs[self.active];
                 if tab.is_canvas() {
@@ -1105,7 +1113,7 @@ impl Workspace {
                     }
                     return;
                 }
-                let (at, text) = (tab.selection.end, format!("![[{link}]]"));
+                let (at, text) = (tab.selection.end, format!("!{link}"));
                 tab.replace(at..at, &text, at + text.len()..at + text.len());
             }
             Err(e) => self.error = Some(format!("Could not add {}: {e}", file.display())),
@@ -1142,6 +1150,22 @@ impl Workspace {
             }
         }
         unreachable!()
+    }
+
+    /// The folder for new notes. Empty for the top of the vault.
+    pub fn new_folder(&self) -> String {
+        match &self.vault.new_notes {
+            NewNotes::Root => String::new(),
+            NewNotes::Beside => self.tab().and_then(|t| t.path.rsplit_once('/')).map_or(String::new(), |(d, _)| d.to_owned()),
+            NewNotes::Folder(folder) => folder.clone(),
+        }
+    }
+
+    /// Where a new note with this name goes, if the name does not say it.
+    pub fn place_for(&self, name: &str) -> String {
+        let folder = self.new_folder();
+        let name = name.trim();
+        if folder.is_empty() || name.contains('/') || self.root.join(format!("{}.md", name.trim_end_matches(".md"))).exists() { name.to_owned() } else { format!("{folder}/{name}") }
     }
 
     /// Creates a note and opens it, or opens the existing one.
@@ -1209,10 +1233,9 @@ impl Workspace {
         self.refresh_now();
         let source = self.tabs[from].path.clone();
         let link = match (self.index.find(&path), self.index.find(&source)) {
-            (Some(new), Some(old)) => link_to(&self.index, new, old),
-            _ => path.trim_end_matches(".md").to_owned(),
+            (Some(new), Some(old)) => self.vault.links.to(&self.index, new, old),
+            _ => format!("[[{}]]", path.trim_end_matches(".md")),
         };
-        let link = format!("[[{link}]]");
         let end = range.start + link.len();
         self.tabs[from].replace(range, &link, end..end);
     }

@@ -14,6 +14,7 @@ mod icon;
 mod images;
 mod kit;
 mod math;
+pub mod obsidian;
 mod plugins;
 mod props;
 mod query;

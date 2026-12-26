@@ -11,6 +11,7 @@ use crate::graph::Graph;
 use crate::images::is_picture;
 use crate::kit::{self, Row};
 use crate::icon;
+use crate::obsidian::{self, Obsidian, Wanted};
 use crate::plugins::Host;
 use crate::bucket::{self, Chosen, Place};
 use crate::sync::{How, Sync};
@@ -27,7 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use vellum_core::tasks::{Task, When};
-use vellum_core::{Index, fuzzy, link_to, vault_id};
+use vellum_core::{Index, fuzzy, vault_id};
 use vellum_sync::Stop;
 
 pub struct App {
@@ -240,14 +241,26 @@ impl App {
         app
     }
 
+    /// Takes over what was changed in Obsidian's settings.
+    fn read_obsidian(&mut self, ctx: &egui::Context) {
+        let Some(w) = &mut self.workspace else { return };
+        let new = Obsidian::read(&w.root);
+        w.open_reading = self.settings.open_in_reading_view.unwrap_or(new.reading);
+        if new != self.settings.vault || new != w.vault {
+            (w.vault, self.settings.vault) = (new.clone(), new);
+            self.bindings = commands::bindings(&self.settings);
+            theme::paint(ctx, self.settings.accent());
+        }
+    }
+
     fn open_vault(&mut self, ctx: &egui::Context, path: &Path) {
+        let context = ctx.clone();
         let ctx = ctx.clone();
         match Workspace::open_vault(path, Arc::new(move || ctx.request_repaint())) {
             Ok(mut w) => {
                 if !cfg!(test) && let Err(e) = remember(&w.root) {
                     eprintln!("vellum: could not remember this vault: {e}");
                 }
-                w.open_reading = self.settings.open_in_reading_view;
                 if !cfg!(test) {
                     w.versions = data_folder().map(|f| f.join("versions").join(vault_id(&w.root)));
                 }
@@ -266,6 +279,7 @@ impl App {
                 (self.readers, self.editors, self.canvases, self.split) = Default::default();
                 self.session = self.settings_file.as_ref().and_then(|f| sessions(f).remove(&w.root)).unwrap_or_default();
                 self.workspace = Some(w);
+                self.read_obsidian(&context);
                 self.open_session();
                 if let Some(w) = self.workspace.as_mut().filter(|_| !self.session.recent.is_empty()) {
                     w.recent = self.session.recent.clone();
@@ -438,7 +452,12 @@ impl App {
                 self.synced.1.get_or_insert_with(Instant::now);
             }
         }
+        if focused && !self.was_focused {
+            // They may have been changed in Obsidian, or come from another device.
+            self.read_obsidian(&ctx);
+        }
         self.was_focused = focused;
+        let Some(w) = &mut self.workspace else { return };
         self.lists.update(w);
         let second = self.second();
         let Some(w) = &mut self.workspace else { return };
@@ -600,7 +619,7 @@ impl App {
                     if !kit::phone(ui) {
                         view_header(ui, tab, i, active, split, actions);
                     }
-                    let mut env = reader::Env { addons, root: &w.root, index: &w.index, look };
+                    let mut env = reader::Env { addons, root: &w.root, index: &w.index, look, vault: &w.vault };
                     let outcome = if tab.is_canvas() {
                         canvas::show(ui, tab, &mut canvases[side], &mut env, active).map(Action::Click)
                     } else if tab.reading && tab.is_base() {
@@ -641,6 +660,7 @@ impl App {
             }
             Action::Create(name) => {
                 self.graph = None;
+                let name = w.place_for(&name);
                 w.create(&name);
             }
             Action::NewIn(folder) => {
@@ -665,6 +685,7 @@ impl App {
                         return self.apply(ctx, Action::Outside(path));
                     }
                 }
+                Click::Web(url) if obsidian::address(&url).is_some() => return self.follow_address(ctx, &url),
                 Click::Web(url) => {
                     let known = ["https://", "http://", "mailto:"].iter().any(|s| url.to_ascii_lowercase().starts_with(s));
                     let result = if known { launch(&mut self.phone, url.as_ref()) } else { Err(std::io::Error::other("only web and mail links can be opened")) };
@@ -777,13 +798,62 @@ impl App {
         self.focus_editor = write;
     }
 
+    /// Goes where an `obsidian://` address leads, in this vault or another one that was opened
+    /// before.
+    pub fn follow_address(&mut self, ctx: &egui::Context, url: &str) {
+        let Some(address) = obsidian::address(url) else { return };
+        let here = |w: &Workspace, name: &str| w.root.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name));
+        if let Some(name) = address.vault.filter(|n| !self.workspace.as_ref().is_some_and(|w| here(w, n))) {
+            let known = self.settings_file.as_ref().map(|f| sessions(f)).unwrap_or_default();
+            match obsidian::named(known.into_keys(), &name) {
+                Some(root) => self.open_vault(ctx, &root),
+                None => {
+                    if let Some(w) = &mut self.workspace {
+                        w.error = Some(format!("There is no vault called “{name}” that was opened before"));
+                    }
+                    return;
+                }
+            }
+        }
+        let Some(w) = &mut self.workspace else { return };
+        let action = match address.wanted {
+            Wanted::Vault => return,
+            Wanted::File(name) => {
+                let file = name.split('#').next().unwrap_or_default();
+                let path = if w.root.join(file).is_file() { file.to_owned() } else { format!("{file}.md") };
+                if w.root.join(&path).is_file() && !path.split('/').any(|p| p == "..") {
+                    Action::Click(Click::File(path, name[file.len()..].to_owned()))
+                } else {
+                    // Only its name can be given as well.
+                    match w.index.resolve(file, 0).filter(|_| !w.index.entries.is_empty() && !file.is_empty()) {
+                        Some(i) => Action::Click(Click::File(w.index.entries[i].path.clone(), name[file.len()..].to_owned())),
+                        None => return w.error = Some(format!("{file} is not in the vault")),
+                    }
+                }
+            }
+            Wanted::New(name, text) => {
+                let name = w.place_for(&name);
+                self.graph = None;
+                w.create_with(name.trim_end_matches(".md"), &text);
+                return;
+            }
+            Wanted::Today => Action::Run(Command::DailyNote),
+            Wanted::Search(query) => {
+                self.overlay = Some(Overlay { kind: OverlayKind::Search, query, selected: 0 });
+                return;
+            }
+        };
+        self.apply(ctx, action);
+    }
+
     fn change_settings(&mut self, ctx: &egui::Context, settings: Settings) {
         self.settings = settings;
         self.bindings = commands::bindings(&self.settings);
         theme::apply(ctx, self.settings.theme);
+        theme::paint(ctx, self.settings.accent());
         self.addons = self.find_addons();
         let Some(w) = &mut self.workspace else { return };
-        w.open_reading = self.settings.open_in_reading_view;
+        w.open_reading = self.settings.reading();
         if let Some(Err(e)) = self.settings_file.as_ref().map(|f| self.settings.save(f)) {
             w.error = Some(format!("Could not save the settings: {e}"));
         }
@@ -839,8 +909,8 @@ impl App {
             }
             Command::Extract => return w.extract(),
             Command::CopyLink => {
-                let link = w.index.find(&path).map_or(path.clone(), |i| link_to(&w.index, i, i));
-                ctx.copy_text(format!("[[{link}]]"));
+                let link = w.index.find(&path).map_or(format!("[[{path}]]"), |i| w.vault.links.to(&w.index, i, i));
+                ctx.copy_text(link);
                 return w.notice = Some("Copied".into());
             }
             Command::LineUp | Command::LineDown | Command::DeleteLine => {
@@ -917,7 +987,7 @@ impl App {
                 let to = folder.join(format!("{}.pdf", w.tabs[active].title())).to_string_lossy().into_owned();
                 Action::Dialog(Dialog::Pdf { note: path, to })
             }
-            Command::NewNote => Action::NewIn(String::new()),
+            Command::NewNote => Action::NewIn(w.new_folder()),
             Command::NewCanvas => {
                 self.graph = None;
                 return w.create_untitled("", "canvas");
@@ -965,7 +1035,7 @@ impl App {
             }
             Command::Graph | Command::LocalGraph => {
                 let around = (command == Command::LocalGraph).then_some(path);
-                self.graph = if self.graph.is_some() && around.is_none() { None } else { Some(Graph::new(w.index.clone(), around)) };
+                self.graph = if self.graph.is_some() && around.is_none() { None } else { Some(Graph::new(w.index.clone(), around, w.vault.ignored.clone())) };
                 return;
             }
             Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Code | Command::InsertLink | Command::ToggleTask | Command::Heading => {
@@ -1025,7 +1095,7 @@ impl App {
                 self.left &= !hidden;
                 return;
             }
-            Command::LivePreview => Action::Settings(Settings { live_preview: !self.settings.live_preview, ..self.settings.clone() }),
+            Command::LivePreview => Action::Settings(Settings { live_preview: Some(!self.settings.live()), ..self.settings.clone() }),
             Command::Theme => {
                 let theme = if ctx.theme() == egui::Theme::Dark { Theme::Light } else { Theme::Dark };
                 Action::Settings(Settings { theme, ..self.settings.clone() })
@@ -1259,7 +1329,7 @@ fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.x = 4.0;
         for (icon, name, action) in [
-            (icon::SQUARE_PEN, "New note (Ctrl+N)", Action::NewIn(String::new())),
+            (icon::SQUARE_PEN, "New note (Ctrl+N)", Action::Run(Command::NewNote)),
             (icon::FOLDER_PLUS, "New folder", Action::Run(Command::NewFolder)),
             (icon::REFRESH_CW, "Look for changes", Action::Scan),
         ] {
@@ -1474,7 +1544,7 @@ fn context(ui: &mut Ui, w: &Workspace, form: &mut Form, look: &Look, actions: &m
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         if !tab.is_plain() {
-            actions.extend(props::show(ui, tab, form, &look.colors).map(Action::Click));
+            actions.extend(props::show(ui, tab, form, &w.vault.types, &look.colors).map(Action::Click));
         }
         kit::section(ui, "Outline", None);
         if tab.note.headings.is_empty() {
@@ -1960,6 +2030,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                         ui.selectable_value(&mut new.theme, theme, name);
                     }
                 });
+                kit::wide_setting(ui, "Accent", "Of links and everything that is on or chosen.", |ui| accents(ui, &mut new));
                 kit::wide_setting(ui, "Text size", "Of notes, both while reading and editing.", |ui| {
                     let mut size = f64::from(new.text_size);
                     let text = size.to_string();
@@ -1979,8 +2050,8 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                 });
             }
             Page::Editor => {
-                kit::setting(ui, "Live preview", "Hide Markdown punctuation except where the cursor is.", |ui| kit::toggle(ui, &mut new.live_preview, "Live preview"));
-                kit::setting(ui, "Open notes for reading", "New tabs start in the reading view.", |ui| kit::toggle(ui, &mut new.open_in_reading_view, "Open notes for reading"));
+                kit::setting(ui, "Live preview", "Hide Markdown punctuation except where the cursor is.", |ui| kit::own(ui, &mut new.live_preview, new.vault.live, "Live preview"));
+                kit::setting(ui, "Open notes for reading", "New tabs start in the reading view.", |ui| kit::own(ui, &mut new.open_in_reading_view, new.vault.reading, "Open notes for reading"));
                 kit::setting(ui, "Pictures from the web", "Show them in notes. The sites they are on can see when you do.", |ui| kit::toggle(ui, &mut new.web_pictures, "Pictures from the web"));
             }
             Page::Sync => {
@@ -2052,6 +2123,33 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     }
     if new != *old {
         actions.push(Action::Settings(new));
+    }
+}
+
+/// Colors to choose from, of which the first is the one of the vault, or the usual one.
+fn accents(ui: &mut Ui, new: &mut Settings) {
+    const ALL: [(&str, &str); 7] = [("", "Green"), ("8a5cf5", "Violet"), ("4c8df6", "Blue"), ("e0559b", "Pink"), ("e5534b", "Red"), ("e08a2b", "Orange"), ("d0a215", "Yellow")];
+    ui.spacing_mut().item_spacing.x = 7.0;
+    let dark = ui.visuals().dark_mode;
+    let mut all: Vec<(Option<String>, &str)> = ALL.iter().map(|(hex, name)| (Some((*hex).to_owned()), *name)).collect();
+    match &new.vault.accent {
+        Some(_) => all.insert(0, (None, "As in Obsidian")),
+        None => all[0].0 = None,
+    }
+    for (value, name) in all {
+        let shown = value.as_deref().or(new.vault.accent.as_deref()).filter(|v| !v.is_empty());
+        let color = theme::colors(dark, shown).accent;
+        let size = if kit::phone(ui) { 34.0 } else { 22.0 };
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::click());
+        ui.painter().circle_filled(rect.center(), size * 0.36, color);
+        let on = new.accent == value;
+        if on || response.hovered() {
+            ui.painter().circle_stroke(rect.center(), size * 0.48, egui::Stroke::new(1.5, if on { color } else { kit::colors(ui).line }));
+        }
+        response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
+        if response.on_hover_text(name).clicked() {
+            new.accent = value;
+        }
     }
 }
 
@@ -2158,7 +2256,7 @@ fn result(ui: &mut Ui, item: &Item, selected: bool, kind: &OverlayKind, c: &them
 fn recent(w: &Workspace) -> Vec<usize> {
     let current = w.tab().map(|t| t.path.as_str());
     let mut all: Vec<usize> = w.recent.iter().filter(|p| Some(p.as_str()) != current).filter_map(|p| w.index.find(p)).collect();
-    let rest = fuzzy(&w.index, "", 50).into_iter().filter(|i| !all.contains(i) && Some(w.index.entries[*i].path.as_str()) != current).collect::<Vec<_>>();
+    let rest = fuzzy(&w.index, "", 50).into_iter().filter(|i| !all.contains(i) && Some(w.index.entries[*i].path.as_str()) != current && !w.vault.ignored.has(&w.index.entries[*i].path)).collect::<Vec<_>>();
     all.extend(rest);
     all.truncate(50);
     all
@@ -2178,7 +2276,7 @@ impl Overlay {
         let phone = kit::phone_style(&ctx.global_style());
         let (top, height) = if phone { (8.0, screen.y - 120.0) } else { (72.0, 380.0) };
         let width = (screen.x - if phone { 16.0 } else { 40.0 }).min(640.0);
-        let c = if ctx.global_style().visuals.dark_mode { theme::DARK } else { theme::LIGHT };
+        let c = theme::now(ctx);
         egui::Window::new("overlay")
             .title_bar(false)
             .resizable(false)
@@ -2289,7 +2387,7 @@ impl Overlay {
                 let own = addons.commands().filter(|c| matches(&c.1, &words)).map(|(id, title)| Item { title, detail: "Add-on".into(), action: Action::AddonCommand(id) });
                 ours.chain(own).chain(theirs.map(|(id, title)| Item { title, detail: "Plugin".into(), action: Action::PluginCommand(id) })).collect()
             }
-            OverlayKind::Switcher => (if words.trim().is_empty() { recent(w) } else { fuzzy(&w.index, self.query.trim(), 50) })
+            OverlayKind::Switcher => (if words.trim().is_empty() { recent(w) } else { w.vault.ignored.last(&w.index, fuzzy(&w.index, self.query.trim(), 50)) })
                 .into_iter()
                 .map(|i| &w.index.entries[i])
                 .map(|e| Item { title: e.name().to_owned(), detail: folder(&e.path), action: open(w, &e.path) })
@@ -2913,6 +3011,60 @@ mod tests {
         let today = ZonedDateTime::now().date();
         assert_eq!(fs::read_to_string(d.path().join(format!("{today}.md"))).unwrap(), "- first\n- [ ] second\n");
         assert_eq!(workspace(&h).tab().unwrap().path, "One.md", "it does not open");
+    }
+
+    #[test]
+    fn a_vault_from_obsidian() {
+        let d = vault();
+        let settings = |name: &str, text: &str| fs::write(d.path().join(".obsidian").join(name), text).unwrap();
+        fs::create_dir(d.path().join(".obsidian")).unwrap();
+        settings("app.json", r#"{"newFileLocation":"folder","newFileFolderPath":"In","useMarkdownLinks":true,"newLinkFormat":"relative","useTab":false,"tabSize":2,"userIgnoreFilters":["Projects/Gar"],"trashOption":"local"}"#);
+        settings("appearance.json", r##"{"accentColor":"#8a5cf5"}"##);
+        settings("hotkeys.json", r#"{"graph:open":[{"modifiers":["Alt"],"key":"J"}]}"#);
+        settings("types.json", r#"{"types":{"done":"checkbox"}}"#);
+        fs::write(d.path().join("Projects/List.md"), "---\nakas: x\naliases: [Engine room]\ndone:\n---\n\n- a\n").unwrap();
+        let mut h = start(d.path());
+        assert_ne!(theme::now(&h.ctx).accent, theme::DARK.accent);
+        press(&mut h, Modifiers::COMMAND, Key::N);
+        assert_eq!(workspace(&h).tab().unwrap().path, "In/Untitled.md");
+        // A link is written as the vault wants it.
+        type_text(&mut h, "[[engine r");
+        h.run_steps(3);
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        assert_eq!(workspace(&h).tab().unwrap().text, "[Engine room](../Projects/List.md)");
+        press(&mut h, Modifiers::NONE, Key::Tab);
+        assert!(workspace(&h).tab().unwrap().text.ends_with(")  "));
+        // Its keys work, and what it hides is not in the graph.
+        press(&mut h, Modifiers::ALT, Key::J);
+        assert!(app(&mut h).graph.is_some());
+        press(&mut h, Modifiers::ALT, Key::J);
+        app(&mut h).workspace.as_mut().unwrap().search("tomatoes".into());
+        until(&mut h, |w| w.found.as_ref().is_some_and(|f| f.query == "tomatoes"));
+        assert!(workspace(&h).found.as_ref().unwrap().results.is_empty());
+        // A property without a value has the kind it has in Obsidian.
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/List.md", None);
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "done").click();
+        h.run_steps(4);
+        assert!(workspace(&h).tab().unwrap().text.contains("done: true"));
+        // Addresses.
+        let ctx = h.ctx.clone();
+        let name = d.path().file_name().unwrap().to_string_lossy().into_owned();
+        app(&mut h).follow_address(&ctx, &format!("obsidian://open?vault={name}&file=Projects%2FEngine"));
+        assert_eq!(workspace(&h).tab().unwrap().path, "Projects/Engine.md");
+        app(&mut h).follow_address(&ctx, "obsidian://open?file=Welcome%23Links");
+        assert_eq!(workspace(&h).tab().unwrap().path, "Welcome.md");
+        app(&mut h).follow_address(&ctx, "obsidian://open?vault=Nowhere&file=x");
+        assert!(workspace(&h).error.as_ref().unwrap().contains("Nowhere"));
+        app(&mut h).follow_address(&ctx, "obsidian://open?file=..%2Fx");
+        assert_eq!(workspace(&h).tab().unwrap().path, "Welcome.md");
+        app(&mut h).workspace.as_mut().unwrap().trash("Projects/Engine.md");
+        assert!(d.path().join(".trash/Projects/Engine.md").is_file());
+        // What is changed in Obsidian counts from when this window is looked at again.
+        settings("app.json", r#"{"newFileLocation":"current"}"#);
+        app(&mut h).was_focused = false;
+        h.run_steps(2);
+        assert_eq!(app(&mut h).settings.vault.new_notes, crate::obsidian::NewNotes::Beside);
     }
 
     #[test]

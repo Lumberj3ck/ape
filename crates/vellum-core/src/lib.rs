@@ -19,7 +19,7 @@ pub use base::{Base, Column, Group, Line, Link as BaseLink, Table, Val, View};
 pub use dataview::{Shown, dataview};
 pub use document::{Align, Block, Inline, Item, Look, Section, Target, Footnote, analyse, body_start, document, document_with, sections};
 pub use index::{Backlink, Entry, Index, vault_id};
-pub use ops::{Renamed, create_folder, fill_template, is_note, link_to, rename, trash};
+pub use ops::{LinkPath, Links, Renamed, create_folder, fill_template, is_note, rename, trash};
 pub use parse::{Heading, Link, Note, parse};
 pub use props::{Field, Value, field_edit, fields};
 pub use search::{Hit, SearchResult, find_all, fuzzy, search};

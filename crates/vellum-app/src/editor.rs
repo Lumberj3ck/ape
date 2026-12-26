@@ -3,6 +3,7 @@
 use crate::addons::Addons;
 use crate::fold;
 use crate::formula;
+use crate::obsidian::Obsidian;
 use crate::kit::{self, Behind};
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::tables::{self, Table};
@@ -15,7 +16,8 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
-use vellum_core::{Block, Index, Inline, Section, Span, Style, analyse, fuzzy, link_to, sections};
+use vellum_core::{Block, Index, Inline, Section, Span, Style, analyse, fuzzy, sections};
+use vellum_core::Links;
 
 #[derive(Default)]
 pub struct Editor {
@@ -92,6 +94,8 @@ struct Suggestions {
     items: Vec<(String, String)>,
     /// What comes after the inserted text.
     end: &'static str,
+    /// Where the link begins, if it is to be written in Markdown's way in the end.
+    link: Option<(usize, Links)>,
     selected: usize,
     dismissed: bool,
 }
@@ -118,7 +122,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
     }
     let focused = ui.memory(|m| m.has_focus(id));
     if focused {
-        keys(ui, tab, suggestions);
+        keys(ui, tab, suggestions, &env.vault.indent);
     }
     // The lines being edited show their Markdown.
     let shown = if focused || !look.live {
@@ -303,7 +307,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 return Some(Outcome::Click(click));
             }
             if output.response.has_focus() {
-                update(suggestions, tab, env.index);
+                update(suggestions, tab, env.index, env.vault);
                 let at = CCursor::new(tab.text[..tab.cursor].chars().count());
                 let line = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
                 crate::ui::keep_in_sight(ui, id, line);
@@ -485,7 +489,7 @@ fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> 
 }
 
 /// Handles keys that do something else than usual in Markdown.
-fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>) {
+fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, indent: &str) {
     if let Some(s) = state.as_mut().filter(|s| !s.dismissed && !s.items.is_empty()) {
         let last = s.items.len() - 1;
         let (up, down, accept, escape) = ui.input_mut(|i| {
@@ -531,6 +535,10 @@ fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>) {
     }
     let marker = list_marker(&text);
     if marker.is_empty() || tab.cursor < line.start + marker.end {
+        if indent != "\t" && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
+            let at = tab.cursor;
+            tab.replace(at..at, indent, at + indent.len()..at + indent.len());
+        }
         return;
     }
     if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
@@ -549,16 +557,16 @@ fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>) {
         let at = tab.cursor;
         tab.replace(at..at, &new, at + new.len()..at + new.len());
     } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
-        let less = if text.starts_with('\t') { 1 } else { text.bytes().take(4).take_while(|b| *b == b' ').count() };
+        let less = if text.starts_with('\t') { 1 } else { text.bytes().take(if indent == "\t" { 4 } else { indent.len() }).take_while(|b| *b == b' ').count() };
         let at = tab.cursor - less;
         tab.replace(line.start..line.start + less, "", at..at);
     } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
-        let at = tab.cursor + 1;
-        tab.replace(line.start..line.start, "\t", at..at);
+        let at = tab.cursor + indent.len();
+        tab.replace(line.start..line.start, indent, at..at);
     }
 }
 
-fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index) {
+fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index, vault: &Obsidian) {
     let before = &tab.text[tab.line(tab.cursor).start..tab.cursor];
     let after = |n: usize| (tab.cursor - n, &before[before.len() - n..]);
     let link = before.rfind("[[").map(|i| &before[i + 2..]).filter(|q| !q.contains([']', '|']));
@@ -592,15 +600,21 @@ fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index) {
             }
         }
         Some(_) => {
-            let names = fuzzy(index, query, 8).into_iter().map(|i| {
+            let names = vault.ignored.last(index, fuzzy(index, query, 8)).into_iter().map(|i| {
                 let folder = index.entries[i].path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_owned());
-                (link_to(index, i, from), folder)
+                let (link, wanted) = (vault.links.path(index, i, from), query.to_lowercase());
+                let alias = index.entries[i].note.iter().flat_map(|n| &n.aliases).find(|a| a.to_lowercase().contains(&wanted));
+                match alias.filter(|a| !wanted.is_empty() && !index.entries[i].path.to_lowercase().contains(&wanted) && !a.contains(['|', '[', ']'])) {
+                    Some(alias) => (format!("{link}|{alias}"), folder),
+                    None => (link, folder),
+                }
             });
             names.collect()
         }
         None => tags(index, query),
     };
-    *state = Some(Suggestions { start, query: query.to_owned(), items, end: if link.is_some() { "]]" } else { "" }, selected: 0, dismissed });
+    let markdown = link.filter(|_| vault.links.markdown).map(|q| (tab.cursor - q.len() - 2, vault.links));
+    *state = Some(Suggestions { link: markdown, start, query: query.to_owned(), items, end: if link.is_some() { "]]" } else { "" }, selected: 0, dismissed });
 }
 
 /// Tags with this text in them: those that start with it first, then the ones used most.
@@ -623,8 +637,14 @@ fn tags(index: &Index, query: &str) -> Vec<(String, String)> {
 fn complete(tab: &mut Tab, state: &mut Option<Suggestions>, chosen: usize) {
     let Some(s) = state.take() else { return };
     let end = tab.cursor + if tab.text[tab.cursor..].starts_with(s.end) { s.end.len() } else { 0 };
-    let text = format!("{}{}", s.items[chosen].0, s.end);
-    tab.replace(s.start..end, &text, s.start + text.len()..s.start + text.len());
+    let (mut start, mut text) = (s.start, format!("{}{}", s.items[chosen].0, s.end));
+    if let Some((from, links)) = s.link {
+        let whole = format!("{}{}", &tab.text[from + 2..s.start], s.items[chosen].0);
+        let (target, label) = whole.split_once('|').map_or((whole.as_str(), None), |(t, l)| (t, Some(l)));
+        let (path, part) = target.split_once('#').unwrap_or((target, ""));
+        (start, text) = (from, links.write(path, part, label));
+    }
+    tab.replace(start..end, &text, start + text.len()..start + text.len());
 }
 
 fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Rect) {

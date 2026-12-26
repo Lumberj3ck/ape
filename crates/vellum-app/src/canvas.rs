@@ -430,7 +430,7 @@ impl Screen<'_, '_> {
         let content = &mut ui.new_child(builder);
         content.set_clip_rect(rect.shrink(1.0).intersect(ui.clip_rect()));
         let pointer = Pointer { at: response.hover_pos(), clicked: response.clicked() };
-        let env = &mut Env { addons: self.env.addons, root: self.env.root, index: self.env.index, look: &look };
+        let env = &mut Env { addons: self.env.addons, root: self.env.root, index: self.env.index, look: &look, vault: self.env.vault };
         let node = &self.canvas.model.nodes[i];
         let from = env.index.find(&self.tab.path);
         let click = match (node.kind(), found) {

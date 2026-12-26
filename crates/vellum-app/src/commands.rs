@@ -174,8 +174,74 @@ commands! {
 
 impl Info {
     pub fn keys<'a>(&'a self, settings: &'a Settings) -> &'a str {
-        settings.hotkeys.get(self.id).map_or(self.keys, String::as_str)
+        settings.hotkeys.get(self.id).or_else(|| settings.vault.keys.get(self.id)).map_or(self.keys, String::as_str)
     }
+}
+
+/// The command that does what one of Obsidian's does, by the name it has there. These are in the
+/// user's own files for keys.
+pub fn of_obsidian(id: &str) -> Option<Command> {
+    use Command::*;
+    Some(match id {
+        "command-palette:open" => Palette,
+        "switcher:open" => Switcher,
+        "global-search:open" => Search,
+        "app:open-settings" => Settings,
+        "app:open-vault" => OpenVault,
+        "app:go-back" => Back,
+        "app:go-forward" => Forward,
+        "app:delete-file" => Trash,
+        "app:toggle-left-sidebar" => LeftPanel,
+        "app:toggle-right-sidebar" => RightPanel,
+        "theme:switch" | "theme:toggle-light-dark" => Theme,
+        "file-explorer:new-file" | "file-explorer:new-file-in-current-tab" | "file-explorer:new-file-in-new-tab" | "workspace:new-tab" => NewNote,
+        "file-explorer:new-folder" => NewFolder,
+        "file-explorer:move-file" | "workspace:edit-file-title" => Rename,
+        "file-explorer:duplicate-file" => Duplicate,
+        "canvas:new-file" => NewCanvas,
+        "bases:new-file" => NewBase,
+        "editor:save-file" => Save,
+        "workspace:close" => Close,
+        "workspace:next-tab" => NextTab,
+        "workspace:previous-tab" => PreviousTab,
+        "workspace:split-vertical" | "workspace:split-horizontal" => Split,
+        "workspace:export-pdf" => Pdf,
+        "workspace:copy-path" | "workspace:copy-url" => CopyLink,
+        "workspaces:open-modal" | "workspaces:load" | "workspaces:save" => Workspaces,
+        "editor:follow-link" | "editor:open-link-in-new-leaf" | "editor:open-link-in-new-split" => Follow,
+        "markdown:toggle-preview" => Reading,
+        "editor:toggle-source" => LivePreview,
+        "daily-notes" => DailyNote,
+        "insert-template" => Template,
+        "graph:open" => Graph,
+        "graph:open-local" => LocalGraph,
+        "bookmarks:bookmark-current-view" => Bookmark,
+        "editor:toggle-bold" => Bold,
+        "editor:toggle-italics" => Italic,
+        "editor:toggle-highlight" => Highlight,
+        "editor:toggle-strikethrough" => Strike,
+        "editor:toggle-code" => Code,
+        "editor:insert-link" | "editor:insert-wikilink" => InsertLink,
+        "editor:toggle-checklist-status" => ToggleTask,
+        "editor:toggle-fold" => Fold,
+        "editor:fold-all" => FoldAll,
+        "editor:unfold-all" => UnfoldAll,
+        "editor:swap-line-up" => LineUp,
+        "editor:swap-line-down" => LineDown,
+        "editor:delete-paragraph" => DeleteLine,
+        "editor:open-search" => Find,
+        "editor:open-search-replace" => Replace,
+        "editor:insert-table" => NewTable,
+        "editor:table-col-after" => AddColumn,
+        "editor:table-col-delete" => RemoveColumn,
+        "editor:table-row-delete" => RemoveRow,
+        "file-recovery:open" => Versions,
+        "random-note" => RandomNote,
+        "zk-prefixer" => UniqueNote,
+        "note-composer:split-file" => Extract,
+        "open-with-default-app:open" => OpenOutside,
+        _ => return None,
+    })
 }
 
 /// Reads keys written as `Ctrl+Shift+F`.

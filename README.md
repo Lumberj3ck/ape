@@ -61,6 +61,22 @@ the sites that you look at them; Settings, Editor turns that off.
 `Ctrl+P` lists every command. The window has no frame from the desktop: drag it by the strip along
 the top, and resize it at its edges.
 
+## Settings of the vault
+
+These are read from `.obsidian` when a vault is opened and when the window is used again, and are
+never written there. What is chosen in Vellum's own settings goes first.
+
+| | |
+|--|--|
+| Editor | live preview or source, reading view first, readable line length, strict line breaks, tabs or spaces |
+| Files and links | shortest, relative or whole paths, `[[ ]]` or Markdown links, where new notes go, excluded files, deleted files to `.trash` or the system's trash |
+| Others | accent colour, hotkeys of commands that exist here, types of properties |
+
+Not read: themes and CSS snippets, fonts, and deleting files for good (they go to the system's trash).
+
+`vellum 'obsidian://open?vault=Notes&file=Plan'` follows such an address, also with `new`, `search`
+and `daily`. The vault has to be one that was opened before.
+
 ## Sync between devices
 
 Settings, Sync. It works with Cloudflare R2, Amazon S3, Backblaze B2 and other S3-compatible

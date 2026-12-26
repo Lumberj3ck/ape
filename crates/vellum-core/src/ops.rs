@@ -133,9 +133,69 @@ fn link_text(index: &Index, target: usize, from: usize, link: &Link) -> String {
     if keeps_extension { entry.path.clone() } else { entry.path[..entry.path.len() - 3].to_owned() }
 }
 
-/// The shortest text that links to a file from another one.
-pub fn link_to(index: &Index, target: usize, from: usize) -> String {
-    link_text(index, target, from, &Link { target: String::new(), subpath: None, embed: false, wiki: true, offset: 0, end: 0 })
+/// How a link says where a file is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LinkPath {
+    /// Only its name, if that is enough.
+    #[default]
+    Shortest,
+    /// From the note with the link.
+    Relative,
+    /// From the top of the vault.
+    Whole,
+}
+
+/// How links are written in a vault.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Links {
+    pub path: LinkPath,
+    /// As `[name](path.md)` rather than `[[path]]`.
+    pub markdown: bool,
+}
+
+impl Links {
+    /// What a link from one file to another names it. Notes only have their `.md` in Markdown.
+    pub fn path(&self, index: &Index, target: usize, from: usize) -> String {
+        let entry = &index.entries[target];
+        let keep = self.markdown || entry.note.is_none();
+        let whole = if keep { entry.path.as_str() } else { &entry.path[..entry.path.len() - 3] };
+        match self.path {
+            LinkPath::Shortest => {
+                let short = whole.rsplit('/').next().unwrap();
+                if index.resolve(short, from) == Some(target) { short } else { whole }.to_owned()
+            }
+            LinkPath::Whole => whole.to_owned(),
+            LinkPath::Relative => {
+                let folder = index.entries[from].path.rsplit_once('/').map_or("", |(d, _)| d);
+                let here: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
+                let there: Vec<&str> = whole.split('/').collect();
+                let same = here.iter().zip(&there[..there.len() - 1]).take_while(|(a, b)| a == b).count();
+                let up = std::iter::repeat_n("..", here.len() - same);
+                up.chain(there[same..].iter().copied()).collect::<Vec<_>>().join("/")
+            }
+        }
+    }
+
+    /// A whole link. `part` is a heading or `^id`, and `label` what is shown instead of the name.
+    pub fn write(&self, path: &str, part: &str, label: Option<&str>) -> String {
+        let part_after = |encoded: bool| match part {
+            "" => String::new(),
+            p if encoded => format!("#{}", encode(p)),
+            p => format!("#{p}"),
+        };
+        if !self.markdown {
+            return format!("[[{path}{}{}]]", part_after(false), label.map_or(String::new(), |l| format!("|{l}")));
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let name = name.strip_suffix(".md").unwrap_or(name);
+        let usual = [name, part.trim_start_matches('^')].iter().filter(|p| !p.is_empty()).copied().collect::<Vec<_>>().join(" > ");
+        let label = label.unwrap_or(&usual).replace(['[', ']'], " ");
+        format!("[{label}]({}{})", encode(path), part_after(true))
+    }
+
+    pub fn to(&self, index: &Index, target: usize, from: usize) -> String {
+        self.write(&self.path(index, target, from), "", None)
+    }
 }
 
 fn encode(path: &str) -> String {
@@ -143,15 +203,18 @@ fn encode(path: &str) -> String {
     percent_encoding::utf8_percent_encode(path, UNSAFE).to_string()
 }
 
-/// Moves a file or folder to the desktop's trash, or on a phone, which has none, to the folder
-/// `.trash` in the vault.
-pub fn trash(root: &Path, path: &str) -> io::Result<()> {
+/// Moves a file or folder to the desktop's trash, or to the folder `.trash` in the vault if it is
+/// to be there, or on a phone, which has no other.
+pub fn trash(root: &Path, path: &str, own: bool) -> io::Result<()> {
     if path.split('/').any(|p| matches!(p, "" | "." | "..")) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let full = root.join(path);
     full.symlink_metadata()?;
     inside(root, full.parent().unwrap())?;
+    if own {
+        return trash_inside(root, path);
+    }
     #[cfg(not(target_os = "android"))]
     return ::trash::delete(full).map_err(io::Error::other);
     #[cfg(target_os = "android")]
@@ -159,7 +222,6 @@ pub fn trash(root: &Path, path: &str) -> io::Result<()> {
 }
 
 /// Keeps what is there already, by adding a number to the name.
-#[cfg(any(target_os = "android", test))]
 fn trash_inside(root: &Path, path: &str) -> io::Result<()> {
     let trash = root.join(".trash");
     let to = trash.join(path);
@@ -287,7 +349,7 @@ mod tests {
             assert!(rename(d.path(), &i, "A.md", to).is_err(), "{to}");
         }
         assert!(rename(d.path(), &i, "f", "f/g").is_err());
-        assert!(trash(d.path(), "../x").is_err() && trash(d.path(), "").is_err());
+        assert!(trash(d.path(), "../x", false).is_err() && trash(d.path(), "", true).is_err());
         assert_eq!((read(&d, "A.md").as_str(), read(&d, "B.md").as_str()), ("a", "b"));
     }
 
@@ -295,5 +357,34 @@ mod tests {
     fn templates() {
         let now = |f: &str| format!("<{f}>");
         assert_eq!(fill_template("# {{title}}\n{{date}} {{ time : H }} {{other}} {{", "T", &now), "# T\n<YYYY-MM-DD> <H> {{other}} {{");
+    }
+
+    #[test]
+    fn links_in_every_style() {
+        let d = tempfile::tempdir().unwrap();
+        for p in ["a/b/From.md", "a/To it.md", "c/Two.md", "d/Two.md", "c/p.png"] {
+            fs::create_dir_all(d.path().join(p).parent().unwrap()).unwrap();
+            fs::write(d.path().join(p), "").unwrap();
+        }
+        let index = Index::scan(d.path(), None).unwrap();
+        let from = index.find("a/b/From.md").unwrap();
+        for (to, want) in [
+            ("a/To it.md", ["[[To it]]", "[[../To it]]", "[[a/To it]]", "[To it](To%20it.md)", "[To it](../To%20it.md)", "[To it](a/To%20it.md)"]),
+            ("d/Two.md", ["[[d/Two]]", "[[../../d/Two]]", "[[d/Two]]", "[Two](d/Two.md)", "[Two](../../d/Two.md)", "[Two](d/Two.md)"]),
+            ("c/p.png", ["[[p.png]]", "[[../../c/p.png]]", "[[c/p.png]]", "[p.png](p.png)", "[p.png](../../c/p.png)", "[p.png](c/p.png)"]),
+        ] {
+            let target = index.find(to).unwrap();
+            let styles = [false, true].into_iter().flat_map(|markdown| [LinkPath::Shortest, LinkPath::Relative, LinkPath::Whole].map(|path| Links { path, markdown }));
+            for (style, want) in styles.zip(want) {
+                let link = style.to(&index, target, from);
+                assert_eq!(link, want);
+                let links = parse(&link).links;
+                assert_eq!(index.resolve(&links[0].target, from), Some(target), "{link}");
+            }
+        }
+        let markdown = Links { markdown: true, ..Links::default() };
+        assert_eq!(markdown.write("a/N.md", "One two", None), "[N > One two](a/N.md#One%20two)");
+        assert_eq!(markdown.write("", "^id", Some("x]y")), "[x y](#^id)");
+        assert_eq!(Links::default().write("N", "Part", Some("x")), "[[N#Part|x]]");
     }
 }
