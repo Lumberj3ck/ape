@@ -93,7 +93,7 @@ mod tests {
     fn page(frames: &[Vec<(MouseWheelUnit, f32)>]) -> Vec<f32> {
         let (ctx, mut wheel, mut time) = (Context::default(), Wheel::default(), 1.0);
         let mut at = Vec::new();
-        let before = vec![vec![], vec![]];
+        let before = [vec![], vec![]];
         for (i, events) in before.iter().chain(frames).enumerate() {
             time += 0.016;
             let screen_rect = Some(egui::Rect::from_min_size(Pos2::ZERO, vec2(400.0, 400.0)));
