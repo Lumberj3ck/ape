@@ -699,6 +699,7 @@ impl App {
                         editor::show(ui, tab, &mut editors[side], &mut env, active, focus, vim).map(|o| match o {
                             Outcome::Follow => Action::Run(Command::Follow),
                             Outcome::Click(click) => Action::Click(click),
+                            Outcome::Run(command) => Action::Run(command),
                         })
                     };
                     if let Some(action) = outcome {
@@ -1121,7 +1122,7 @@ impl App {
                 self.graph = if self.graph.is_some() && around.is_none() { None } else { Some(Graph::new(w.index.clone(), around, w.vault.ignored.clone())) };
                 return;
             }
-            Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Code | Command::InsertLink | Command::ToggleTask | Command::Heading => {
+            Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Plain | Command::Code | Command::InsertLink | Command::ToggleTask | Command::Heading => {
                 let tab = &mut w.tabs[active];
                 if tab.reading || tab.is_plain() || self.graph.is_some() {
                     return;
@@ -1131,6 +1132,7 @@ impl App {
                     Command::Italic => tab.toggle_mark("*"),
                     Command::Highlight => tab.toggle_mark("=="),
                     Command::Strike => tab.toggle_mark("~~"),
+                    Command::Plain => tab.clear_marks(),
                     Command::Code => tab.toggle_mark("`"),
                     Command::Heading => tab.next_heading(),
                     Command::ToggleTask => tab.toggle_task(tab.cursor),
@@ -3364,6 +3366,43 @@ mod tests {
         assert_eq!(theme::now(&h.ctx).panel, theme::palette("gruvbox-light", false).colors.panel);
         let kept = Settings::load(&file).unwrap();
         assert_eq!((kept.light.as_str(), kept.dark.as_str(), kept.theme), ("gruvbox-light", "material-dark", Theme::Light));
+    }
+
+    #[test]
+    fn selected_text_has_buttons() {
+        let d = vault();
+        fs::write(d.path().join("F.md"), "# Title\n\nsome words here\n").unwrap();
+        let mut h = start_at(d.path(), [1200.0, 700.0], 1.0);
+        until(&mut h, |w| w.index.find("F.md").is_some());
+        app(&mut h).workspace.as_mut().unwrap().open("F.md", None);
+        app(&mut h).focus_editor = true;
+        h.run_steps(3);
+        assert!(h.query_by_label("Strikethrough").is_none());
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].select = Some(14..19);
+        h.run_steps(4);
+        let text = |h: &Test| workspace(h).tab().unwrap().text.clone();
+        for (button, want) in [("Strikethrough", "some ~~words~~ here"), ("Bold (Ctrl+B)", "some ~~**words**~~ here"), ("Clear formatting", "some words here")] {
+            let at = h.get_by_label(button).rect().center();
+            click(&mut h, at, 1);
+            h.run_steps(4);
+            assert_eq!(text(&h), format!("# Title\n\n{want}\n"));
+        }
+        // Text without a selection has none, and typing goes on.
+        press(&mut h, Modifiers::NONE, Key::ArrowRight);
+        type_text(&mut h, "!");
+        h.run_steps(3);
+        assert_eq!(text(&h), "# Title\n\nsome words! here\n");
+        assert!(h.query_by_label("Strikethrough").is_none());
+        // The level of a heading is next to it.
+        for _ in 0..2 {
+            press(&mut h, Modifiers::NONE, Key::ArrowUp);
+        }
+        h.run_steps(3);
+        h.get_by_label("Level of the heading").click();
+        h.run_steps(3);
+        h.get_by_label("Heading 3").click();
+        h.run_steps(3);
+        assert!(text(&h).starts_with("### Title\n"));
     }
 
     /// The same note in every theme, in the folder `VELLUM_SHOTS`.

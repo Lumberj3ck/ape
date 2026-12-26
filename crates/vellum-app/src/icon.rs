@@ -72,3 +72,6 @@ pub const FOLD: char = '\u{e694}';
 pub const UNFOLD: char = '\u{e696}';
 pub const TEMPLATE: char = '\u{e207}';
 pub const COPIES: char = '\u{e3fd}';
+pub const CODE: char = '\u{e093}';
+pub const STRIKE: char = '\u{e177}';
+pub const ERASER: char = '\u{e28f}';

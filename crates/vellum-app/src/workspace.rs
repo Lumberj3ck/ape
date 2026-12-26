@@ -107,6 +107,39 @@ impl Tab {
         self.replace(start..end, &new, start + n..end + n);
     }
 
+    /// Takes away every mark in the selection, and those right around it.
+    pub fn clear_marks(&mut self) {
+        let Range { mut start, mut end } = self.selection.clone();
+        let mark = |c: char| "*_~=`".contains(c);
+        let (before, after) = (&self.text[..start], &self.text[end..]);
+        let same = before.chars().rev().zip(after.chars()).take_while(|(a, b)| a == b && mark(*a)).count();
+        // All of these are one byte long.
+        (start, end) = (start - same, end + same);
+        let marks = |s: &&Span| s.style.markup && s.range.start < end && start < s.range.end;
+        let mut new = String::new();
+        let mut at = start;
+        for span in self.spans.iter().filter(marks) {
+            let range = span.range.start.max(start)..span.range.end.min(end);
+            if !self.text[range.clone()].is_empty() && self.text[range.clone()].chars().all(mark) {
+                new += &self.text[at..range.start];
+                at = range.end;
+            }
+        }
+        new += &self.text[at..end];
+        self.replace(start..end, &new, start..start + new.len());
+    }
+
+    /// Makes the line with the cursor a heading of this level, or plain text with 0.
+    pub fn set_heading(&mut self, level: usize) {
+        let line = self.line(self.cursor);
+        let text = &self.text[line.clone()];
+        let old = text.bytes().take_while(|b| *b == b'#').count();
+        let gone = if (1..=6).contains(&old) && text[old..].starts_with(' ') { old + 1 } else { 0 };
+        let new = if level > 0 { "#".repeat(level) + " " } else { String::new() };
+        let at = self.cursor.max(line.start + gone) + new.len() - gone;
+        self.replace(line.start..line.start + gone, &new, at..at);
+    }
+
     /// Folds the section of a heading, or opens it again.
     pub fn fold(&mut self, heading: usize) {
         if let Some(i) = self.folds.iter().position(|f| *f == heading) {
@@ -251,13 +284,10 @@ impl Tab {
 
     /// Makes the line a heading, or a smaller one, and plain text after the third level.
     pub fn next_heading(&mut self) {
-        let line = self.line(self.cursor);
-        let level = self.text[line.clone()].bytes().take_while(|b| *b == b'#').count();
-        let old = if self.text[line.start + level..line.end].starts_with(' ') { level } else { 0 };
-        let new = if old < 3 { "#".repeat(old + 1) + " " } else { String::new() };
-        let gone = if old > 0 { old + 1 } else { 0 };
-        let at = (self.cursor.max(line.start + gone) + new.len()) - gone;
-        self.replace(line.start..line.start + gone, &new, at..at);
+        let text = &self.text[self.line(self.cursor)];
+        let level = text.bytes().take_while(|b| *b == b'#').count();
+        let old = if text[level..].starts_with(' ') { level } else { 0 };
+        self.set_heading(if old < 3 { old + 1 } else { 0 });
     }
 
     pub fn delete_lines(&mut self) {

@@ -1,9 +1,11 @@
 //! The Markdown editor: styled source text in a readable column.
 
 use crate::addons::Addons;
+use crate::commands::Command;
 use crate::fold;
 use crate::formula;
 use crate::obsidian::Obsidian;
+use crate::icon;
 use crate::kit::{self, Behind};
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::tables::{self, Table};
@@ -42,6 +44,8 @@ pub struct Editor {
     pub effects: Vec<Effect>,
     /// What the last search with these keys found, for a version of the note.
     lit: Option<(Version, String, Vec<Range<usize>>)>,
+    /// Where the buttons for the selected text were in the last frame.
+    bar: Option<egui::Rect>,
 }
 
 /// The styled text from the last frame, so that an unchanged note is not styled again.
@@ -113,10 +117,11 @@ pub enum Outcome {
     /// The link under the cursor was Ctrl-clicked.
     Follow,
     Click(Click),
+    Run(Command),
 }
 
 pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, active: bool, focus: bool, mut vim: Option<&mut Vim>) -> Option<Outcome> {
-    let Editor { styled, parts, heights, memory, suggestions, found, current, reveal, numbers, view, effects, lit } = state;
+    let Editor { styled, parts, heights, memory, suggestions, found, current, reveal, numbers, view, effects, lit, bar } = state;
     let look = env.look;
     let id = egui::Id::new(("editor", &tab.path));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -341,6 +346,13 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             }
             let pointer = Pointer { at: output.response.hover_pos(), clicked: output.response.clicked() };
             arrows(ui, tab, &output, width, look);
+            if active && numbers.is_none() && !kit::phone(ui) {
+                level(ui, tab, focused, &output, look);
+            }
+            let chosen = if markdown && writing && !kit::phone(ui) { format_bar(ui, tab, bar, &output, look) } else { None };
+            if chosen.is_some() {
+                return chosen.map(Outcome::Run);
+            }
             let click = draw(ui, tab, styled, heights, memory, env, &output, width, pointer);
             if let Some(click) = click {
                 // The cursor went to what was clicked, which was not to edit it.
@@ -461,6 +473,97 @@ fn arrows(ui: &Ui, tab: &mut Tab, output: &egui::text_edit::TextEditOutput, widt
         tab.fold(at);
         ui.ctx().request_repaint();
     }
+}
+
+/// Shows the level of the heading with the cursor next to it, which leads to the others.
+fn level(ui: &Ui, tab: &mut Tab, focused: bool, output: &egui::text_edit::TextEditOutput, look: &Look) {
+    let line = tab.line(tab.cursor.min(tab.text.len()));
+    let Some(level) = tab.note.headings.iter().find(|h| line.contains(&(h.offset as usize))).map(|h| h.level) else { return };
+    let row = output.galley.pos_from_cursor(CCursor::new(tab.text[..line.start].chars().count())).translate(output.galley_pos.to_vec2());
+    let area = egui::Rect::from_min_size(egui::pos2(row.left() - 48.0, row.center().y - 12.0), egui::vec2(28.0, 24.0));
+    if area.left() < ui.clip_rect().left() || !ui.is_rect_visible(row) {
+        return;
+    }
+    // Pressing it takes the focus from the text.
+    let id = output.response.id.with("level");
+    let used = ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| area.contains(p)) || egui::Popup::is_id_open(ui.ctx(), id.with("popup"));
+    if !focused && !used {
+        return;
+    }
+    let response = ui.interact(area, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Level of the heading"));
+    let color = if response.hovered() { look.colors.text } else { look.colors.dim };
+    let h = ui.painter().text(area.left_center() + egui::vec2(3.0, -1.0), egui::Align2::LEFT_CENTER, "H", FontId::proportional(16.0), color);
+    ui.painter().text(egui::pos2(h.right() + 1.0, h.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, level, FontId::proportional(10.0), color);
+    let mut new = None;
+    egui::Popup::menu(&response).show(|ui| {
+        ui.set_min_width(130.0);
+        for n in 1..=6 {
+            if ui.selectable_label(n == usize::from(level), format!("Heading {n}")).clicked() {
+                new = Some(n);
+            }
+        }
+        if ui.button("Text").clicked() {
+            new = Some(0);
+        }
+    });
+    if let Some(new) = new {
+        tab.set_heading(new);
+        output.response.request_focus();
+    }
+}
+
+/// Buttons above selected text, for what is often done with it.
+fn format_bar(ui: &Ui, tab: &Tab, bar: &mut Option<egui::Rect>, output: &egui::text_edit::TextEditOutput, look: &Look) -> Option<Command> {
+    let selected = tab.selection.clone();
+    let text = tab.text.get(selected.clone()).filter(|t| !t.trim().is_empty() && !t.contains('\n'));
+    // Pressing a button takes the focus from the text for a moment.
+    let over = bar.is_some_and(|b| ui.input(|i| i.pointer.interact_pos()).is_some_and(|p| b.contains(p)));
+    let selecting = ui.input(|i| i.pointer.any_down()) && !over;
+    if text.is_none() || selecting || !(output.response.has_focus() || over) {
+        *bar = None;
+        return None;
+    }
+    let place = |at: usize| output.galley.pos_from_cursor(CCursor::new(tab.text[..at].chars().count())).translate(output.galley_pos.to_vec2());
+    let (start, end) = (place(selected.start), place(selected.end));
+    let space = ui.clip_rect();
+    if start.bottom() < space.top() || start.top() > space.bottom() {
+        *bar = None;
+        return None;
+    }
+    let middle = if start.top() == end.top() { (start.left() + end.left()) / 2.0 } else { start.left() + 90.0 };
+    // It may be in front of what is above the note.
+    let window = ui.ctx().content_rect();
+    let above = start.top() - 44.0 > window.top() + kit::STRIP;
+    let (at, corner) = if above { (egui::pos2(middle, start.top() - 6.0), egui::Align2::CENTER_BOTTOM) } else { (egui::pos2(middle, end.bottom() + 6.0), egui::Align2::CENTER_TOP) };
+    let style = tab.spans.iter().find(|s| s.range.start <= selected.start && selected.end <= s.range.end).map(|s| s.style).unwrap_or_default();
+    let mut chosen = None;
+    let area = egui::Area::new(output.response.id.with("format")).order(egui::Order::Middle).pivot(corner).fixed_pos(at).constrain_to(window.intersect(space.expand2(egui::vec2(0.0, 60.0))));
+    let shown = area.show(ui.ctx(), |ui| {
+        egui::Frame::popup(ui.style()).inner_margin(4).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                for (icon, name, on, command) in [
+                    (icon::BOLD, "Bold (Ctrl+B)", style.strong, Command::Bold), (icon::ITALIC, "Italic (Ctrl+I)", style.emphasis, Command::Italic),
+                    (icon::STRIKE, "Strikethrough", style.strike, Command::Strike), (icon::HIGHLIGHTER, "Highlight", style.highlight, Command::Highlight),
+                    (icon::CODE, "Code", style.code, Command::Code), (icon::LINK, "Link (Ctrl+K)", style.link, Command::InsertLink), (icon::ERASER, "Clear formatting", false, Command::Plain),
+                ] {
+                    if command == Command::Plain {
+                        let (line, _) = ui.allocate_exact_size(egui::vec2(5.0, 18.0), Sense::hover());
+                        ui.painter().vline(line.center().x, line.y_range(), Stroke::new(1.0, look.colors.line));
+                    }
+                    if kit::button(ui, icon, name, on).clicked() {
+                        chosen = Some(command);
+                    }
+                }
+            });
+        });
+    });
+    *bar = Some(shown.response.rect);
+    if over && ui.input(|i| i.pointer.any_pressed()) || chosen.is_some() {
+        output.response.request_focus();
+    }
+    chosen
 }
 
 /// Draws parts, bullets and checkboxes in the room left for them.

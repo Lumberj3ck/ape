@@ -55,6 +55,7 @@ pub enum Command {
     LineDown,
     DeleteLine,
     Strike,
+    Plain,
     Code,
     CopyLink,
     Pdf,
@@ -79,7 +80,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            NewNote | UniqueNote | Duplicate | Bold | Italic | Highlight | Strike | Code | InsertLink | ToggleTask | Heading | LineUp | LineDown | DeleteLine | NewTable | AddColumn | RemoveColumn | RemoveRow | SortTable
+            NewNote | UniqueNote | Duplicate | Bold | Italic | Highlight | Strike | Plain | Code | InsertLink | ToggleTask | Heading | LineUp | LineDown | DeleteLine | NewTable | AddColumn | RemoveColumn | RemoveRow | SortTable
         )
     }
 
@@ -155,6 +156,7 @@ commands! {
     LineDown "line-down" "Move line down" "Alt+Down" true;
     DeleteLine "delete-line" "Delete line" "Ctrl+Shift+K" true;
     Strike "strikethrough" "Toggle strikethrough" "" true;
+    Plain "clear-formatting" "Clear formatting" "" true;
     Code "code" "Toggle code" "" true;
     CopyLink "copy-link" "Copy link to current note" "" true;
     Pdf "export-pdf" "Export current note as PDF" "" true;
