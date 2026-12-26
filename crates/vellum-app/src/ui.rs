@@ -14,7 +14,6 @@ use crate::kit::{self, Row};
 use crate::icon;
 use sheet::Sheet;
 use crate::obsidian::{self, Obsidian, Wanted};
-use crate::plugins::Host;
 use crate::bucket::{self, Chosen, Place};
 use crate::sync::{How, Sync};
 use crate::props::{self, Form};
@@ -62,7 +61,8 @@ pub struct App {
     /// Whether there is room for both sidebars next to the note.
     roomy: bool,
     lists: Lists,
-    host: Option<Host>,
+    /// PDF files that are being made, and what to say about them.
+    printing: Vec<std::sync::mpsc::Receiver<Result<String, String>>>,
     sync: Sync,
     /// The bucket of this vault, and what is being typed about it.
     place: Option<Place>,
@@ -142,7 +142,6 @@ enum Page {
     Appearance,
     Editor,
     Sync,
-    Plugins,
     Addons,
     Keys,
 }
@@ -192,7 +191,6 @@ enum Action {
     OpenLayout(String),
     SaveLayout(String),
     DropLayout(String),
-    PluginCommand(String),
     AddonCommand(String),
     Vault(PathBuf),
     Settings(Settings),
@@ -232,7 +230,7 @@ impl App {
             right: true,
             roomy: true,
             lists: Lists::default(),
-            host: None,
+            printing: Vec::new(),
             sync: Sync::default(),
             place: None,
             bucket: Default::default(),
@@ -281,9 +279,8 @@ impl App {
                     w.versions = data_folder().map(|f| f.join("versions").join(vault_id(&w.root)));
                 }
                 self.find = Find::default();
-                let start = self.settings.plugins.get(&w.root).is_some_and(|p| p.start_with_vault);
                 self.vault_error = None;
-                (self.graph, self.host, self.lists, self.sync) = (None, None, Lists::default(), Sync::default());
+                (self.graph, self.lists, self.sync) = (None, Lists::default(), Sync::default());
                 self.synced = Default::default();
                 self.place = match self.settings_file.as_ref().map_or(Ok(None), |f| bucket::load(f, &w.root)) {
                     Ok(place) => place,
@@ -302,9 +299,6 @@ impl App {
                     w.recent = self.session.recent.clone();
                 }
                 self.addons = self.find_addons();
-                if start && self.measure_from.is_none() {
-                    self.plugins(|_| Ok(()));
-                }
             }
             Err(e) => {
                 self.vault_error = Some(format!("Could not open {}: {e}", path.display()));
@@ -432,24 +426,34 @@ impl App {
         second
     }
 
-    /// Starts the plugin window if needed, then uses it.
-    fn plugins(&mut self, then: impl FnOnce(&mut Host) -> std::io::Result<()>) {
+    /// Makes a PDF file, which takes a moment if there are pictures.
+    #[cfg(not(target_os = "android"))]
+    fn print(&mut self, note: String, to: PathBuf) {
         let Some(w) = &mut self.workspace else { return };
-        // The plugin window reads notes from disk.
-        if !w.save_all() {
-            return;
-        }
-        if self.host.as_ref().is_none_or(Host::ended) {
-            let full = self.settings.plugins.get(&w.root).is_some_and(|p| p.full_access);
-            match Host::start(&w.root, full, w.waker()) {
-                Ok(host) => self.host = Some(host),
-                Err(e) => return w.error = Some(format!("Could not start the plugin window (vellum-plugins): {e}")),
-            }
-        }
-        if let Err(e) = then(self.host.as_mut().unwrap()) {
-            w.error = Some(format!("The plugin window does not answer: {e}"));
-        }
+        let text = match w.tabs.iter().find(|t| t.path == note) {
+            Some(tab) => tab.text.clone(),
+            None => match std::fs::read_to_string(w.root.join(&note)) {
+                Ok(text) => text,
+                Err(e) => return w.error = Some(format!("Could not read {note}: {e}")),
+            },
+        };
+        w.notice = Some("Making the PDF file…".into());
+        let addons = self.settings.plugins.get(&w.root).map(|p| p.addons.clone()).unwrap_or_default();
+        let job = crate::pdf::Job { note, text, root: w.root.clone(), index: w.index.clone(), settings: self.settings.clone(), addons };
+        let (sender, receiver) = std::sync::mpsc::channel();
+        self.printing.push(receiver);
+        let wake = w.waker();
+        std::thread::spawn(move || {
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::pdf::make(&job))).unwrap_or_else(|_| Err("something in the note could not be drawn".into()));
+            // Never in place of a file that came there in the meantime.
+            let saved = made.and_then(|bytes| std::fs::File::create_new(&to).and_then(|mut f| std::io::Write::write_all(&mut f, &bytes)).map_err(|e| e.to_string()));
+            let _ = sender.send(saved.map(|()| format!("Saved {}", to.display())).map_err(|e| format!("Could not make {}: {e}", to.display())));
+            wake();
+        });
     }
+
+    #[cfg(target_os = "android")]
+    fn print(&mut self, _: String, _: PathBuf) {}
 
     pub fn show(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
@@ -458,12 +462,11 @@ impl App {
             return if self.phone.is_some() { self.phone_welcome(ui) } else { self.welcome(ui) };
         };
         w.poll();
-        if let Some(file) = self.host.as_ref().and_then(Host::printed) {
-            match file {
-                (file, true) => w.notice = Some(format!("Saved {file}")),
-                (file, false) => (w.notice, w.error) = (None, Some(format!("Could not make {file}"))),
-            }
-        }
+        self.printing.retain(|p| match p.try_recv() {
+            Ok(Ok(text)) => { w.notice = Some(text); false }
+            Ok(Err(text)) => { (w.notice, w.error) = (None, Some(text)); false }
+            Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
+        });
         if let Some((result, asked)) = self.sync.finished() {
             // Shows what came in.
             w.scan();
@@ -547,7 +550,7 @@ impl App {
             kit::window_edges(&ctx, &c);
         }
         if let Some(overlay) = &mut self.overlay {
-            overlay.show(&ctx, w, &self.settings, self.host.as_ref(), &self.addons, &mut actions);
+            overlay.show(&ctx, w, &self.settings, &self.addons, &mut actions);
         }
         if let Some(dialog) = &mut self.dialog {
             let around = Around { settings: &self.settings, addons: &self.addons, place: self.place.as_ref(), sync: &self.sync };
@@ -610,7 +613,7 @@ impl App {
         });
         if let Some(w) = self.workspace.as_ref().filter(|_| self.graph.is_none() && !self.vim.is_asking()) {
             let vim = Some(&self.vim).filter(|_| self.uses_vim() && w.tab().is_some_and(|t| !t.reading && !t.is_canvas()));
-            status(&ctx, vim, self.host.as_ref(), &self.sync, &c, actions);
+            status(&ctx, vim, &self.sync, &c, actions);
         }
     }
 
@@ -877,8 +880,7 @@ impl App {
                 } else if to.exists() {
                     w.error = Some(format!("{} exists already. Choose another name, or move that file away.", to.display()));
                 } else {
-                    w.notice = Some("Making the PDF file…".into());
-                    self.plugins(|h| h.pdf(&note, &to));
+                    self.print(note, to);
                 }
             }
             Action::AddonCommand(id) => {
@@ -886,7 +888,6 @@ impl App {
                     w.error = Some(format!("The add-on could not do that. {e}"));
                 }
             }
-            Action::PluginCommand(id) => self.plugins(|h| h.run(&id)),
             Action::Vault(path) => {
                 if w.save_all() {
                     self.open_vault(ctx, &path);
@@ -1209,7 +1210,6 @@ impl App {
                 let theme = if ctx.theme() == egui::Theme::Dark { Theme::Light } else { Theme::Dark };
                 Action::Settings(Settings { theme, ..self.settings.clone() })
             }
-            Command::Plugins => return self.plugins(Host::present),
             Command::Sync => {
                 if self.place.is_none() && (self.phone.is_some() || !w.root.join(".git").exists()) {
                     // Nothing is set up yet.
@@ -1218,7 +1218,6 @@ impl App {
                     return self.sync_now(false);
                 }
             }
-            Command::OpenInPlugins => return self.plugins(|h| h.open(&path)),
         };
         if matches!(next, Action::Dialog(Dialog::Settings { .. })) {
             self.bucket = bucket::Form::new(self.place.as_ref(), &w.root);
@@ -1719,10 +1718,9 @@ fn context(ui: &mut Ui, w: &Workspace, form: &mut Form, look: &Look, actions: &m
 
 /// In the corner, so that it takes no line of its own.
 #[allow(clippy::too_many_arguments)]
-fn status(ctx: &egui::Context, vim: Option<&Vim>, host: Option<&Host>, sync: &Sync, c: &theme::Colors, actions: &mut Vec<Action>) {
-    let host = host.filter(|h| !h.ended());
+fn status(ctx: &egui::Context, vim: Option<&Vim>, sync: &Sync, c: &theme::Colors, actions: &mut Vec<Action>) {
     let failed = if let Some(Err(e)) = &sync.last { Some(e) } else { None };
-    if vim.is_none() && host.is_none() && failed.is_none() && !sync.is_running() {
+    if vim.is_none() && failed.is_none() && !sync.is_running() {
         return;
     }
     egui::Area::new("status".into()).anchor(egui::Align2::RIGHT_BOTTOM, [0.0, 0.0]).order(egui::Order::Middle).show(ctx, |ui| {
@@ -1733,12 +1731,6 @@ fn status(ctx: &egui::Context, vim: Option<&Vim>, host: Option<&Host>, sync: &Sy
                 let small = |text: String, color| RichText::new(text).size(12.0).color(color);
                 if let Some(vim) = vim {
                     vim::view::mode(ui, vim, c);
-                }
-                if let Some(host) = host {
-                    let text = if host.full_access { "Plugins running with full access" } else { "Plugins running" };
-                    if ui.add(egui::Label::new(small(text.into(), c.muted)).sense(Sense::click())).clicked() {
-                        actions.push(Action::Run(Command::Plugins));
-                    }
                 }
                 if let Some(text) = sync.text() {
                     ui.label(small(text, c.muted));
@@ -2042,7 +2034,7 @@ impl Dialog {
                 Dialog::Pdf { note, to } => {
                     title(ui, "Export as PDF");
                     ui.add(egui::TextEdit::singleline(to).desired_width(f32::INFINITY).margin(FIELD)).request_focus();
-                    ui.weak("The plugin window opens for this, so that plugins can draw their parts of the note.");
+                    ui.weak("On A4 pages, as in the reading view.");
                     answer(ui, "Export", Action::Pdf(note.clone(), PathBuf::from(to.trim())));
                 }
                 Dialog::Vault => {
@@ -2092,7 +2084,6 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
         (Page::Appearance, icon::PALETTE, "Appearance"),
         (Page::Editor, icon::SQUARE_PEN, "Editor"),
         (Page::Sync, icon::REFRESH_CW, "Sync"),
-        (Page::Plugins, icon::PUZZLE, "Community plugins"),
         (Page::Addons, icon::BLOCKS, "Add-ons"),
         (Page::Keys, icon::KEYBOARD, "Hotkeys"),
     ];
@@ -2213,19 +2204,9 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                     }
                 });
             }
-            Page::Plugins => {
-                kit::setting(ui, "Plugins in this vault", "They run in a window of their own.", |ui| {
-                    if ui.button("Browse and set up").clicked() {
-                        actions.push(Action::PluginCommand("vellum:plugin-settings".into()));
-                    }
-                });
-                kit::setting(ui, "Start together with the vault", "", |ui| kit::toggle(ui, &mut plugins.start_with_vault, "Start together with the vault"));
-                let about = "Lets plugins run programs and read or change any of your files. Only turn it on if you trust every plugin in the vault. Applies when the plugin window is next started.";
-                kit::setting(ui, "Full access", about, |ui| kit::toggle(ui, &mut plugins.full_access, "Full access"));
-            }
             Page::Addons => {
                 if addons.all.is_empty() && addons.broken.is_empty() {
-                    ui.label(RichText::new("None in this vault. They go in .vellum/addons, and run without the plugin window.").color(c.muted));
+                    ui.label(RichText::new("None in this vault. They go in .vellum/addons.").color(c.muted));
                 }
                 for a in &addons.all {
                     let m = &a.manifest;
@@ -2475,7 +2456,7 @@ fn recent(w: &Workspace) -> Vec<usize> {
 }
 
 impl Overlay {
-    fn show(&mut self, ctx: &egui::Context, w: &mut Workspace, settings: &Settings, host: Option<&Host>, addons: &Addons, actions: &mut Vec<Action>) {
+    fn show(&mut self, ctx: &egui::Context, w: &mut Workspace, settings: &Settings, addons: &Addons, actions: &mut Vec<Action>) {
         let (up, down, enter, create) = ctx.input_mut(|i| {
             (
                 i.consume_key(Modifiers::NONE, Key::ArrowUp),
@@ -2531,7 +2512,7 @@ impl Overlay {
                         w.search(self.query.clone());
                     }
                 }
-                let mut items = self.items(w, settings, host, addons, ui.style());
+                let mut items = self.items(w, settings, addons, ui.style());
                 if down {
                     self.selected += 1;
                 }
@@ -2604,7 +2585,7 @@ impl Overlay {
             });
     }
 
-    fn items(&self, w: &Workspace, settings: &Settings, host: Option<&Host>, addons: &Addons, style: &egui::Style) -> Vec<Item> {
+    fn items(&self, w: &Workspace, settings: &Settings, addons: &Addons, style: &egui::Style) -> Vec<Item> {
         let words = self.query.to_lowercase();
         let folder = |path: &str| path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_owned());
         match &self.kind {
@@ -2612,9 +2593,8 @@ impl Overlay {
                 let phone = kit::phone_style(style);
                 let ours = COMMANDS.iter().filter(|c| (!phone || c.command.on_phone()) && c.command != Command::Palette && (!c.note || w.tab().is_some()) && matches(c.name, &words));
                 let ours = ours.map(|c| Item { title: c.name.to_owned(), detail: if phone { String::new() } else { c.keys(settings).to_owned() }, action: Action::Run(c.command) });
-                let theirs = host.filter(|h| !h.ended()).map(Host::commands).unwrap_or_default().into_iter().filter(|c| matches(&c.1, &words));
                 let own = addons.commands().filter(|c| matches(&c.1, &words)).map(|(id, title)| Item { title, detail: "Add-on".into(), action: Action::AddonCommand(id) });
-                ours.chain(own).chain(theirs.map(|(id, title)| Item { title, detail: "Plugin".into(), action: Action::PluginCommand(id) })).collect()
+                ours.chain(own).collect()
             }
             OverlayKind::Switcher => (if words.trim().is_empty() { recent(w) } else { w.vault.ignored.last(&w.index, fuzzy(&w.index, self.query.trim(), 50)) })
                 .into_iter()
@@ -3642,11 +3622,9 @@ mod tests {
             assert!(workspace(&h).error.as_ref().unwrap().contains(why));
             app(&mut h).workspace.as_mut().unwrap().error = None;
         }
-        assert!(app(&mut h).host.is_none());
     }
 
     #[test]
-    #[ignore = "needs a display, and vellum-plugins in PATH"]
     fn exporting_makes_a_pdf() {
         let (d, out) = (vault(), tempfile::tempdir().unwrap());
         let mut h = start(d.path());

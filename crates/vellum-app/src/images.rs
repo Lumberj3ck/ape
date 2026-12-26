@@ -79,6 +79,11 @@ impl Images {
         })
     }
 
+    /// Whether something is still being made.
+    pub fn busy(&self) -> bool {
+        self.known.values().any(|k| matches!(k.picture, Picture::Loading))
+    }
+
     fn make(&mut self, ctx: &egui::Context, path: &Path, version: i64, keep: Duration, make: impl FnOnce() -> Result<ColorImage, String> + Send + 'static) -> &Picture {
         while let Ok((path, result)) = self.receiver.try_recv() {
             let picture = match result {

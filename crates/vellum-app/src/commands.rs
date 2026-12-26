@@ -39,8 +39,6 @@ pub enum Command {
     RightPanel,
     Theme,
     ChooseTheme,
-    Plugins,
-    OpenInPlugins,
     OpenOutside,
     OpenVault,
     Split,
@@ -87,7 +85,7 @@ impl Command {
     /// Whether it makes sense on a phone, where programs and other windows are out of reach.
     pub fn on_phone(self) -> bool {
         use Command::*;
-        !matches!(self, Plugins | OpenInPlugins | Pdf | Split | NextTab | PreviousTab | Workspaces | Save)
+        !matches!(self, Pdf | Split | NextTab | PreviousTab | Workspaces | Save)
     }
 }
 
@@ -141,8 +139,6 @@ commands! {
     RightPanel "right-panel" "Toggle right sidebar" "" false;
     Theme "toggle-theme" "Switch between light and dark" "" false;
     ChooseTheme "choose-theme" "Choose theme" "" false;
-    Plugins "plugins" "Open plugin window" "Ctrl+Shift+P" false;
-    OpenInPlugins "open-in-plugins" "Open current note in plugin window" "" true;
     OpenOutside "open-outside" "Open current note in default program" "" true;
     Split "split" "Show two notes side by side" "Ctrl+\\" true;
     Find "find" "Find in current note" "Ctrl+F" true;

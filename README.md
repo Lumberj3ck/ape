@@ -6,10 +6,10 @@ A native notes app that works on Obsidian vaults: plain Markdown files in a fold
 - **`vellum`** is the app: Rust, no web engine, one file.
 - **The Android app** is the same program with a layout for phones.
 - **Sync** between devices goes through a bucket of your own, encrypted end to end.
-- The best community plugins are being rebuilt as **features of the app**, see below.
+- The best community plugins of Obsidian are being rebuilt as **features of the app**, see below.
 - **Add-ons** are Vellum's own plugins: small sandboxed WebAssembly programs inside the native app.
-- **`vellum-plugins`** runs Obsidian's community plugins themselves, in a window of its own. It is
-  meant to go away; for now PDF export needs it, and it only starts when it is used.
+
+Obsidian's own community plugins do not run here.
 
 It was made from public material: the published `obsidian.d.ts` API, the JSON Canvas
 specification, Obsidian's help pages, and the code of plugins. Obsidian's own code was not used.
@@ -18,17 +18,12 @@ publishing or selling this.
 
 ## Build and run
 
-Needs Rust 1.92, Node.js, and for plugins `libwebkit2gtk-4.1-0` on Linux.
+Needs Rust 1.92.
 
 ```sh
-cd plugin-host && npm ci --ignore-scripts && node build.js && cd ..
 cargo build --release
 target/release/vellum ~/Notes
 ```
-
-`vellum-plugins` contains the built files of `plugin-host`. After changing those, run
-`node build.js` and `touch crates/vellum-plugins/src/main.rs` before `cargo build`. Keep both
-programs in the same folder, or in `PATH`.
 
 Without a folder, `vellum` opens the vault used last. `--startup-time` prints the time to the
 first frame and exits.
@@ -67,8 +62,16 @@ There are 29 themes in Settings, Appearance, or with the command “Choose theme
 window is light and one while it is dark. The look, and all themes but Vellum Light and Vellum Dark,
 are after [MarkText](https://github.com/marktext/marktext).
 
-`Ctrl+P` lists every command. The window has no frame from the desktop: drag it by the strip along
-the top, and resize it at its edges.
+`Ctrl+P` lists every command, and new canvases, bases and the graph are opened from there. The strip on
+the left edge has only the views of the sidebar and what is done with files; pressing the view that is
+shown hides the sidebar. How far the wheel scrolls is in Settings, Editor.
+
+“Export current note as PDF” makes A4 pages like the reading view, always light, with text that can be selected,
+bookmarks for the headings, and links to the web. Properties are left out, folded callouts are open,
+and links to other notes are only text.
+
+The window has no frame from the desktop: drag it by the strip along the top, and resize it at its
+edges.
 
 ## Settings of the vault
 
@@ -135,7 +138,7 @@ Vaults are in the app's own storage, which Android deletes together with the app
 A folder that belongs to another app, such as an Obsidian vault in Documents, can be opened too;
 Android asks for access to all files then.
 
-Not on phones: Git, community plugins, PDF export, two notes side by side. There is no sync while
+Not on phones: Git, PDF export, two notes side by side. There is no sync while
 the app is closed.
 
 ## Features that came from plugins
@@ -169,28 +172,6 @@ licence once it is distributed. Without a licence, nothing may be copied.
 
 The colours of the themes are from MarkText (MIT), and notes are in Open Sans (Apache 2.0). Both
 licences are in `crates/vellum-app/fonts`.
-
-## Community plugins
-
-`Ctrl+Shift+P` opens the plugin window; its settings install and update plugins. They see a copy
-of Obsidian's interface and work on the same files as the native app.
-
-Plugins can only reach the vault and the web. The setting "full access" lets them run programs
-and use other files too. It is off by default and set for each vault; turn it on only for
-plugins you trust.
-
-The 400 most downloaded plugins were tried, out of about 12,000. Three have no program in their
-latest release. Of the other 393, without full access:
-
-| | Start | Start, and all views and commands tried gave no error |
-|--|--:|--:|
-| Sandboxed Chrome, no network | 388 | 330 |
-| The plugin window itself, no network | 387 | not tried |
-
-"No error" does not prove that a plugin does everything right, and some errors only come from the
-missing network or an empty vault. Known not to start: Memos and Telegram Sync (need full access),
-Tray and File Link (use parts of Electron that do not exist here), Remotely Secure (waits for its
-terms to be accepted), and ZotLit in the plugin window (uses syntax WebKitGTK cannot read).
 
 ## Add-ons
 
@@ -235,12 +216,11 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 | `~/.local/share/vellum/versions` | earlier versions of notes, for 14 days |
 | `~/.config/vellum/buckets.json` | how vaults are synced, with keys and password, readable only by you, not encrypted |
 | `~/.local/share/vellum/sync` | what the last sync saw, with the text of notes, for merging |
-| `~/.local/share/vellum/secrets` | secrets saved by plugins, readable only by you, not encrypted |
 
 ## Not there
 
 - Obsidian Sync and Publish, which are private services. An app for iPhones.
-- Obsidian themes and CSS snippets in the native app. The plugin window has them.
+- Obsidian's community plugins, themes and CSS snippets.
 - Several windows, slides, audio recording, a map view for Bases,
   building Bases filters from a menu (edit them as text with `Ctrl+E`).
 - Fast typing in notes near 1 MB.
@@ -250,7 +230,4 @@ cargo test --release -p vellum large_note -- --ignored --nocapture
 
 ```sh
 cargo test --workspace --no-fail-fast
-cd plugin-host && npm test                       # needs `google-chrome`
-node test/compat.js <folder of plugins>          # see the top of the file
-target/release/vellum-plugins --check --offline <vault>
 ```

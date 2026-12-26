@@ -189,8 +189,8 @@ pub fn paint(ctx: &egui::Context, settings: &Settings) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::new("colors"), [light, dark]));
 }
 
-/// Call once, before anything is drawn.
-pub fn install(ctx: &egui::Context) {
+/// What everything is written with.
+pub fn fonts() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
     let mut add = |name: &str, bytes: &'static [u8]| {
         fonts.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
@@ -226,7 +226,12 @@ pub fn install(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Name("bold".into()), strong);
     fonts.families.insert(FontFamily::Name("icons".into()), vec!["icons".into(), "inter".into()]);
     fonts.families.get_mut(&FontFamily::Monospace).unwrap().push("inter".into());
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// Call once, before anything is drawn.
+pub fn install(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     paint(ctx, &Settings::default());
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         ctx.style_mut_of(theme, |s| {

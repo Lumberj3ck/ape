@@ -16,7 +16,8 @@ mod kit;
 mod math;
 pub mod obsidian;
 mod palettes;
-mod plugins;
+#[cfg(not(target_os = "android"))]
+mod pdf;
 mod props;
 mod query;
 mod reader;

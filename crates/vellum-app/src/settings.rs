@@ -60,13 +60,10 @@ pub struct Settings {
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+/// What is chosen for one vault. The name is from when it had Obsidian's plugins, too.
 pub struct Plugins {
     /// Vellum add-ons that are on, with what they were allowed to do when turned on.
     pub addons: BTreeMap<String, Vec<String>>,
-    /// Start the plugin window together with the vault.
-    pub start_with_vault: bool,
-    /// Let plugins run programs and use files outside the vault.
-    pub full_access: bool,
     /// Minutes between automatic syncs with Git. 0 means only when asked.
     pub sync_minutes: u32,
 }

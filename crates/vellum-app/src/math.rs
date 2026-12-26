@@ -1,5 +1,4 @@
-//! Formulas as plain characters, for the native reading view. The plugin window sets them
-//! properly.
+//! Formulas as plain characters, for those that cannot be typeset.
 
 const NAMES: &[(&str, &str)] = &[
     ("alpha", "α"), ("beta", "β"), ("gamma", "γ"), ("delta", "δ"), ("epsilon", "ε"), ("varepsilon", "ε"), ("zeta", "ζ"), ("eta", "η"),

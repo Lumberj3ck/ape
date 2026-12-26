@@ -38,6 +38,14 @@ pub struct Reader {
     memory: Memory,
 }
 
+impl Memory {
+    /// Whether pictures are still on their way.
+    #[cfg(not(target_os = "android"))]
+    pub fn busy(&self) -> bool {
+        self.images.busy()
+    }
+}
+
 type Shared = Rc<Vec<Block>>;
 
 /// What drawing needs to know about everything else.
@@ -77,6 +85,17 @@ pub fn blocks(ui: &mut Ui, blocks: &[Block], env: &mut Env, memory: &mut Memory,
     ui.spacing_mut().item_spacing.y = 0.0;
     draw.blocks(ui, blocks);
     draw.click
+}
+
+/// Draws a part of a note for a PDF file, and returns where its blocks are.
+#[cfg(not(target_os = "android"))]
+pub fn page(ui: &mut Ui, all: &[Block], part: Range<usize>, env: &mut Env, memory: &mut Memory, from: Option<usize>) -> Vec<Rect> {
+    let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(Pointer::default()), whole: false, all, done: false };
+    ui.spacing_mut().item_spacing.y = 0.0;
+    part.map(|i| ui.push_id(i, |ui| ui.vertical(|ui| {
+        ui.set_width(ui.available_width());
+        draw.block(ui, &all[i], i == 0);
+    }).response.rect).inner).collect()
 }
 
 /// Fills a card with a picture or a note.
@@ -319,6 +338,10 @@ impl Draw<'_> {
                 }
                 let r = Frame::new().fill(c.code).corner_radius(8).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
+                    if kit::paper(ui) {
+                        ui.add(egui::Label::new(highlight(language, text, self.look)).selectable(false).wrap());
+                        return;
+                    }
                     egui::ScrollArea::horizontal().show(ui, |ui| {
                         ui.add(egui::Label::new(highlight(language, text, self.look)).selectable(self.over.is_none()).extend());
                     });
@@ -456,7 +479,8 @@ impl Draw<'_> {
             }
         }
         let space = ui.available_width() - PAD * 2.0 * widths.len() as f32 - 1.0;
-        fit(&mut widths, space);
+        // On paper, there is no way to see what is too wide.
+        fit(&mut widths, space, if kit::paper(ui) { 30.0 } else { 90.0 });
         widths
     }
 
@@ -532,7 +556,7 @@ impl Draw<'_> {
             _ => icon::INFO,
         };
         let id = ui.id().with("fold");
-        let open = folded.is_none_or(|f| f == self.memory.turned.contains(&id));
+        let open = folded.is_none_or(|f| f == self.memory.turned.contains(&id)) || kit::paper(ui);
         let size = self.look.size;
         let frame = Frame::new().fill(color.gamma_multiply(0.11)).corner_radius(8).inner_margin(Margin::symmetric(16, 12));
         frame.show(ui, |ui| {
@@ -715,6 +739,11 @@ impl Draw<'_> {
                 formula::paint(ui, tex, false, pos2(at.x + left, formula::baseline(row, at.y, *size)), *size, *color);
             }
         }
+        if kit::paper(ui) {
+            let all = run.links.iter().filter_map(|(range, click)| if let Click::Web(url) = click { Some((range, url)) } else { None });
+            let found: kit::Links = all.flat_map(|(range, url)| places(&galley, range).into_iter().map(move |r| (r.translate(at.to_vec2()), url.clone()))).collect();
+            ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<kit::Links>(egui::Id::new("paper")).extend(found));
+        }
         ui.painter().add(kit::boxes(ui, &galley, at, galley.size().x, &self.look.colors));
         if self.over.is_some() {
             ui.painter().galley(at, galley, self.look.colors.text);
@@ -791,7 +820,7 @@ impl Draw<'_> {
         let id = ui.id().with("query");
         let mut state = self.memory.queries.remove(&id).unwrap_or_default();
         state.update(language, source, self.index, self.from);
-        let mut whole = state.whole;
+        let mut whole = state.whole || kit::paper(ui);
         match state.result() {
             Some(Ok(Shown::Files(base))) => self.base(ui, base, None, true),
             Some(Ok(Shown::Tasks(answer))) => {
@@ -1039,8 +1068,7 @@ pub fn task_box(painter: &egui::Painter, square: Rect, state: char, c: &crate::t
 
 /// Makes columns as wide as the space, or if they need more, takes it from the widest ones. They
 /// stay wide enough to be read, even if that is too wide.
-fn fit(widths: &mut [f32], space: f32) {
-    const LEAST: f32 = 90.0;
+fn fit(widths: &mut [f32], space: f32, least: f32) {
     let sum: f32 = widths.iter().sum();
     if sum <= space {
         // Wide columns get more of the rest, but narrow ones get some too.
@@ -1052,7 +1080,7 @@ fn fit(widths: &mut [f32], space: f32) {
     }
     let mut order = widths.to_vec();
     order.sort_by(f32::total_cmp);
-    let (mut left, mut most) = (space, LEAST);
+    let (mut left, mut most) = (space, least);
     for (i, w) in order.iter().enumerate() {
         most = left / (order.len() - i) as f32;
         if *w > most {
@@ -1061,8 +1089,22 @@ fn fit(widths: &mut [f32], space: f32) {
         left -= w;
     }
     for w in widths {
-        *w = w.min(most.max(LEAST));
+        *w = w.min(most.max(least));
     }
+}
+
+/// Where some characters are, for every row that has any.
+fn places(galley: &egui::Galley, range: &Range<usize>) -> Vec<Rect> {
+    let (mut start, mut found) = (0, Vec::new());
+    for row in &galley.rows {
+        let end = start + row.glyphs.len();
+        let (from, to) = (range.start.max(start), range.end.min(end));
+        if from < to {
+            found.push(Rect::from_x_y_ranges(row.pos.x + row.x_offset((from - start).into())..=row.pos.x + row.x_offset((to - start).into()), row.rect().y_range()));
+        }
+        start += row.char_count_including_newline().0;
+    }
+    found
 }
 
 /// Where a picture goes.
@@ -1121,7 +1163,7 @@ pub fn beside(picture: &[Inline], text: &[Inline]) -> Option<Vec<Inline>> {
     (first && picture.iter().any(at_side) && picture.iter().all(|t| at_side(t) || *t == Inline::Break)).then(|| [picture, text].concat())
 }
 
-fn joined(mut blocks: Vec<Block>) -> Vec<Block> {
+pub fn joined(mut blocks: Vec<Block>) -> Vec<Block> {
     for i in (1..blocks.len()).rev() {
         if let (Block::Paragraph(a), Block::Paragraph(b)) = (&blocks[i - 1], &blocks[i])
             && let Some(both) = beside(a, b)
@@ -1288,7 +1330,7 @@ mod tests {
     #[test]
     fn columns_fill_the_space() {
         for (mut widths, space, want) in [(vec![40.0, 40.0], 300.0, vec![150.0, 150.0]), (vec![50.0, 900.0], 400.0, vec![50.0, 350.0]), (vec![500.0; 5], 300.0, vec![90.0; 5]), (vec![], 300.0, vec![])] {
-            fit(&mut widths, space);
+            fit(&mut widths, space, 90.0);
             assert_eq!(widths, want);
         }
     }

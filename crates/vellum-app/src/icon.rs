@@ -45,7 +45,6 @@ pub const BUG: char = '\u{e20c}';
 pub const QUOTE: char = '\u{e239}';
 pub const PALETTE: char = '\u{e1dd}';
 pub const KEYBOARD: char = '\u{e284}';
-pub const PUZZLE: char = '\u{e29c}';
 pub const BLOCKS: char = '\u{e4fa}';
 pub const CHEVRONS_UP_DOWN: char = '\u{e211}';
 pub const MENU: char = '\u{e115}';

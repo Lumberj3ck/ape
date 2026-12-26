@@ -137,7 +137,7 @@ pub fn show(ui: &mut Ui, source: &str, state: &mut State, place: &mut Place) -> 
                 }
             }
             let mut area = egui::ScrollArea::both().id_salt("table").auto_shrink([false, draw.place.embedded]);
-            if draw.place.embedded {
+            if draw.place.embedded && !crate::kit::paper(ui) {
                 area = area.max_height(line * EMBEDDED);
             }
             area.show_viewport(ui, |ui, seen| {
@@ -464,7 +464,7 @@ impl Draw<'_, '_> {
         let width = (wide + gap) / across - gap;
         let title = self.place.look.size * 2.0;
         let mut area = egui::ScrollArea::vertical().id_salt("cards").auto_shrink([false, self.place.embedded]);
-        if self.place.embedded {
+        if self.place.embedded && !crate::kit::paper(ui) {
             area = area.max_height(high * 2.5);
         }
         area.show_viewport(ui, |ui, seen| {
@@ -563,7 +563,7 @@ impl Draw<'_, '_> {
         let line = (self.place.look.size * 1.6).round();
         let rows: Vec<(usize, Option<usize>)> = self.table.groups.iter().enumerate().flat_map(|(g, group)| group.value.iter().map(move |_| (g, None)).chain((0..group.rows.len()).map(move |r| (g, Some(r))))).collect();
         let mut area = egui::ScrollArea::vertical().id_salt("list").auto_shrink([false, self.place.embedded]);
-        if self.place.embedded {
+        if self.place.embedded && !crate::kit::paper(ui) {
             area = area.max_height(line * EMBEDDED);
         }
         let c = self.place.look.colors;

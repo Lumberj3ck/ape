@@ -82,6 +82,7 @@ impl Search {
         if let Some(found) = self.receiver.as_ref().and_then(|r| r.try_recv().ok()) {
             (self.found, self.receiver) = (Some(found), None);
         }
+        self.whole |= crate::kit::paper(ui);
         let (c, size) = (&look.colors, look.size);
         let mut chosen = None;
         egui::Frame::new().stroke(egui::Stroke::new(1.0, c.line)).corner_radius(8).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {

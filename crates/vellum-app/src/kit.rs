@@ -19,6 +19,14 @@ pub fn phone_style(style: &egui::Style) -> bool {
     style.spacing.interact_size.y > 35.0
 }
 
+/// Whether this is drawn for a PDF file, where nothing can be opened or scrolled.
+pub fn paper(ui: &Ui) -> bool {
+    ui.ctx().data(|d| d.get_temp::<Links>(egui::Id::new("paper")).is_some())
+}
+
+/// Where links to the web are on paper.
+pub type Links = Vec<(Rect, String)>;
+
 pub fn row(ui: &Ui) -> f32 {
     if phone(ui) { 44.0 } else { ROW }
 }
