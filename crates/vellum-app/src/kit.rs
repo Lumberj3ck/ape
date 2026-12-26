@@ -132,7 +132,8 @@ pub fn empty(ui: &mut Ui, text: &str) {
 
 pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     let c = colors(ui);
-    let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 21.0), Sense::click());
+    let scale = if phone(ui) { 1.25 } else { 1.0 };
+    let (rect, mut response) = ui.allocate_exact_size(vec2(38.0, 21.0) * scale, Sense::click());
     if response.clicked() {
         *on = !*on;
         response.mark_changed();
@@ -140,9 +141,9 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, name));
     let t = ui.ctx().animate_bool_responsive(response.id, *on);
     let off = if response.hovered() { c.dim } else { c.dim.gamma_multiply(0.6) };
-    ui.painter().rect_filled(rect, 10.5, off.lerp_to_gamma(c.accent, t));
-    let x = egui::lerp(rect.left() + 10.5..=rect.right() - 10.5, t);
-    ui.painter().circle_filled(pos2(x, rect.center().y), 7.5, Color32::WHITE);
+    ui.painter().rect_filled(rect, 10.5 * scale, off.lerp_to_gamma(c.accent, t));
+    let x = egui::lerp(rect.left() + 10.5 * scale..=rect.right() - 10.5 * scale, t);
+    ui.painter().circle_filled(pos2(x, rect.center().y), 7.5 * scale, Color32::WHITE);
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -210,11 +211,12 @@ pub fn own(ui: &mut Ui, value: &mut Option<bool>, vault: bool, name: &str) -> Re
 /// A setting: what it is on the left, and what changes it on the right.
 pub fn setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
     let c = colors(ui);
-    ui.add_space(9.0);
+    let more = if phone(ui) { 1.5 } else { 0.0 };
+    ui.add_space(9.0 + 3.0 * more);
     let space = ui.available_rect_before_wrap();
     let font = |size| FontId::proportional(size);
-    let title = ui.painter().layout(name.to_owned(), font(14.0), c.text, space.width() * 0.62);
-    let about = (!about.is_empty()).then(|| ui.painter().layout(about.to_owned(), font(12.0), c.dim, space.width() * 0.52));
+    let title = ui.painter().layout(name.to_owned(), font(14.0 + more), c.text, space.width() * 0.62);
+    let about = (!about.is_empty()).then(|| ui.painter().layout(about.to_owned(), font(12.0 + more), c.dim, space.width() * if phone(ui) { 0.76 } else { 0.52 }));
     let high = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y + 4.0);
     // What changes it is in the middle of its text, however long that is.
     let (rect, _) = ui.allocate_exact_size(vec2(space.width(), high.max(28.0)), Sense::hover());
@@ -225,7 +227,7 @@ pub fn setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mu
         ui.painter().galley(below, about, c.dim);
     }
     let inner = control(&mut ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center))));
-    ui.add_space(9.0);
+    ui.add_space(9.0 + 3.0 * more);
     line(ui);
     inner
 }
@@ -233,6 +235,34 @@ pub fn setting<R>(ui: &mut Ui, name: &str, about: &str, control: impl FnOnce(&mu
 pub fn line(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(rect.x_range(), rect.center().y, Stroke::new(1.0, colors(ui).line));
+}
+
+/// One of a few things, side by side in a box.
+pub fn segments<T: Copy + PartialEq>(ui: &mut Ui, all: &[(T, &str)], now: &mut T) {
+    let c = colors(ui);
+    let (high, size, pad) = if phone(ui) { (40.0, 14.5, 16.0) } else { (28.0, 13.0, 12.0) };
+    let texts: Vec<_> = all.iter().map(|(_, name)| ui.painter().layout_no_wrap((*name).to_owned(), FontId::proportional(size), c.text)).collect();
+    let full = texts.iter().map(|t| t.size().x + 2.0 * pad).sum::<f32>();
+    // They fill the line on a phone.
+    let wide = if phone(ui) { ui.available_width() } else { full + 6.0 };
+    let more = (wide - 6.0 - full) / all.len() as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(wide, high), Sense::hover());
+    ui.painter().rect_filled(rect, high * 0.3, c.hover);
+    let mut left = rect.left() + 3.0;
+    for ((value, name), text) in all.iter().zip(texts) {
+        let part = Rect::from_min_size(pos2(left, rect.top() + 3.0), vec2(text.size().x + 2.0 * pad + more, high - 6.0));
+        left = part.right();
+        let response = ui.interact(part, ui.id().with(("segment", *name)), Sense::click());
+        let on = *now == *value;
+        response.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, *name));
+        if on {
+            ui.painter().rect_filled(part, high * 0.23, c.accent.gamma_multiply(0.2));
+        }
+        ui.painter().galley_with_override_text_color(part.center() - text.size() / 2.0, text, if on { c.accent } else if response.hovered() { c.bright } else { c.muted });
+        if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            *now = *value;
+        }
+    }
 }
 
 /// The button that does what a dialog is for.

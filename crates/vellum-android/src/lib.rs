@@ -80,6 +80,7 @@ fn hear(vm: &JavaVM, activity: &Global<JObject<'static>>, ask: Ask) {
         Ask::Dark(on) => ("dark", String::new(), [yes(on), 0, 0, 0]),
         Ask::Leave => ("leave", String::new(), [0; 4]),
         Ask::Access => ("access", String::new(), [0; 4]),
+        Ask::Held => ("held", String::new(), [0; 4]),
     };
     let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let (what, text) = (env.new_string(what)?, env.new_string(&text)?);

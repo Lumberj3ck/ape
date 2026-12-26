@@ -64,7 +64,7 @@ enum State {
     Scroll { last: Pos2, time: f64, speed: Vec2 },
     /// The toolkit sees it as a pressed mouse button.
     Direct,
-    Swipe,
+    Swipe { last: Pos2, time: f64, speed: f32 },
     /// A word was selected, and moving on selects more.
     Selecting,
     /// Nothing more comes of it.
@@ -92,6 +92,14 @@ fn wheel(delta: Vec2) -> Event {
 }
 
 impl Touches {
+    /// How far a finger that goes sideways is from where it began.
+    pub fn sideways(&self) -> Option<f32> {
+        match (&self.state, self.first) {
+            (State::Swipe { last, .. }, Some((_, at))) => Some(last.x - at.x),
+            _ => None,
+        }
+    }
+
     pub fn swiped(&mut self) -> Option<Swipe> {
         self.swipe.take()
     }
@@ -138,9 +146,10 @@ impl Touches {
                         }
                         // The pointer stays, since what is under it scrolls.
                         State::Scroll { speed, time, .. } if speed.length() > 80.0 && now - time < 0.06 => self.fling = Some((speed, now)),
-                        State::Swipe => {
+                        State::Swipe { speed, .. } => {
                             let way = t.at.x - at.x;
-                            if way.abs() > 50.0 {
+                            // One that goes back again at the end means nothing.
+                            if way.abs() > 50.0 && speed * way.signum() > -200.0 || way.abs() > 20.0 && speed * way.signum() > 700.0 {
                                 self.swipe = Some(if way > 0.0 { Swipe::Right } else { Swipe::Left });
                             }
                             out.push(Event::PointerGone);
@@ -190,7 +199,7 @@ impl Touches {
                     out.push(wheel(way));
                     State::Scroll { last: to, time: now, speed: Vec2::ZERO }
                 } else if zones.swipe.as_ref().is_some_and(inside) {
-                    State::Swipe
+                    State::Swipe { last: to, time: now, speed: 0.0 }
                 } else {
                     out.extend([button(at, PointerButton::Primary, true, Modifiers::NONE), Event::PointerMoved(to)]);
                     State::Direct
@@ -202,6 +211,14 @@ impl Touches {
                 let passed = (now - *time) as f32;
                 if passed > 0.0 {
                     *speed = *speed * 0.4 + step / passed.max(0.004) * 0.6;
+                    *time = now;
+                }
+                *last = to;
+            }
+            State::Swipe { last, time, speed } => {
+                let passed = (now - *time) as f32;
+                if passed > 0.0 {
+                    *speed = *speed * 0.4 + (to.x - last.x) / passed.max(0.004) * 0.6;
                     *time = now;
                 }
                 *last = to;

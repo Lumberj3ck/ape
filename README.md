@@ -117,10 +117,11 @@ shows a code for the camera of the phone, with everything but the password.
 
 ## Android
 
-Files on the left, properties and backlinks on the right: swipe, or use the buttons. Above the
-keyboard are undo, links, checkboxes, indenting and formatting. Hold a word to select it, and a
-file for its menu. Sharing text or a picture with Vellum adds it to today's note, and holding the
-app's icon offers a new note or a line for today.
+Files on the left, properties and backlinks on the right: swipe, or use the buttons. Below are the
+search, today's note, a new note, all commands and the open notes. Menus come up from below and go
+away when they are pulled down. Above the keyboard are undo, links, checkboxes, indenting and
+formatting. Hold a word to select it, and a file for its menu. Sharing text or a picture with Vellum
+adds it to today's note, and holding the app's icon offers a new note or a line for today.
 
 Vaults are in the app's own storage, which Android deletes together with the app, so set up sync.
 A folder that belongs to another app, such as an Obsidian vault in Documents, can be opened too;

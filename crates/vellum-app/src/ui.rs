@@ -1,4 +1,5 @@
 mod phone;
+mod sheet;
 
 pub use phone::{Ask, Edit, Field, Message, Phone, keep_in_sight, secret};
 
@@ -11,6 +12,7 @@ use crate::graph::Graph;
 use crate::images::is_picture;
 use crate::kit::{self, Row};
 use crate::icon;
+use sheet::Sheet;
 use crate::obsidian::{self, Obsidian, Wanted};
 use crate::plugins::Host;
 use crate::bucket::{self, Chosen, Place};
@@ -169,6 +171,7 @@ enum Action {
     Outside(String),
     Overlay(OverlayKind),
     Dialog(Dialog),
+    Sheet(Sheet),
     Rename(String, String),
     Trash(String),
     Folder(String),
@@ -797,6 +800,12 @@ impl App {
                 return;
             }
             Action::Dialog(dialog) => return self.dialog = Some(dialog),
+            Action::Sheet(sheet) => {
+                if let Some(phone) = &mut self.phone {
+                    phone.sheets.open = Some(sheet);
+                }
+                return;
+            }
             Action::Rename(from, to) => w.rename(&from, &to),
             Action::Trash(path) => w.trash(&path),
             Action::Folder(name) => w.create_folder(&name),
@@ -1424,7 +1433,8 @@ fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
                 Some((name, end)) if open.is_none() && path.ends_with(&row.name) && end.len() < 7 => (name, end.to_uppercase()),
                 _ => (row.name.as_str(), String::new()),
             };
-            let response = Row { title, depth: row.depth, open, right: &kind, selected, ..Row::default() }.show(ui);
+            let sign = kit::phone(ui).then_some(if open.is_some() { icon::FOLDER } else { icon::FILE_TEXT });
+            let response = Row { title, depth: row.depth, open, icon: sign, right: &kind, selected, ..Row::default() }.show(ui);
             response.dnd_set_drag_payload(path.clone());
             let folder = matches!(row.kind, RowKind::Folder { .. });
             if folder {
@@ -1432,6 +1442,12 @@ fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
             }
             if response.clicked() {
                 actions.push(if folder { Action::Toggle(path.clone()) } else { self::open(w, path) });
+            }
+            if kit::phone(ui) {
+                if response.secondary_clicked() {
+                    actions.push(Action::Sheet(Sheet::File { path: path.clone(), folder }));
+                }
+                continue;
             }
             response.context_menu(|ui| {
                 let mut item = |name: &str, action: Action| {
@@ -1738,7 +1754,7 @@ fn toast(ctx: &egui::Context, w: &mut Workspace, last: &mut (String, f64), c: &t
 }
 
 /// What can be done with a note.
-fn more_menu(ui: &mut Ui, split: bool, phone: bool, run: &mut dyn FnMut(Command)) {
+fn more_menu(ui: &mut Ui, split: bool, run: &mut dyn FnMut(Command)) {
     let more = kit::button(ui, icon::ELLIPSIS_VERTICAL, "More", false);
     egui::Popup::menu(&more).show(|ui| {
         ui.set_min_width(210.0);
@@ -1752,7 +1768,7 @@ fn more_menu(ui: &mut Ui, split: bool, phone: bool, run: &mut dyn FnMut(Command)
             if n > 0 {
                 ui.separator();
             }
-            for (name, command) in group.iter().filter(|i| !phone || i.1.on_phone()) {
+            for (name, command) in *group {
                 if ui.button(*name).clicked() {
                     run(*command);
                 }
@@ -1777,7 +1793,7 @@ fn view_header(ui: &mut Ui, tab: &crate::workspace::Tab, i: usize, active: bool,
     }
     let mut right = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::right_to_left(Align::Center)));
     right.spacing_mut().item_spacing.x = 2.0;
-    more_menu(&mut right, split, false, &mut run);
+    more_menu(&mut right, split, &mut run);
     if !tab.is_canvas() {
         let (icon, name) = if tab.reading { (icon::SQUARE_PEN, "Edit (Ctrl+E)") } else { (icon::BOOK_OPEN, "Read (Ctrl+E)") };
         if kit::button(&mut right, icon, name, false).clicked() {
@@ -1922,7 +1938,14 @@ impl Dialog {
         // Escape belongs to the field that waits for keys.
         let capturing = matches!(self, Dialog::Settings { capture: Some(_), .. });
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
-        let modal = egui::Modal::new(egui::Id::new("dialog")).show(ctx, |ui| {
+        let mut modal = egui::Modal::new(egui::Id::new("dialog"));
+        if kit::phone_style(&ctx.global_style()) && matches!(self, Dialog::Settings { .. }) {
+            // A page of its own, from the top of the screen.
+            let area = egui::Modal::default_area(egui::Id::new("dialog")).anchor(egui::Align2::CENTER_TOP, [0.0, 0.0]);
+            let frame = egui::Frame::new().fill(theme::now(ctx).panel).inner_margin(egui::Margin { left: 18, right: 18, top: 12, bottom: 4 });
+            modal = modal.area(area).frame(frame).backdrop_color(egui::Color32::TRANSPARENT);
+        }
+        let modal = modal.show(ctx, |ui| {
             let mut answer = |ui: &mut Ui, name: &str, action: Action| {
                 ui.add_space(14.0);
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), egui::Layout::right_to_left(Align::Center), |ui| {
@@ -2042,8 +2065,8 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     let phone = kit::phone(ui);
     let window = ui.ctx().content_rect().size();
     // Below it is the button that pastes.
-    let below = if phone && ui.memory(|m| m.focused().is_some()) { 92.0 } else { 0.0 };
-    let size = if phone { window - egui::vec2(28.0, 28.0 + below) } else { egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0)) };
+    let below = if phone && ui.memory(|m| m.focused().is_some()) { 46.0 } else { 0.0 };
+    let size = if phone { window - egui::vec2(36.0, 16.0 + below) } else { egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0)) };
     let (all, _) = ui.allocate_exact_size(size, Sense::hover());
     let body = if phone {
         all
@@ -2075,11 +2098,8 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
         });
     });
     if phone {
-        ui.horizontal(|ui| {
-            for (at, _, name) in &names[..3] {
-                ui.selectable_value(page, *at, *name);
-            }
-        });
+        ui.add_space(4.0);
+        kit::segments(ui, &[0, 1, 2].map(|i| (names[i].0, names[i].2)), page);
     }
     ui.add_space(6.0);
     if *page == Page::Keys {
@@ -2088,14 +2108,12 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     }
     let mut plugins = new.plugins.get(&w.root).cloned().unwrap_or_default();
     egui::ScrollArea::vertical().id_salt(*page as u8).auto_shrink(false).show(ui, |ui| {
-        ui.set_width(ui.available_width() - 12.0);
+        ui.set_width(ui.available_width() - if phone { 0.0 } else { 12.0 });
         ui.spacing_mut().item_spacing.y = 0.0;
         match page {
             Page::Appearance => {
                 kit::wide_setting(ui, "Colours", "", |ui| {
-                    for (theme, name) in [(Theme::System, if phone { "Automatic" } else { "Same as the desktop" }), (Theme::Light, "Light"), (Theme::Dark, "Dark")] {
-                        ui.selectable_value(&mut new.theme, theme, name);
-                    }
+                    kit::segments(ui, &[(Theme::System, if phone { "Automatic" } else { "Same as the desktop" }), (Theme::Light, "Light"), (Theme::Dark, "Dark")], &mut new.theme);
                 });
                 kit::wide_setting(ui, "Accent", "Of links and everything that is on or chosen.", |ui| accents(ui, &mut new));
                 kit::wide_setting(ui, "Text size", "Of notes, both while reading and editing.", |ui| {
@@ -2292,9 +2310,10 @@ struct Item {
 
 /// A line in the palette, the switcher or the search.
 fn result(ui: &mut Ui, item: &Item, selected: bool, kind: &OverlayKind, c: &theme::Colors) -> egui::Response {
-    // What was found in a note is worth a line of its own.
-    let two = *kind == OverlayKind::Search;
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), kit::row(ui).max(if two { 46.0 } else { 32.0 })), Sense::click());
+    // What was found in a note is worth a line of its own, and phones have no room next to a name.
+    let phone = kit::phone(ui);
+    let two = *kind == OverlayKind::Search || phone && !item.detail.is_empty();
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), if phone { 54.0 } else if two { 46.0 } else { 32.0 }), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, format!("{} {}", item.title, item.detail)));
     if !ui.is_rect_visible(rect) {
         return response;
@@ -2302,9 +2321,13 @@ fn result(ui: &mut Ui, item: &Item, selected: bool, kind: &OverlayKind, c: &them
     if selected || response.hovered() {
         ui.painter().rect_filled(rect, 6.0, if selected { c.active } else { c.hover });
     }
-    let (left, mut right) = (rect.left() + 10.0, rect.right() - 10.0);
+    let (mut left, mut right) = (rect.left() + 10.0, rect.right() - 10.0);
     let color = if selected { c.bright } else { c.text };
-    let small = egui::FontId::proportional(12.0);
+    let (small, size) = if phone { (egui::FontId::proportional(13.0), 15.5) } else { (egui::FontId::proportional(12.0), 14.0) };
+    if phone && matches!(kind, OverlayKind::Switcher | OverlayKind::Search | OverlayKind::Tag(_) | OverlayKind::Template) {
+        ui.painter().text(egui::pos2(left + 12.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::FILE_TEXT, kit::icon_font(19.0), c.dim);
+        left += 36.0;
+    }
     if !two && !item.detail.is_empty() {
         right = if *kind == OverlayKind::Palette {
             kit::keys(ui, egui::pos2(right, rect.center().y), &item.detail)
@@ -2315,12 +2338,13 @@ fn result(ui: &mut Ui, item: &Item, selected: bool, kind: &OverlayKind, c: &them
             at
         } - 12.0;
     }
-    let title = kit::galley(ui, &item.title, egui::FontId::proportional(14.0), color, right - left);
-    let y = if two { rect.top() + 5.0 } else { rect.center().y - title.size().y / 2.0 };
+    let title = kit::galley(ui, &item.title, egui::FontId::proportional(size), color, right - left);
+    let edge = if phone { 8.0 } else { 5.0 };
+    let y = if two { rect.top() + edge } else { rect.center().y - title.size().y / 2.0 };
     ui.painter().galley(egui::pos2(left, y), title, color);
     if two {
         let text = kit::galley(ui, item.detail.trim(), small, c.muted, right - left);
-        ui.painter().galley(egui::pos2(left, rect.bottom() - 5.0 - text.size().y), text, c.muted);
+        ui.painter().galley(egui::pos2(left, rect.bottom() - edge - text.size().y), text, c.muted);
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -2347,15 +2371,19 @@ impl Overlay {
         });
         let screen = ctx.content_rect().size();
         let phone = kit::phone_style(&ctx.global_style());
-        let (top, height) = if phone { (8.0, screen.y - 120.0) } else { (72.0, 380.0) };
-        let width = (screen.x - if phone { 16.0 } else { 40.0 }).min(640.0);
+        let typing = phone && ctx.memory(|m| m.focused().is_some());
+        let (top, height) = if phone { (0.0, screen.y - 76.0 - if typing { 46.0 } else { 0.0 }) } else { (72.0, 380.0) };
+        let width = if phone { screen.x } else { (screen.x - 40.0).min(640.0) };
         let c = theme::now(ctx);
+        // On a phone, it is a page of its own.
+        let frame = if phone { egui::Frame::new().fill(c.panel) } else { egui::Frame::window(&ctx.global_style()).inner_margin(0) };
+        let mut back = false;
         egui::Window::new("overlay")
             .title_bar(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, [0.0, top])
-            .frame(egui::Frame::window(&ctx.global_style()).inner_margin(0))
-            .fixed_size([width, height + 80.0])
+            .frame(frame)
+            .fixed_size([width, height + if phone { 76.0 } else { 80.0 }])
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let hint = match &self.kind {
@@ -2368,7 +2396,17 @@ impl Overlay {
                     OverlayKind::Tag(tag) => &format!("Notes with #{tag}…"),
                 };
                 let field = egui::TextEdit::singleline(&mut self.query).hint_text(hint).desired_width(f32::INFINITY).font(egui::FontId::proportional(16.0));
-                let input = ui.add(field.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 14))));
+                let input = if phone {
+                    ui.horizontal(|ui| {
+                        ui.set_height(56.0);
+                        ui.add_space(4.0);
+                        back = kit::button(ui, icon::ARROW_LEFT, "Back", false).clicked();
+                        ui.add(field.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 14))))
+                    })
+                    .inner
+                } else {
+                    ui.add(field.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 14))))
+                };
                 kit::line(ui);
                 input.request_focus();
                 if input.changed() {
@@ -2394,7 +2432,7 @@ impl Overlay {
                     ui.add_space(10.0);
                 };
                 egui::Frame::new().inner_margin(8).show(ui, |ui| {
-                    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(height).auto_shrink([true, !phone]).show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         for (i, item) in items.iter().enumerate() {
                             let row = result(ui, item, i == self.selected, &self.kind, &c);
@@ -2440,7 +2478,9 @@ impl Overlay {
                         });
                     });
                 }
-                if can_create && (make || create || enter && items.is_empty()) {
+                if back {
+                    actions.push(Action::Dismiss);
+                } else if can_create && (make || create || enter && items.is_empty()) {
                     actions.push(Action::Create(name.to_owned()));
                 } else if let Some(i) = chosen {
                     actions.push(items.swap_remove(i).action);
@@ -4227,6 +4267,11 @@ mod tests {
         p.say.send(Message::Touch(crate::touch::Touch { id: 1, phase: egui::TouchPhase::End, at })).unwrap();
         p.frames(5);
         assert!(p.h.query_by_label("Rename or move…").is_some());
+        assert_eq!(p.asked.borrow().iter().filter(|a| **a == Ask::Held).count(), 1);
+        // Back leads to the list again, and then to the note.
+        p.say(Message::Back);
+        p.frames(30);
+        assert!(p.h.query_by_label("Close menu").is_none() && p.h.query_by_label("Close sidebar").is_some());
         p.say(Message::Back);
         p.frames(20);
         assert!(p.h.query_by_label("Close sidebar").is_none());
@@ -4238,6 +4283,66 @@ mod tests {
         // Things that need a computer are not offered.
         p.tap("All commands");
         assert!(p.h.query_all_by_label_contains("PDF").next().is_none());
+    }
+
+    #[test]
+    fn sheets_come_up_from_below() {
+        let v = vault();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        for name in ["Projects/Garden.md", "Welcome.md"] {
+            app(&mut p.h).workspace.as_mut().unwrap().open(name, None);
+        }
+        p.frames(3);
+        let up = |p: &Handset| p.h.query_by_label("Close menu").is_some();
+        // The whole of it can be reached: it is as high as what is in it.
+        p.tap("More");
+        p.frames(30);
+        assert!(up(&p));
+        let bottom = p.h.get_by_label("Move to trash…").rect().bottom();
+        assert!(bottom > 700.0 && bottom < 892.0, "{bottom}");
+        // It is pulled down, and a short pull leaves it.
+        let top = p.h.get_by_label("Find").rect().top() - 50.0;
+        p.finger(&[(206.0, top), (206.0, top + 20.0), (206.0, top + 40.0), (206.0, top + 40.0)]);
+        p.frames(30);
+        assert!(up(&p));
+        p.finger(&[(206.0, top), (206.0, top + 60.0), (206.0, top + 160.0), (206.0, top + 160.0)]);
+        p.frames(30);
+        assert!(!up(&p));
+        // By its title too.
+        p.tap("More");
+        p.frames(30);
+        let title = p.h.get_by_label("Find").rect().top() - 25.0;
+        p.finger(&[(206.0, title), (206.0, title + 60.0), (206.0, title + 160.0), (206.0, title + 160.0)]);
+        p.frames(30);
+        assert!(!up(&p));
+        // Notes are changed and closed.
+        let count = workspace(&p.h).tabs.len();
+        p.tap("Open notes");
+        p.frames(30);
+        p.tap("Garden");
+        p.frames(30);
+        assert!(!up(&p));
+        assert_eq!(workspace(&p.h).tab().unwrap().path, "Projects/Garden.md");
+        p.tap("Open notes");
+        p.frames(30);
+        p.tap("Close Garden");
+        p.frames(10);
+        assert_eq!(workspace(&p.h).tabs.len(), count - 1);
+        assert!(up(&p), "others may be closed too");
+        p.say(Message::Back);
+        p.frames(30);
+        assert!(!up(&p));
+        // Next to it is as good as Back.
+        p.tap("More");
+        p.frames(30);
+        p.finger(&[(206.0, 40.0), (206.0, 40.0)]);
+        p.frames(30);
+        assert!(!up(&p));
+        // The sidebar goes with the finger, and back if it was not far.
+        p.finger(&[(100.0, 500.0), (125.0, 500.0), (150.0, 500.0), (110.0, 500.0), (110.0, 500.0)]);
+        p.frames(30);
+        assert!(p.h.query_by_label("Close sidebar").is_none());
     }
 
     #[test]
@@ -4261,6 +4366,12 @@ mod tests {
         p.tap("Files and more");
         p.frames(20);
         shot(&mut p, "files");
+        let ctx = p.h.ctx.clone();
+        app(&mut p.h).apply(&ctx, Action::Sheet(Sheet::File { path: "Projects".into(), folder: true }));
+        p.frames(30);
+        shot(&mut p, "hold");
+        p.say(Message::Back);
+        p.frames(30);
         p.aside(400.0);
         p.finger(&[(200.0, 170.0), (200.0, 170.0)]);
         p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 320.0, keyboard: true });
@@ -4281,6 +4392,28 @@ mod tests {
         shot(&mut p, "settings");
         p.say(Message::Back);
         p.tap("More");
+        p.frames(30);
         shot(&mut p, "menu");
+        p.say(Message::Back);
+        p.frames(30);
+        app(&mut p.h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
+        app(&mut p.h).workspace.as_mut().unwrap().open("Welcome.md", None);
+        p.frames(3);
+        p.tap("Open notes");
+        p.frames(30);
+        shot(&mut p, "tabs");
+        p.say(Message::Back);
+        p.frames(30);
+        // Half way open.
+        for (i, x) in [100.0, 130.0, 200.0, 280.0].into_iter().enumerate() {
+            let phase = if i == 0 { egui::TouchPhase::Start } else { egui::TouchPhase::Move };
+            p.say.send(Message::Touch(crate::touch::Touch { id: 1, phase, at: egui::pos2(x, 500.0) })).unwrap();
+            p.frames(1);
+        }
+        p.frames(2);
+        shot(&mut p, "drawer");
+        app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Editor, filter: String::new(), capture: None });
+        p.frames(30);
+        shot(&mut p, "editor");
     }
 }

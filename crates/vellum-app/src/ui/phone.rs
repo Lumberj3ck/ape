@@ -4,6 +4,7 @@
 //! tried on a computer.
 
 use super::*;
+use super::sheet::{Sheet, Sheets, approach};
 use crate::touch::{self, Swipe, Touch, Touches};
 use eframe::egui::text::{CCursor, CCursorRange};
 use eframe::egui::epaint::MarginF32;
@@ -50,6 +51,8 @@ pub enum Ask {
     /// To show the app that was there before.
     Leave,
     Access,
+    /// A finger was held long enough, which is felt.
+    Held,
 }
 
 /// A change by the keyboard: characters are counted from the start and the end of the old
@@ -277,6 +280,9 @@ pub struct Phone {
     /// Keys to press in the next frame.
     keys: Vec<Event>,
     pub(super) drawer: Option<Drawer>,
+    /// The one that is on the screen, and how much of it.
+    drawn: (Drawer, f32),
+    pub(super) sheets: Sheets,
     /// Whether the keyboard was asked for, and whether it is there.
     keyboard: (bool, bool),
     /// When the keyboard went away by itself. Sometimes it comes back at once.
@@ -304,6 +310,8 @@ impl Phone {
             typing: Typing::default(),
             keys: Vec::new(),
             drawer: None,
+            drawn: (Drawer::Left, 0.0),
+            sheets: Sheets::default(),
             keyboard: (false, false),
             closed: None,
             idle: None,
@@ -371,6 +379,9 @@ impl Phone {
             std::mem::swap(&mut self.held, &mut touches);
         }
         self.touches.apply(ctx, raw, &touches);
+        if raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Secondary, pressed: true, .. })) {
+            self.ask(Ask::Held);
+        }
     }
 
     /// Passes on what a frame led to.
@@ -544,7 +555,8 @@ impl App {
         let phone = self.phone.as_mut().unwrap();
         if self.overlay.is_some() || self.dialog.is_some() {
             actions.push(Action::Dismiss);
-        } else if phone.drawer.take().is_some() {
+        } else if phone.sheets.open.take().is_some() || phone.drawer.take().is_some() {
+            // That was it.
         } else if self.graph.is_some() {
             self.graph = None;
         } else if self.find.shown {
@@ -571,13 +583,16 @@ impl App {
         let c = look.colors;
         let screen = ctx.content_rect();
         let covered = self.overlay.is_some() || self.dialog.is_some();
-        let drawer = self.phone.as_ref().unwrap().drawer;
+        // These fill the screen.
+        let page = self.overlay.is_some() || matches!(self.dialog, Some(Dialog::Settings { .. }));
+        let phone = self.phone.as_ref().unwrap();
+        let (drawer, drawn, sheet) = (phone.drawer, phone.drawn.1, phone.sheets.is_shown());
         let (graph, canvas) = (self.graph.is_some(), self.workspace.as_ref().and_then(|w| w.tab()).is_some_and(|t| t.is_canvas()));
-        touch::begin(&ctx, Some(screen).filter(|_| !covered && (drawer.is_some() || !graph && !canvas)));
+        touch::begin(&ctx, Some(screen).filter(|_| !covered && !sheet && (drawer.is_some() || !graph && !canvas)));
         // Behind the edges as well, up to the end of the screen.
-        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, c.side);
+        ui.painter().rect_filled(ctx.viewport_rect(), 0.0, if page { c.panel } else { c.side });
         // What covers the app leaves out the edges, which have to look as dark.
-        let shade = if covered { 100.0 } else { 110.0 * ctx.animate_bool_with_time(Id::new("edges"), drawer.is_some(), 0.16) };
+        let shade = if page { 0.0 } else if covered { 100.0 } else { 110.0 * drawn };
         ui.painter().rect_filled(ctx.viewport_rect(), 0.0, egui::Color32::from_black_alpha(shade as u8));
         // The toolkit leaves the edges to the app.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(screen));
@@ -592,7 +607,7 @@ impl App {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c.panel)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            if !covered && drawer.is_none() {
+            if !covered && !sheet && drawer.is_none() {
                 if graph || canvas {
                     touch::direct(ui, ui.max_rect());
                 } else {
@@ -608,6 +623,7 @@ impl App {
             self.paste_button(&ctx);
         }
         self.drawer(&ctx, screen, look, actions);
+        self.sheet(&ctx, screen, look, actions);
     }
 
     fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -621,8 +637,9 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if let Some(tab) = w.tab().filter(|_| self.graph.is_none()) {
-                    let active = w.active;
-                    more_menu(ui, false, true, &mut |command| actions.extend([Action::Activate(active), Action::Run(command)]));
+                    if kit::button(ui, icon::ELLIPSIS_VERTICAL, "More", false).clicked() {
+                        self.phone.as_mut().unwrap().sheets.open = Some(Sheet::Note);
+                    }
                     if !tab.is_canvas() {
                         let (icon, name) = if tab.reading { (icon::SQUARE_PEN, "Edit") } else { (icon::BOOK_OPEN, "Read") };
                         if kit::button(ui, icon, name, false).clicked() {
@@ -641,9 +658,15 @@ impl App {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
                 let dirty = w.tab().is_some_and(|t| t.dirty);
                 let text = kit::galley(ui, title, theme::bold(16.0), c.bright, rect.width() - 24.0);
-                ui.painter().galley(pos2(rect.left() + 6.0, rect.center().y - text.size().y / 2.0), text.clone(), c.bright);
+                let folder = w.tab().filter(|_| self.graph.is_none()).and_then(|t| t.path.rsplit_once('/')).map_or("", |p| p.0);
+                let lift = if folder.is_empty() { 0.0 } else { 8.0 };
+                ui.painter().galley(pos2(rect.left() + 6.0, rect.center().y - text.size().y / 2.0 - lift), text.clone(), c.bright);
+                if !folder.is_empty() {
+                    let folder = kit::galley(ui, folder, egui::FontId::proportional(12.0), c.dim, rect.width() - 24.0);
+                    ui.painter().galley(pos2(rect.left() + 6.0, rect.center().y + 3.0), folder, c.dim);
+                }
                 if dirty {
-                    ui.painter().circle_filled(pos2(rect.left() + 16.0 + text.size().x, rect.center().y), 3.0, c.dim);
+                    ui.painter().circle_filled(pos2(rect.left() + 16.0 + text.size().x, rect.center().y - lift), 3.0, c.dim);
                 }
                 response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Go to another note than {title}")));
                 if response.clicked() {
@@ -670,6 +693,17 @@ impl App {
             let place = Rect::from_center_size(pos2(space.left() + wide * (n as f32 + 0.5), space.center().y), vec2(42.0, 42.0));
             let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(place).id_salt(n));
             if let Some((icon, name, command)) = items.get(n) {
+                if *command == Command::NewNote {
+                    // What is done most is the easiest to find.
+                    let (rect, response) = ui.allocate_exact_size(place.size(), Sense::click());
+                    ui.painter().rect_filled(Rect::from_center_size(rect.center(), vec2(50.0, 36.0)), 12.0, c.accent.gamma_multiply(if response.hovered() { 0.32 } else { 0.18 }));
+                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, kit::icon_font(22.0), c.accent);
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
+                    if response.clicked() {
+                        actions.push(Action::Run(*command));
+                    }
+                    continue;
+                }
                 if kit::button(ui, *icon, name, false).clicked() {
                     actions.push(Action::Run(*command));
                 }
@@ -680,28 +714,9 @@ impl App {
             ui.painter().rect_stroke(square, 5.0, egui::Stroke::new(1.6, c.muted), egui::StrokeKind::Middle);
             ui.painter().text(square.center(), egui::Align2::CENTER_CENTER, w.tabs.len(), theme::bold(12.0), c.muted);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Open notes"));
-            egui::Popup::menu(&response).show(|ui| {
-                ui.set_width(260.0);
-                ui.spacing_mut().item_spacing.y = 1.0;
-                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    for (i, tab) in w.tabs.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            let row = ui.allocate_ui(vec2(218.0, kit::row(ui)), |ui| (Row { title: tab.title(), selected: i == w.active, ..Row::default() }).show(ui)).inner;
-                            if row.clicked() {
-                                actions.push(Action::Activate(i));
-                                ui.close();
-                            }
-                            if kit::button(ui, icon::X, &format!("Close {}", tab.title()), false).clicked() {
-                                actions.push(Action::Close(i));
-                            }
-                        });
-                    }
-                    if w.tabs.is_empty() {
-                        kit::empty(ui, "No note is open");
-                    }
-                });
-            });
+            if response.clicked() {
+                self.phone.as_mut().unwrap().sheets.open = Some(Sheet::Tabs);
+            }
         }
         let edge = space.expand2(vec2(4.0, 0.0));
         ui.painter().hline(edge.x_range(), edge.top(), egui::Stroke::new(1.0, c.line));
@@ -770,30 +785,53 @@ impl App {
         }
     }
 
-    /// For fields that are not notes, such as those for keys.
+    /// For fields that are not notes, such as those for keys: a line above the keyboard.
     fn paste_button(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
-        egui::Area::new("paste".into()).anchor(egui::Align2::RIGHT_BOTTOM, [-12.0, -12.0]).order(egui::Order::Tooltip).show(ctx, |ui| {
-            if ui.button("Paste").clicked() {
+        let screen = ctx.content_rect();
+        egui::Area::new("paste".into()).fixed_pos(pos2(screen.left(), screen.bottom() - 46.0)).constrain(false).order(egui::Order::Tooltip).show(ctx, |ui| {
+            let c = kit::colors(ui);
+            let (rect, _) = ui.allocate_exact_size(vec2(screen.width(), 46.0), Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, c.side);
+            ui.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, c.line));
+            let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(Align::Center)));
+            let text = |ui: &mut Ui, name: &str, color| ui.add(egui::Button::new(RichText::new(name).size(15.0).color(color)).frame(false).min_size(vec2(72.0, 40.0))).clicked();
+            if text(&mut ui, "Paste", c.text) {
                 if let Some(id) = focused {
                     ctx.memory_mut(|m| m.request_focus(id));
                 }
                 self.phone.as_mut().unwrap().ask(Ask::Paste);
             }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                if text(ui, "Done", c.accent) {
+                    ctx.memory_mut(|m| m.focused().inspect(|id| m.surrender_focus(*id)));
+                }
+            });
         });
     }
 
     fn drawer(&mut self, ctx: &egui::Context, screen: Rect, look: &Look, actions: &mut Vec<Action>) {
         let c = look.colors;
+        let wide = (screen.width() * 0.84).min(340.0);
         let phone = self.phone.as_mut().unwrap();
         let open = phone.drawer;
-        for side in [Drawer::Left, Drawer::Right] {
-            let part = ctx.animate_bool_with_time(Id::new(("drawer", side == Drawer::Left)), open == Some(side), 0.16);
-            if part == 0.0 {
-                continue;
+        let (side, part) = &mut phone.drawn;
+        if let Some(open) = open {
+            *side = open;
+        }
+        if let Some(way) = phone.touches.sideways() {
+            // It is where the finger is.
+            if open.is_none() {
+                *side = if way > 0.0 { Drawer::Left } else { Drawer::Right };
             }
+            let way = if *side == Drawer::Left { way } else { -way };
+            *part = (if open.is_some() { 1.0 } else { 0.0 } + way / wide).clamp(0.0, 1.0);
+        } else {
+            *part = approach(ctx, *part, if open.is_some() { 1.0 } else { 0.0 });
+        }
+        let (side, part) = phone.drawn;
+        if part > 0.0 {
             let whole = ctx.viewport_rect();
-            let wide = (screen.width() * 0.84).min(340.0);
             let left = if side == Drawer::Left { screen.left() - wide * (1.0 - part) } else { screen.right() - wide * part };
             let area = |id: &'static str| egui::Area::new(Id::new(id)).order(egui::Order::Middle).constrain(false);
             let behind = area("drawer shade").fixed_pos(whole.min).show(ctx, |ui| {
@@ -821,8 +859,8 @@ impl App {
                     ui.add_space(8.0);
                     context(&mut ui, w, &mut self.form, look, actions);
                 }
-                // What was chosen is under it.
-                actions[before..].iter().any(|a| !matches!(a, Action::Toggle(_) | Action::Scan | Action::Click(Click::TaskIn(..) | Click::Set(..))))
+                // What was chosen is under it, except for menus, after which the list goes on.
+                actions[before..].iter().any(|a| !matches!(a, Action::Toggle(_) | Action::Scan | Action::Sheet(_) | Action::Click(Click::TaskIn(..) | Click::Set(..))))
             });
             ctx.move_to_top(shown.response.layer_id);
             if shown.inner {

@@ -714,11 +714,24 @@ fn complete(tab: &mut Tab, state: &mut Option<Suggestions>, chosen: usize) {
 fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Rect) {
     let Some(s) = state.as_ref().filter(|s| !s.dismissed && !s.items.is_empty()) else { return };
     let mut chosen = None;
-    egui::Area::new(egui::Id::new("suggestions")).order(egui::Order::Foreground).fixed_pos(line.left_bottom() + egui::vec2(0.0, 4.0)).show(ui.ctx(), |ui| {
-        egui::Frame::popup(ui.style()).show(ui, |ui| {
-            ui.set_width(340.0);
+    // On a phone, they are next to the keyboard, where the fingers are, unless that is where one
+    // is writing.
+    let (phone, space) = (kit::phone(ui), ui.clip_rect());
+    let most = if phone { 3 } else { usize::MAX };
+    let mut area = egui::Area::new(egui::Id::new("suggestions")).order(egui::Order::Foreground);
+    if phone {
+        let high = kit::row(ui) * s.items.len().min(most) as f32 + 14.0;
+        let below = line.bottom() + 8.0 < space.bottom() - high;
+        area = area.constrain(false).fixed_pos(if below { egui::pos2(space.left(), space.bottom() - high) } else { space.left_top() });
+    } else {
+        area = area.fixed_pos(line.left_bottom() + egui::vec2(0.0, 4.0));
+    }
+    area.show(ui.ctx(), |ui| {
+        let frame = if phone { egui::Frame::new().fill(kit::colors(ui).side).inner_margin(6).shadow(ui.visuals().popup_shadow) } else { egui::Frame::popup(ui.style()) };
+        frame.show(ui, |ui| {
+            ui.set_width(if phone { space.width() - 12.0 } else { 340.0 });
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (i, (name, folder)) in s.items.iter().enumerate() {
+            for (i, (name, folder)) in s.items.iter().enumerate().take(most) {
                 let row = kit::Row { title: name, right: folder, selected: i == s.selected, ..Default::default() };
                 if row.show(ui).clicked() {
                     chosen = Some(i);

@@ -13,6 +13,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
@@ -221,6 +222,7 @@ public final class Main extends NativeActivity {
                 getWindow().getInsetsController().setSystemBarsAppearance(a != 0 ? 0 : light, light);
             }
             case "leave" -> moveTaskToBack(true);
+            case "held" -> getWindow().getDecorView().performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
             case "access" -> {
                 if (Environment.isExternalStorageManager()) {
                     say("access", "", 1, 0, 0, 0, 0);
