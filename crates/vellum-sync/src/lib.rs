@@ -5,6 +5,7 @@ mod crypt;
 mod engine;
 #[cfg(feature = "fake")]
 pub mod fake;
+mod livesync;
 mod s3;
 
 use base64::Engine;

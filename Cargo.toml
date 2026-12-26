@@ -16,3 +16,7 @@ strip = true
 # Unoptimised layout and parsing make debug builds misleadingly slow.
 [profile.dev.package."*"]
 opt-level = 2
+
+# Deriving keys is slow on purpose.
+[profile.dev.package.vellum-sync]
+opt-level = 2

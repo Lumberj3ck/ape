@@ -113,7 +113,7 @@ impl Form {
     pub fn show(&mut self, ui: &mut Ui, saved: Option<&Place>, last: Option<&Result<String, String>>, running: Option<String>) -> Option<Chosen> {
         let c = kit::colors(ui);
         let mut chosen = None;
-        let about = "Works with Cloudflare R2, Amazon S3, Backblaze B2 and every other S3-compatible bucket. Notes are encrypted on this device before they are sent, in the same format as the Remotely Save plugin and rclone, so an existing bucket can be used.";
+        let about = "Works with Cloudflare R2, Amazon S3, Backblaze B2 and every other S3-compatible bucket. Notes are encrypted on this device before they are sent. A bucket that the plugins Remotely Save or Self-hosted LiveSync already use works too, also together with them.";
         ui.add(egui::Label::new(RichText::new(about).size(12.0).color(c.dim)).wrap());
         ui.add_space(8.0);
         if saved.is_none() {
@@ -130,7 +130,7 @@ impl Form {
         let sealed = self.sealed;
         let entered = std::cell::Cell::new(false);
         let password = |ui: &mut Ui, config: &mut Config| {
-            let about = if config.password.is_empty() { if sealed { "The one that the other device uses." } else { "Without one, the server can read your notes." } } else { "The same on every device. Nobody can get your notes back from the bucket if it is lost." };
+            let about = if config.password.is_empty() { if sealed { "The one that the other device uses." } else { "Without one, the server can read your notes. For LiveSync, its end-to-end encryption passphrase." } } else { "The same on every device. Nobody can get your notes back from the bucket if it is lost." };
             let hint = if sealed { "" } else { "not encrypted" };
             let field = kit::wide_setting(ui, "Encryption password", about, |ui| field(ui, &mut config.password, hint, true, "Encryption password"));
             entered.set(field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -141,7 +141,7 @@ impl Form {
         }
         kit::wide_setting(ui, "Server address", "For R2, the “S3 API” address in the settings of the bucket.", |ui| field(ui, &mut config.endpoint, "https://….r2.cloudflarestorage.com", false, "Server address"));
         kit::wide_setting(ui, "Bucket", "", |ui| field(ui, &mut config.bucket, "notes", false, "Bucket"));
-        kit::wide_setting(ui, "Folder in the bucket", "The same on every device. Its name is not encrypted.", |ui| field(ui, &mut config.folder, "", false, "Folder in the bucket"));
+        kit::wide_setting(ui, "Folder in the bucket", "The same on every device. Its name is not encrypted. For LiveSync, its bucket prefix, which is mostly empty.", |ui| field(ui, &mut config.folder, "", false, "Folder in the bucket"));
         kit::wide_setting(ui, "Region", "Only if the address does not say it.", |ui| field(ui, &mut config.region, "automatic", false, "Region"));
         kit::wide_setting(ui, "Access key", "", |ui| field(ui, &mut config.key, "", false, "Access key"));
         kit::wide_setting(ui, "Secret access key", "", |ui| field(ui, &mut config.secret, "", true, "Secret access key"));

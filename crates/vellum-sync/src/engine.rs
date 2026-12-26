@@ -6,6 +6,7 @@
 
 use crate::Config;
 use crate::crypt::{Cipher, is_sealed};
+use crate::livesync::LiveSync;
 use crate::s3::{Client, Error, If, LARGEST, Object, hex};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -118,8 +119,12 @@ struct Worker<'a> {
     run: &'a Run<'a>,
     client: Client,
     cipher: Option<Cipher>,
+    /// If the bucket is one of LiveSync, everything about it.
+    live: Option<LiveSync>,
     prefix: String,
     known: Mutex<State>,
+    /// What to remember once it was really sent, by the new version.
+    waiting: Mutex<Vec<(String, String, Option<Known>)>>,
     report: Mutex<Report>,
     /// Something changed in the meantime, so another look is needed.
     again: AtomicBool,
@@ -146,11 +151,19 @@ pub fn run(run: &Run) -> Result<Report, Stop> {
         return Err("The folder in the bucket is not valid".into());
     }
     let client = Client::new(config)?;
-    let cipher = (!config.password.is_empty()).then(|| Cipher::new(&config.password));
-    let place = format!("1 {} {} {folder} {}", config.endpoint.trim().trim_end_matches('/'), config.bucket.trim(), cipher.is_some());
-    let known = fs::read(run.state.join("state.json")).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok()).filter(|s| s.place == place);
+    let address = format!("{} {}", config.endpoint.trim().trim_end_matches('/'), config.bucket.trim());
+    let mut place = format!("1 {address} {folder} {}", !config.password.is_empty());
+    let known = fs::read(run.state.join("state.json")).ok().and_then(|b| serde_json::from_slice::<State>(&b).ok());
+    let live = if known.as_ref().is_some_and(|s| s.place == place && !s.files.is_empty()) { None } else { LiveSync::open(&client, folder, &config.password, run.state)? };
+    if let Some(live) = &live {
+        live.receive(&client, run.progress, run.stop)?;
+        place = format!("livesync {address} {}", live.place());
+    }
+    let known = known.filter(|s| s.place == place);
+    let cipher = (live.is_none() && !config.password.is_empty()).then(|| Cipher::new(&config.password));
     let worker = Worker {
-        run, client, cipher,
+        run, client, cipher, live,
+        waiting: Mutex::default(),
         prefix: if folder.is_empty() { String::new() } else { format!("{folder}/") },
         known: Mutex::new(known.unwrap_or(State { place, files: BTreeMap::new() })),
         report: Mutex::default(),
@@ -159,10 +172,11 @@ pub fn run(run: &Run) -> Result<Report, Stop> {
         saved: Mutex::new(Instant::now()),
     };
     let mut result = Ok(());
-    for _ in 0..4 {
+    for round in 0..4 {
         worker.again.store(false, Ordering::Relaxed);
+        worker.waiting.lock().unwrap().clear();
         worker.report.lock().unwrap().failed.clear();
-        result = worker.pass();
+        result = worker.pass(round > 0);
         if result.is_err() || !worker.again.load(Ordering::Relaxed) {
             break;
         }
@@ -178,9 +192,12 @@ pub fn run(run: &Run) -> Result<Report, Stop> {
 }
 
 impl Worker<'_> {
-    fn pass(&self) -> Result<(), Stop> {
-        let here = scan(self.run.root).map_err(|e| format!("Could not read the vault: {e}"))?;
-        let there = self.list()?;
+    fn pass(&self, again: bool) -> Result<(), Stop> {
+        let mut here = scan(self.run.root).map_err(|e| format!("Could not read the vault: {e}"))?;
+        let there = match &self.live {
+            Some(live) => self.list_live(live, &mut here, again)?,
+            None => self.list()?,
+        };
         let known = self.known.lock().unwrap().files.clone();
         let paths: BTreeSet<&String> = here.keys().chain(there.keys()).chain(known.keys()).collect();
         let mut jobs: Vec<(&str, u64, Job)> = Vec::new();
@@ -259,7 +276,101 @@ impl Worker<'_> {
         if self.run.stop.load(Ordering::Relaxed) {
             return Err("The sync was stopped".into());
         }
+        Ok(self.send(true).map_err(|e| e.to_string())?)
+    }
+
+    /// Sends what waits in LiveSync's next journal, and remembers it only then.
+    fn send(&self, all: bool) -> Result<(), Error> {
+        let Some(live) = &self.live else { return Ok(()) };
+        live.send(&self.client, all)?;
+        let mut waiting = self.waiting.lock().unwrap();
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let unsent = live.waiting();
+        let mut state = self.known.lock().unwrap();
+        waiting.retain(|(path, version, known)| {
+            if unsent.contains(version) {
+                return true;
+            }
+            match known {
+                Some(k) => _ = state.files.insert(path.clone(), k.clone()),
+                None => _ = state.files.remove(path),
+            }
+            false
+        });
         Ok(())
+    }
+
+    /// The files in a bucket of LiveSync. Takes those out of `here` that it cannot keep apart.
+    fn list_live(&self, live: &LiveSync, here: &mut HashMap<String, Stat>, again: bool) -> Result<HashMap<String, Object>, Stop> {
+        if again {
+            live.receive(&self.client, self.run.progress, self.run.stop)?;
+        }
+        // It keeps settings apart from files.
+        here.retain(|path, _| !path.starts_with('.'));
+        {
+            let state = self.known.lock().unwrap();
+            let mut paths: Vec<&String> = here.keys().collect();
+            paths.sort_by_key(|p| (!state.files.contains_key(*p), *p));
+            let mut names: HashMap<String, &String> = HashMap::new();
+            let mut same = Vec::new();
+            for path in paths {
+                match names.entry(live.id(path)) {
+                    std::collections::hash_map::Entry::Vacant(e) => _ = e.insert(path),
+                    std::collections::hash_map::Entry::Occupied(e) => same.push((path.clone(), format!("LiveSync cannot keep it apart from “{}”. Rename one of them", e.get()))),
+                }
+            }
+            for (path, _) in &same {
+                here.remove(path);
+            }
+            self.report.lock().unwrap().failed.extend(same);
+        }
+        if self.settle(live)? {
+            self.send(true).map_err(|e| e.to_string())?;
+        }
+        Ok(live.files(here.keys()).into_iter().filter(|(path, _)| is_wanted(path) && !path.starts_with('.')).collect())
+    }
+
+    /// Brings together what devices wrote at the same time, or keeps both.
+    fn settle(&self, live: &LiveSync) -> Result<bool, Stop> {
+        let mut settled = false;
+        for conflict in live.conflicts() {
+            let fatal = |e: Error| match e {
+                Error::Fatal(e) => Err(Stop::Failed(e)),
+                // Such as a part that is still on its way. The next sync tries again.
+                _ => Ok(()),
+            };
+            let (path, mut first) = (conflict.path, conflict.first);
+            for other in conflict.others {
+                let result = (|| {
+                    if other.deleted || other.children == first.children {
+                        return live.give_up(&other);
+                    }
+                    let (ours, theirs) = (live.read(&self.client, &first)?, live.read(&self.client, &other)?);
+                    if ours == theirs {
+                        return live.give_up(&other);
+                    }
+                    let origin = live.origin(&first, &other).and_then(|o| live.read(&self.client, &o).ok());
+                    if is_text(&path, ours.len().max(theirs.len()) as u64) && let Some(text) = merge_bytes(&path, origin.as_deref(), &ours, &theirs) {
+                        first = live.replace(&first, text.as_bytes(), first.mtime.max(other.mtime))?;
+                        live.give_up(&other)?;
+                        self.report.lock().unwrap().merged.push(path.clone());
+                        return Ok(());
+                    }
+                    let copy = other_name(&path, |p| self.run.root.join(p).symlink_metadata().is_err() && !live.has(p));
+                    live.put(&copy, &theirs, other.mtime / 1000.0, If::New)?;
+                    live.give_up(&other)?;
+                    self.report.lock().unwrap().copies.push(copy);
+                    Ok(())
+                })();
+                match result {
+                    Ok(()) => settled = true,
+                    Err(e) => fatal(e)?,
+                }
+            }
+        }
+        Ok(settled)
     }
 
     /// The files in the bucket, by their real names.
@@ -271,6 +382,10 @@ impl Worker<'_> {
             // Folders, and notes that old versions of the plugin made for themselves.
             if name.is_empty() || name.ends_with('/') || name.starts_with("_remotely-save-metadata") {
                 continue;
+            }
+            // Without their settings nobody can say how to read these.
+            if name.ends_with("-docs.jsonl.gz") && name.len() == 13 + "-docs.jsonl.gz".len() {
+                return Err("There are notes of LiveSync in the bucket, but not its settings. Sync once in Obsidian first".into());
             }
             let path = match &self.cipher {
                 Some(c) => c.open_path(name),
@@ -286,7 +401,7 @@ impl Worker<'_> {
             }
         }
         if readable == 0 && foreign > 0 {
-            return Err("The password does not fit to what is in the bucket".into());
+            return Err("The password does not fit to what is in the bucket, or the files there are not from Remotely Save, rclone or LiveSync".into());
         }
         self.report.lock().unwrap().foreign = foreign;
         Ok(files)
@@ -310,11 +425,9 @@ impl Worker<'_> {
             Job::Push(l, etag) => self.push(path, *l, etag.map_or(If::New, If::Is)),
             Job::Both(r, l) => self.both(path, r, *l),
             Job::DeleteHere(l) => self.delete_here(path, *l),
-            Job::DeleteThere(r) => self.client.delete(&r.key, &r.etag).map(|()| {
-                self.known.lock().unwrap().files.remove(path);
-                self.report.lock().unwrap().deleted_there += 1;
-            }),
+            Job::DeleteThere(r) => self.delete_there(path, r),
         };
+        let result = result.and_then(|()| self.send(false));
         match result {
             Ok(()) => {}
             // The next look will show what there is now.
@@ -333,12 +446,30 @@ impl Worker<'_> {
         }
     }
 
+    fn delete_there(&self, path: &str, object: &Object) -> Result<(), Error> {
+        match &self.live {
+            Some(live) => {
+                let version = live.delete(object)?;
+                self.waiting.lock().unwrap().push((path.to_owned(), version, None));
+            }
+            None => {
+                self.client.delete(&object.key, &object.etag)?;
+                self.known.lock().unwrap().files.remove(path);
+            }
+        }
+        self.report.lock().unwrap().deleted_there += 1;
+        Ok(())
+    }
+
     fn key(&self, path: &str) -> String {
         self.prefix.clone() + &self.cipher.as_ref().map_or(path.to_owned(), |c| c.seal_path(path))
     }
 
     /// What is there now, with its version and date.
     fn get(&self, object: &Object) -> Result<(Vec<u8>, String, Option<f64>), Error> {
+        if let Some(live) = &self.live {
+            return live.get(&self.client, object);
+        }
         let got = self.client.get(&object.key)?;
         let bytes = match &self.cipher {
             Some(c) => c.open(&got.bytes).map_err(|e| Error::Other(format!("Could not read it: {e}")))?,
@@ -349,6 +480,9 @@ impl Worker<'_> {
     }
 
     fn put(&self, path: &str, bytes: &[u8], mtime: f64, only: If) -> Result<String, Error> {
+        if let Some(live) = &self.live {
+            return live.put(path, bytes, mtime, only);
+        }
         match &self.cipher {
             Some(c) => self.client.put(&self.key(path), &c.seal(bytes), mtime, only),
             None => self.client.put(&self.key(path), bytes, mtime, only),
@@ -418,17 +552,12 @@ impl Worker<'_> {
         if !is_text(path, ours.len().max(theirs.len()) as u64) {
             return None;
         }
-        let (ours, theirs) = (std::str::from_utf8(ours).ok()?, std::str::from_utf8(theirs).ok()?);
         let was = self.known.lock().unwrap().files.get(path).map(|k| k.hash.clone());
-        match was {
-            Some(hash) => merge(&fs::read_to_string(self.run.state.join("texts").join(hash)).ok()?, ours, theirs),
-            // Two devices began the same day's note.
-            None if is_day(path) => {
-                let same: usize = ours.split_inclusive('\n').zip(theirs.split_inclusive('\n')).take_while(|(a, b)| a == b && a.ends_with('\n')).map(|(a, _)| a.len()).sum();
-                join(&ours[..same], &ours[same..], &theirs[same..])
-            }
+        let was = match was {
+            Some(hash) => Some(fs::read(self.run.state.join("texts").join(hash)).ok()?),
             None => None,
-        }
+        };
+        merge_bytes(path, was.as_deref(), ours, theirs)
     }
 
     fn delete_here(&self, path: &str, seen: Stat) -> Result<(), Error> {
@@ -476,7 +605,7 @@ impl Worker<'_> {
             if let Ok(old) = fs::metadata(&file) {
                 out.set_permissions(old.permissions()).map_err(local)?;
             }
-            if let Some(time) = mtime.and_then(|t| UNIX_EPOCH.checked_add(Duration::try_from_secs_f64(t).ok()?)) {
+            if let Some(time) = mtime.filter(|t| (0.0..1e11).contains(t)).map(|t| UNIX_EPOCH + Duration::from_micros((t * 1e6).round() as u64)) {
                 let _ = out.set_modified(time);
             }
             out.sync_all().map_err(local)?;
@@ -506,7 +635,12 @@ impl Worker<'_> {
                 let _ = fs::create_dir_all(&texts).and_then(|()| fs::write(&file, bytes));
             }
         }
-        self.known.lock().unwrap().files.insert(path.to_owned(), Known { here, hash, etag });
+        let known = Known { here, hash, etag };
+        if self.live.is_some() {
+            self.waiting.lock().unwrap().push((path.to_owned(), known.etag.clone(), Some(known)));
+        } else {
+            self.known.lock().unwrap().files.insert(path.to_owned(), known);
+        }
     }
 
     fn save(&self) -> Result<(), String> {
@@ -548,6 +682,20 @@ fn is_day(path: &str) -> bool {
 /// Whether a path is synced at all. Also refuses those that would lead out of the vault.
 fn is_wanted(path: &str) -> bool {
     SETTINGS.contains(&path) || path.split('/').all(|p| !p.is_empty() && !p.starts_with('.')) && !path.contains(|c: char| c == '\\' || c.is_control())
+}
+
+/// Both changes in one text, if they are in different places of what was there before.
+fn merge_bytes(path: &str, was: Option<&[u8]>, ours: &[u8], theirs: &[u8]) -> Option<String> {
+    let (ours, theirs) = (std::str::from_utf8(ours).ok()?, std::str::from_utf8(theirs).ok()?);
+    match was {
+        Some(was) => merge(std::str::from_utf8(was).ok()?, ours, theirs),
+        // Two devices began the same day's note.
+        None if is_day(path) => {
+            let same: usize = ours.split_inclusive('\n').zip(theirs.split_inclusive('\n')).take_while(|(a, b)| a == b && a.ends_with('\n')).map(|(a, _)| a.len()).sum();
+            join(&ours[..same], &ours[same..], &theirs[same..])
+        }
+        None => None,
+    }
 }
 
 fn merge(was: &str, ours: &str, theirs: &str) -> Option<String> {

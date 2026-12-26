@@ -59,9 +59,14 @@ the top, and resize it at its edges.
 ## Sync between devices
 
 Settings, Sync. It works with Cloudflare R2, Amazon S3, Backblaze B2 and other S3-compatible
-buckets, and takes the place of the plugin Remotely Save. The format is the one of that plugin with
-its encryption method "rclone crypt", so an existing bucket can be used, also together with
-Obsidian, and `rclone` can read it without this app.
+buckets, and takes the place of the plugins Remotely Save and Self-hosted LiveSync. A new bucket gets
+the format of Remotely Save with its encryption method "rclone crypt", so `rclone` can read it
+without this app. Existing buckets of both plugins can be used, also together with Obsidian.
+
+For a bucket of LiveSync, the password is its end-to-end encryption passphrase, and the folder is its
+bucket prefix, which is mostly empty. Its settings are read from the bucket, so sync once in Obsidian
+first. Not supported: LiveSync with CouchDB or directly between devices, a key of its own for names
+("ID derivation"), and its sync of hidden files and settings.
 
 For R2: create a bucket, then an API token with "Object Read & Write" for this bucket only. Enter
 the S3 API address, the bucket, both keys, and a password of your own. "Set up another device" then
@@ -101,6 +106,7 @@ notes, so existing notes keep working.
 | Here | In place of | What is missing |
 |--|--|--|
 | Encrypted sync with a bucket | Remotely Save | Dropbox, OneDrive, WebDAV; choosing files |
+| The same, with its buckets | Self-hosted LiveSync | CouchDB, peer to peer, hidden files and settings |
 | Sync with Git, by hand or every few minutes | Git | branches, history and choosing single files |
 | `tasks` blocks, repeating tasks, done dates | Tasks | `by function`, regex, urgency, the edit window |
 | `dataview` blocks: TABLE, LIST, TASK | Dataview | `dataviewjs`, inline queries, FLATTEN, CALENDAR |

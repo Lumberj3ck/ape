@@ -17,7 +17,7 @@ pub struct Bucket {
     pub simple: AtomicBool,
     /// How many more requests to answer with 503.
     pub busy: AtomicUsize,
-    /// The connection is closed when this is sent.
+    /// The connection is closed when something is sent whose name ends like this.
     pub cut: Mutex<String>,
     /// Written by “someone else” right before the next PUT.
     pub race: Mutex<Option<(String, Vec<u8>)>>,
@@ -75,7 +75,7 @@ impl Bucket {
             assert!(headers["authorization"].starts_with("AWS4-HMAC-SHA256 Credential=key/"));
             let (path, query) = target.split_once('?').unwrap_or((&target, ""));
             let key = decode(path.strip_prefix("/notes").unwrap()).trim_start_matches('/').to_owned();
-            if method == "PUT" && *self.cut.lock().unwrap() == key {
+            if method == "PUT" && Some(self.cut.lock().unwrap().as_str()).is_some_and(|c| !c.is_empty() && key.ends_with(c)) {
                 return Ok(());
             }
             let (status, etag, mtime, out) = self.reply(&method, &key, query, &headers, body);
@@ -91,9 +91,12 @@ impl Bucket {
         if self.busy.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
             return status(503);
         }
+        if key.is_empty() && method == "HEAD" {
+            return status(200);
+        }
         if key.is_empty() {
             let part = |name: &str| query.split('&').find_map(|p| p.strip_prefix(name)?.strip_prefix('=')).map(decode);
-            let (prefix, from) = (part("prefix").unwrap(), part("continuation-token").unwrap_or_default());
+            let (prefix, from) = (part("prefix").unwrap(), part("continuation-token").or(part("start-after")).unwrap_or_default());
             let files = self.files.lock().unwrap();
             let all: Vec<_> = files.iter().filter(|(k, _)| k.starts_with(&prefix) && **k > from).collect();
             // Small pages.
@@ -115,7 +118,7 @@ impl Bucket {
             if new && there.is_some() || is.is_some_and(|i| there.is_none_or(|t| *i != format!("\"{t}\""))) {
                 return status(412);
             }
-            let etag = self.set(key, body, headers["x-amz-meta-mtime"].clone());
+            let etag = self.set(key, body, headers.get("x-amz-meta-mtime").cloned().unwrap_or_default());
             return (200, etag, String::new(), Vec::new());
         }
         let mut files = self.files.lock().unwrap();
