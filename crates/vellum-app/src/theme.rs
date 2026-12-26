@@ -1,10 +1,11 @@
 //! Colours and fonts.
 
-use crate::settings::{Settings, Theme};
+use crate::palettes::ALL;
+use crate::settings::{Font, Settings, Theme};
 use eframe::egui::{self, Color32, FontData, FontDefinitions, FontFamily, FontId, Shadow, Stroke, TextStyle, vec2};
 use std::sync::Arc;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Colors {
     pub text: Color32,
     pub bright: Color32,
@@ -24,50 +25,54 @@ pub struct Colors {
     pub hover: Color32,
     pub active: Color32,
     pub selection: Color32,
+    /// Between the cells of tables.
+    pub grid: Color32,
+    /// Headings, from the first level on.
+    pub heads: [Color32; 6],
+    /// What is in blocks of code.
+    pub written: Color32,
+    pub comment: Color32,
+    pub word: Color32,
+    pub string: Color32,
+    pub number: Color32,
+    pub call: Color32,
 }
 
-const fn rgb(hex: u32) -> Color32 {
+pub const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
-pub const DARK: Colors = Colors {
-    text: rgb(0xd9dbdd),
-    bright: rgb(0xf3f4f5),
-    muted: rgb(0xaeb2b6),
-    dim: rgb(0x74797e),
-    line: rgb(0x34373a),
-    accent: rgb(0x6fc7ae),
-    code: rgb(0x292b2e),
-    highlight: rgb(0x5f5622),
-    panel: rgb(0x1c1d1f),
-    side: rgb(0x242628),
-    window: rgb(0x26282a),
-    hover: rgb(0x2e3134),
-    active: rgb(0x393d40),
-    selection: rgb(0x2d5a4e),
-};
+/// A theme, whose colors are in `palettes.rs`.
+#[derive(Debug, PartialEq)]
+pub struct Palette {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub dark: bool,
+    pub colors: Colors,
+}
 
-pub const LIGHT: Colors = Colors {
-    text: rgb(0x26292c),
-    bright: rgb(0x0f1113),
-    muted: rgb(0x565b60),
-    dim: rgb(0x92979c),
-    line: rgb(0xe2e4e6),
-    accent: rgb(0x1b7d66),
-    code: rgb(0xf3f4f5),
-    highlight: rgb(0xffefa0),
-    panel: rgb(0xffffff),
-    side: rgb(0xf5f6f7),
-    window: rgb(0xffffff),
-    hover: rgb(0xebedee),
-    active: rgb(0xe0e3e5),
-    selection: rgb(0xbfe3d9),
-};
+/// The themes in use unless others are chosen.
+pub const LIGHT: &Palette = &ALL[0];
+pub const DARK: &Palette = &ALL[11];
 
-/// The usual colors with another accent, made light or dark enough to be read. It is given as
-/// six hexadecimal digits.
-pub fn colors(dark: bool, accent: Option<&str>) -> Colors {
-    let usual = if dark { DARK } else { LIGHT };
+/// The theme with this id. One that is not known, such as from a later version, is the usual one.
+pub fn palette(id: &str, dark: bool) -> &'static Palette {
+    ALL.iter().find(|p| p.id == id && p.dark == dark).unwrap_or(if dark { DARK } else { LIGHT })
+}
+
+/// The colors of a theme as the settings want them.
+pub fn colors(palette: &Palette, settings: &Settings) -> Colors {
+    let mut c = with_accent(palette, settings.accent());
+    if !settings.colorful {
+        c.heads = [c.bright; 6];
+    }
+    c
+}
+
+/// The colors of a theme with another accent, made light or dark enough to be read. It is given
+/// as six hexadecimal digits.
+pub fn with_accent(palette: &Palette, accent: Option<&str>) -> Colors {
+    let usual = palette.colors;
     let Some(wanted) = accent.and_then(|a| u32::from_str_radix(a, 16).ok()).map(rgb) else { return usual };
     let mix = |a: Color32, b: Color32, part: f32| a.lerp_to_gamma(b, part);
     let mut accent = wanted;
@@ -75,13 +80,13 @@ pub fn colors(dark: bool, accent: Option<&str>) -> Colors {
         if contrast(accent, usual.panel) >= 4.0 {
             break;
         }
-        accent = mix(wanted, if dark { Color32::WHITE } else { Color32::BLACK }, step as f32 / 20.0);
+        accent = mix(wanted, if palette.dark { Color32::WHITE } else { Color32::BLACK }, step as f32 / 20.0);
     }
-    Colors { accent, selection: mix(usual.panel, accent, if dark { 0.38 } else { 0.28 }), ..usual }
+    Colors { accent, selection: mix(usual.panel, accent, if palette.dark { 0.36 } else { 0.26 }), ..usual }
 }
 
 /// How well one color can be read on another, from 1 to 21.
-fn contrast(a: Color32, b: Color32) -> f32 {
+pub fn contrast(a: Color32, b: Color32) -> f32 {
     let light = |c: Color32| {
         let c = egui::Rgba::from(c);
         0.2126 * c.r() + 0.7152 * c.g() + 0.0722 * c.b() + 0.05
@@ -93,11 +98,11 @@ fn contrast(a: Color32, b: Color32) -> f32 {
 /// The colors in use.
 pub fn now(ctx: &egui::Context) -> Colors {
     let dark = ctx.theme() == egui::Theme::Dark;
-    ctx.data(|d| d.get_temp::<[Colors; 2]>(egui::Id::new("colors"))).map_or(if dark { DARK } else { LIGHT }, |c| c[usize::from(dark)])
+    ctx.data(|d| d.get_temp::<[Colors; 2]>(egui::Id::new("colors"))).map_or(if dark { DARK.colors } else { LIGHT.colors }, |c| c[usize::from(dark)])
 }
 
 /// How notes are drawn.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Look {
     pub colors: Colors,
     pub size: f32,
@@ -107,6 +112,7 @@ pub struct Look {
     pub web: bool,
     /// Whether lines only end where the text says so.
     pub strict: bool,
+    pub font: Font,
 }
 
 pub const INTER: &[u8] = include_bytes!("../fonts/Inter-Regular.otf");
@@ -115,11 +121,29 @@ pub const INTER_BOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.otf");
 impl Look {
     pub fn new(ctx: &egui::Context, settings: &Settings) -> Look {
         let width = if settings.vault.narrow { settings.line_width } else { f32::INFINITY };
-        Look { colors: now(ctx), size: settings.text_size, width, live: settings.live(), web: settings.web_pictures, strict: settings.vault.strict }
+        Look { colors: now(ctx), size: settings.text_size, width, live: settings.live(), web: settings.web_pictures, strict: settings.vault.strict, font: settings.font }
     }
 
     pub fn heading(&self, level: u8) -> f32 {
-        self.size * [1.0, 1.75, 1.48, 1.29, 1.13, 1.0, 1.0][usize::from(level.min(6))]
+        self.size * [1.0, 1.875, 1.5, 1.375, 1.25, 1.125, 1.0][usize::from(level.min(6))]
+    }
+
+    /// What code in a note is written with, on the same line as the text around it.
+    pub fn code(&self, size: f32) -> FontId {
+        match self.font {
+            Font::Inter => FontId::monospace(size),
+            Font::OpenSans => FontId::new(size, FontFamily::Name("open-code".into())),
+        }
+    }
+
+    /// What text of a note is written with.
+    pub fn text(&self, size: f32, strong: bool) -> FontId {
+        match (self.font, strong) {
+            (Font::Inter, true) => bold(size),
+            (Font::Inter, false) => FontId::proportional(size),
+            (Font::OpenSans, true) => FontId::new(size, FontFamily::Name("open-bold".into())),
+            (Font::OpenSans, false) => FontId::new(size, FontFamily::Name("open".into())),
+        }
     }
 }
 
@@ -127,9 +151,13 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
+/// How high a line is, in parts of the size of its text.
+pub const LINE: f32 = 1.6;
+
 /// Gives everything its colors.
-pub fn paint(ctx: &egui::Context, accent: Option<&str>) {
-    for (theme, c) in [(egui::Theme::Dark, colors(true, accent)), (egui::Theme::Light, colors(false, accent))] {
+pub fn paint(ctx: &egui::Context, settings: &Settings) {
+    let [light, dark] = [(&settings.light, false), (&settings.dark, true)].map(|(id, dark)| colors(palette(id, dark), settings));
+    for (theme, c) in [(egui::Theme::Dark, dark), (egui::Theme::Light, light)] {
         ctx.style_mut_of(theme, |s| {
             let v = &mut s.visuals;
             v.panel_fill = c.panel;
@@ -158,7 +186,7 @@ pub fn paint(ctx: &egui::Context, accent: Option<&str>) {
             }
         });
     }
-    ctx.data_mut(|d| d.insert_temp(egui::Id::new("colors"), [colors(false, accent), colors(true, accent)]));
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("colors"), [light, dark]));
 }
 
 /// Call once, before anything is drawn.
@@ -169,21 +197,37 @@ pub fn install(ctx: &egui::Context) {
     };
     add("inter", INTER);
     add("inter-bold", INTER_BOLD);
+    add("open", include_bytes!("../fonts/OpenSans-Regular.ttf"));
+    add("open-bold", include_bytes!("../fonts/OpenSans-Bold.ttf"));
     add("icons", include_bytes!("../fonts/Lucide-subset.ttf"));
     // Brings code to the same line as the text around it.
     if let Some(code) = fonts.font_data.get_mut("Hack") {
         Arc::make_mut(code).tweak.y_offset_factor += 0.1;
     }
-    let normal = fonts.families.get_mut(&FontFamily::Proportional).unwrap();
+    let mut code = fonts.families[&FontFamily::Monospace].clone();
+    if let Some(mut lower) = fonts.font_data.get("Hack").cloned() {
+        Arc::make_mut(&mut lower).tweak.y_offset_factor += 0.07;
+        fonts.font_data.insert("hack-lower".into(), lower);
+        code.insert(0, "hack-lower".into());
+    }
+    code.push("inter".into());
+    fonts.families.insert(FontFamily::Name("open-code".into()), code);
+    let mut normal = fonts.families[&FontFamily::Proportional].clone();
     // The fonts that were there stay as a fallback, mostly for symbols.
     let mut strong = normal.clone();
     normal.insert(0, "inter".into());
     strong.insert(0, "inter-bold".into());
+    for (name, others) in [("open", &normal), ("open-bold", &strong)] {
+        let mut all = others.clone();
+        all.insert(0, name.into());
+        fonts.families.insert(FontFamily::Name(name.into()), all);
+    }
+    fonts.families.insert(FontFamily::Proportional, normal);
     fonts.families.insert(FontFamily::Name("bold".into()), strong);
     fonts.families.insert(FontFamily::Name("icons".into()), vec!["icons".into(), "inter".into()]);
     fonts.families.get_mut(&FontFamily::Monospace).unwrap().push("inter".into());
     ctx.set_fonts(fonts);
-    paint(ctx, None);
+    paint(ctx, &Settings::default());
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         ctx.style_mut_of(theme, |s| {
             s.spacing.interact_size.y = 26.0;
@@ -218,4 +262,48 @@ pub fn apply(ctx: &egui::Context, theme: Theme) {
         Theme::Dark => egui::ThemePreference::Dark,
         Theme::Light => egui::ThemePreference::Light,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_theme_can_be_read() {
+        assert_eq!((LIGHT.id, DARK.id), ("cadmium", "material-dark"));
+        for (i, p) in ALL.iter().enumerate() {
+            assert!(ALL[..i].iter().all(|o| o.id != p.id && o.name != p.name));
+            assert_eq!(palette(p.id, p.dark), p);
+            let c = &p.colors;
+            let least = |what: &str, color, on, least: f32| assert!(contrast(color, on) >= least - 0.05, "{} of {}: {}", what, p.name, contrast(color, on));
+            for on in [c.panel, c.side, c.window] {
+                least("text", c.text, on, 5.0);
+                least("names", c.muted, on, 4.0);
+                least("faint text", c.dim, on, 2.7);
+            }
+            least("accent", c.accent, c.panel, 3.8);
+            least("code", c.written, c.code, 5.0);
+            least("a mark", c.bright, c.highlight, 4.0);
+            least("chosen text", c.bright, c.selection, 3.0);
+            for color in [c.word, c.string, c.number, c.call].into_iter().chain(c.heads) {
+                least("a color in text", color, c.code, 3.0);
+            }
+        }
+        assert_eq!(palette("from the future", true), DARK);
+        // A dark theme is none for the day.
+        assert_eq!(palette("nord", false), LIGHT);
+    }
+
+    #[test]
+    fn accents_and_headings_are_as_chosen() {
+        let nord = palette("nord", true);
+        let mut s = Settings::default();
+        let plain = colors(nord, &s);
+        assert_eq!((plain.accent, plain.heads), (nord.colors.accent, [plain.bright; 6]));
+        s.colorful = true;
+        assert_eq!(colors(nord, &s).heads, nord.colors.heads);
+        s.accent = Some("101010".into());
+        let c = colors(nord, &s);
+        assert!(c.accent != nord.colors.accent && contrast(c.accent, c.panel) >= 4.0);
+    }
 }

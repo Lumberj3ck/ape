@@ -7,7 +7,7 @@ use crate::obsidian::Obsidian;
 use crate::kit::{self, Behind};
 use crate::reader::{self, Click, Env, Memory, Pointer};
 use crate::tables::{self, Table};
-use crate::theme::{Look, bold};
+use crate::theme::{LINE, Look};
 use crate::vim::{Effect, Mode, Vim, view::View};
 use crate::workspace::{Tab, list_marker, plain_spans};
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
@@ -69,7 +69,7 @@ struct Laid {
 type Version = (egui::Id, u64);
 
 /// The note, its version, the lines with the cursor, and how it looks.
-type Key4 = (egui::Id, u64, Range<usize>, Option<usize>, (Color32, u32, bool));
+type Key4 = (egui::Id, u64, Range<usize>, Option<usize>, Look);
 
 /// Something that looks better drawn than as Markdown, such as a table.
 #[derive(Clone)]
@@ -181,15 +181,15 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
 
     egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(ui, |ui| {
         let gutter = numbers.map_or(0.0, |_| look.size * 0.6 * (tab.text.matches('\n').count() + 1).to_string().len() as f32 + 26.0);
-        let width = (ui.available_width() - if kit::phone(ui) { 44.0 } else { 56.0 } - gutter * 2.0).clamp(120.0, look.width);
+        let width = (ui.available_width() - if kit::phone(ui) { 44.0 } else { kit::margins(ui.available_width()) } - gutter * 2.0).clamp(120.0, look.width);
         let place = |parts: &[Part], shown: &Range<usize>| -> Vec<(Part, f32)> {
             let away = parts.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
-            let line = (look.size * 1.55).round();
+            let line = (look.size * LINE).round();
             // A guess, until it is drawn for the first time.
             let height = |p: &Part| heights.get(&p.key).copied().unwrap_or_else(|| line * tab.text[p.range.clone()].lines().count().max(1) as f32);
             away.map(|p| (p.clone(), height(p))).collect()
         };
-        let key = (id, tab.version, shown.clone(), raw, (look.colors.text, look.size.to_bits(), look.live));
+        let key = (id, tab.version, shown.clone(), raw, *look);
         let drawn = with_folds(place(&known, &shown), &folded);
         let same = |s: &Styled| s.key == key && s.drawn.len() == drawn.len() && s.drawn.iter().zip(&drawn).all(|(a, b)| a.1 == b.1 && a.0.range == b.0.range);
         if !styled.as_ref().is_some_and(same) {
@@ -211,7 +211,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 if styled.job.text != text {
                     let (note, spans, sections) = if markdown { analyse(text) } else { (Default::default(), plain_spans(text), Vec::new()) };
                     let new = Rc::new(if live { find_parts(text, sections, addons) } else { Vec::new() });
-                    let line = (look.size * 1.55).round();
+                    let line = (look.size * LINE).round();
                     let away = new.iter().filter(|p| p.range.end < shown.start || shown.end < p.range.start);
                     let away = away.map(|p| (p.clone(), heights_known.get(&p.key).copied().unwrap_or(line))).collect();
                     fold::shift(folds, &styled.job.text, text);
@@ -242,6 +242,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 // A block is drawn instead.
                 ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
             }
+            ui.visuals_mut().selection.stroke.color = look.colors.bright;
             let line_height = ui.fonts_mut(|f| f.row_height(&egui::FontSelection::Default.resolve(ui.style())));
             let mut output = egui::TextEdit::multiline(&mut tab.text)
                 .id(id)
@@ -450,7 +451,7 @@ fn arrows(ui: &Ui, tab: &mut Tab, output: &egui::text_edit::TextEditOutput, widt
                     toggle = Some(at);
                 }
                 if folded {
-                    ui.painter().text(rect.right_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, "…", FontId::proportional(look.size), look.colors.dim);
+                    ui.painter().text(rect.right_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, "…", look.text(look.size, false), look.colors.dim);
                 }
             }
         }
@@ -756,9 +757,13 @@ fn byte_offset(text: &str, chars: usize) -> usize {
 fn style(text: &str, spans: &[Span], (active, raw): (&Range<usize>, Option<usize>), drawn: &[(Part, f32)], look: &Look, size: &dyn Fn(&str) -> Option<(f32, f32)>) -> (LayoutJob, Vec<Mark>, Vec<Formula>) {
     let mut job = LayoutJob::default();
     // Empty sections would only take time.
+    let chip = std::cell::Cell::new(false);
     let add = |job: &mut LayoutJob, text: &str, format: TextFormat| {
         if !text.is_empty() {
-            job.append(text, 0.0, format);
+            // The box behind code needs room before and after it.
+            let code = format.expand_bg == Behind::Code as u32 as f32;
+            let space = if chip.replace(code) != code { kit::CHIP } else { 0.0 };
+            job.append(text, space, format);
         }
     };
     let mut marks = Vec::new();
@@ -778,7 +783,7 @@ fn style(text: &str, spans: &[Span], (active, raw): (&Range<usize>, Option<usize
         // Columns only line up if every letter is as wide as the others.
         let row = !span.style.code && text[text[..span.range.start].rfind('\n').map_or(0, |i| i + 1)..].trim_start_matches([' ', '\t']).starts_with('|');
         if row {
-            normal.font_id = FontId::monospace(look.size - 1.5);
+            normal.font_id = look.code(look.size - 1.5);
         }
         let source = &text[span.range.clone()];
         // The closing fence can be the end of the text.
@@ -824,6 +829,22 @@ fn style(text: &str, spans: &[Span], (active, raw): (&Range<usize>, Option<usize
                     add(&mut job, part, TextFormat { color: s.format.color, ..normal.clone() });
                 }
                 at = end;
+                continue;
+            }
+            if block && look.live {
+                // The fences are the space around the code, and only its language is shown.
+                for piece in text[at..end].split_inclusive('\n') {
+                    let content = piece.trim_end_matches(['\n', '\r']);
+                    if active.start <= at + content.len() && at <= active.end {
+                        add(&mut job, piece, normal.clone());
+                    } else {
+                        let fence = content.len() - content.trim_start_matches([' ', '\t', '`', '~']).len();
+                        let line_height = if fence > 0 && fence == content.len() { Some((look.size * 0.8).round()) } else { normal.line_height };
+                        add(&mut job, &piece[..fence], TextFormat { font_id: tiny.font_id.clone(), color: Color32::TRANSPARENT, line_height, ..normal.clone() });
+                        add(&mut job, &piece[fence..], TextFormat { font_id: look.code(look.size * 0.75), line_height, ..normal.clone() });
+                    }
+                    at += piece.len();
+                }
                 continue;
             }
             if look.live && span.style.hide && away && !text[at..end].contains('\n') {
@@ -926,24 +947,26 @@ fn format(s: &Style, look: &Look) -> TextFormat {
     let size = if s.heading > 0 { look.heading(s.heading) } else { look.size };
     let color = if s.markup {
         c.dim
+    } else if s.highlight && s.color.is_none() && !s.link {
+        c.bright
     } else if let Some([r, g, b]) = s.color {
         Color32::from_rgb(r, g, b)
     } else if s.link || s.tag {
         c.accent
-    } else if s.heading > 0 || s.strong {
+    } else if s.heading > 0 {
+        c.heads[usize::from(s.heading.min(6) - 1)]
+    } else if s.strong {
         c.bright
     } else {
         c.text
     };
     let font_id = if s.code {
-        FontId::monospace(size - 1.5)
-    } else if s.strong || s.heading > 0 {
-        bold(size)
+        look.code(size - 1.5)
     } else {
-        FontId::proportional(size)
+        look.text(size, s.strong || s.heading > 0)
     };
     let mut format = TextFormat {
-        line_height: Some((size * 1.55).round()),
+        line_height: Some((size * LINE).round()),
         font_id,
         color,
         italics: s.emphasis,
@@ -956,11 +979,11 @@ fn format(s: &Style, look: &Look) -> TextFormat {
         format.valign = if s.raised { egui::Align::TOP } else { egui::Align::BOTTOM };
     }
     if s.key {
-        format.font_id = FontId::monospace(size - 2.5);
+        format.font_id = look.code(size - 2.5);
     }
     if s.highlight && !s.markup {
         kit::behind(&mut format, Behind::Highlight);
-    } else if s.underline && !s.markup {
+    } else if (s.underline || s.link) && !s.markup {
         kit::behind(&mut format, Behind::Under);
     } else if (s.code || s.key) && !s.markup {
         kit::behind(&mut format, Behind::Code);
@@ -976,7 +999,7 @@ mod tests {
 
     #[test]
     fn live_preview_hides_only_punctuation_elsewhere() {
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
         let shown = |text: &str, active: Range<usize>| -> String {
             let (job, ..) = style(text, &spans(text), (&active, None), &[], &look, &|_| Some((5.0, 23.0)));
             assert_eq!(job.text, text);
@@ -988,7 +1011,7 @@ mod tests {
             ("- **a** [[N|shown]] [w](u)\n- [ ] ~~x~~", "a shown w\nx"),
             ("---\n\n***\n\n> q\n", "---\n\n***\n\n> q\n"),
             ("---\na: b\n---\n\n| a | *b* |\n|--|--|\n", "---\na: b\n---\n\n| a | b |\n|--|--|\n"),
-            ("```rs\nx\n```\n", "```rs\nx\n```\n"),
+            ("```rs\nx\n```\n", "rs\nx\n\n"),
             ("a ==b== `c` ``d`e``\n\nT\n===\n", "a b c d`e\n\nT\n===\n"),
             ("![[p.png]] [^1]\n\n[^1]: *n*", "![[p.png]] 1\n\n[^1]: n"),
             ("- [/] a <u>b</u><br>c", "a b<br>c"),
@@ -1003,7 +1026,7 @@ mod tests {
 
     #[test]
     fn parts_and_marks() {
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
         let text = "---\na: é\n---\n- [x] t\n  * b\n1. n\n\n| a |\n|--|\n| **b** |\n\n![[p.png]]\n\nsee ![[p.png]]\n\n```x\ny\n```\n***";
         let parts = find_parts(text, sections(text), &Addons::default());
         let found: Vec<&str> = parts.iter().map(|p| &text[p.range.clone()]).collect();
@@ -1022,7 +1045,7 @@ mod tests {
     fn steps() {
         let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| 1 | 2 |\n\n> [!tip] Tip\n> body\n\n";
         let mut text = part.repeat(100 * 1024 / part.len());
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         for _ in 0..4 {

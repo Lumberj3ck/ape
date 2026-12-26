@@ -19,7 +19,8 @@ use crate::bucket::{self, Chosen, Place};
 use crate::sync::{How, Sync};
 use crate::props::{self, Form};
 use crate::reader::{self, Click, Reader};
-use crate::settings::{data_folder, OpenTab, Session, Settings, Theme, save_session, sessions, write};
+use crate::palettes;
+use crate::settings::{data_folder, Font, OpenTab, Session, Settings, Theme, save_session, sessions, write};
 use crate::theme::{self, Look};
 use crate::tables::{self, Table};
 use crate::vim::{self, Effect, Vim};
@@ -127,6 +128,7 @@ enum OverlayKind {
     Versions,
     /// Saved sets of open notes, with how many there are in each.
     Workspaces(Vec<(String, usize)>),
+    Themes,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -202,6 +204,7 @@ impl App {
             None => (Settings::default(), None, None),
         };
         theme::apply(ctx, settings.theme);
+        theme::paint(ctx, &settings);
         let mut app = App {
             workspace: None,
             measure_from: None,
@@ -255,7 +258,7 @@ impl App {
         if new != self.settings.vault || new != w.vault {
             (w.vault, self.settings.vault) = (new.clone(), new);
             self.bindings = commands::bindings(&self.settings);
-            theme::paint(ctx, self.settings.accent());
+            theme::paint(ctx, &self.settings);
             self.vim.numbers = self.settings.line_numbers().then_some(false);
         }
     }
@@ -601,7 +604,7 @@ impl App {
         });
         if let Some(w) = self.workspace.as_ref().filter(|_| self.graph.is_none() && !self.vim.is_asking()) {
             let vim = Some(&self.vim).filter(|_| self.uses_vim() && w.tab().is_some_and(|t| !t.reading && !t.is_canvas()));
-            status(&ctx, w, vim, &self.lists, self.host.as_ref(), &self.sync, &c, actions);
+            status(&ctx, vim, self.host.as_ref(), &self.sync, &c, actions);
         }
     }
 
@@ -663,6 +666,7 @@ impl App {
                 shown.insert(1 - split.active, second);
             }
             let mut vim = Some(&mut self.vim).filter(|_| uses_vim);
+            let counts = &self.lists.count;
             let (readers, editors, canvases, addons) = (&mut self.readers, &mut self.editors, &mut self.canvases, &mut self.addons);
             let split = shown.len() > 1;
             if split {
@@ -676,9 +680,11 @@ impl App {
                     if !active && ui.rect_contains_pointer(ui.max_rect()) && ui.input(|i| i.pointer.any_pressed()) {
                         actions.push(Action::Activate(i));
                     }
+                    let links = w.index.find(&w.tabs[i].path).map_or(0, |i| w.index.backlinks(i).len());
                     let tab = &mut w.tabs[i];
                     if !kit::phone(ui) {
-                        view_header(ui, tab, i, active, split, actions);
+                        let count = (active && !tab.is_plain() && !tab.is_canvas()).then_some((counts.2, counts.3, links));
+                        view_header(ui, tab, i, active, split, count, actions);
                     }
                     let mut env = reader::Env { addons, root: &w.root, index: &w.index, look, vault: &w.vault };
                     let outcome = if tab.is_canvas() {
@@ -861,7 +867,11 @@ impl App {
                     self.open_vault(ctx, &path);
                 }
             }
-            Action::Settings(settings) => return self.change_settings(ctx, settings),
+            Action::Settings(settings) => {
+                // A theme can come from a list, which has done its part.
+                self.overlay = None;
+                return self.change_settings(ctx, settings);
+            }
             Action::Dismiss => {}
         }
         self.lists.index = None;
@@ -921,7 +931,7 @@ impl App {
         self.settings = settings;
         self.bindings = commands::bindings(&self.settings);
         theme::apply(ctx, self.settings.theme);
-        theme::paint(ctx, self.settings.accent());
+        theme::paint(ctx, &self.settings);
         self.addons = self.find_addons();
         self.set_up_vim();
         let Some(w) = &mut self.workspace else { return };
@@ -949,6 +959,7 @@ impl App {
             Command::Template if w.tabs[active].is_plain() => return,
             Command::Template => overlay(OverlayKind::Template),
             Command::Versions => overlay(OverlayKind::Versions),
+            Command::ChooseTheme => overlay(OverlayKind::Themes),
             Command::Workspaces => overlay(OverlayKind::Workspaces(self.session.saved.iter().map(|(name, s)| (name.clone(), s.tabs.len())).collect())),
             Command::Find | Command::Replace => {
                 let tab = &mut w.tabs[active];
@@ -1675,11 +1686,10 @@ fn context(ui: &mut Ui, w: &Workspace, form: &mut Form, look: &Look, actions: &m
 
 /// In the corner, so that it takes no line of its own.
 #[allow(clippy::too_many_arguments)]
-fn status(ctx: &egui::Context, w: &Workspace, vim: Option<&Vim>, lists: &Lists, host: Option<&Host>, sync: &Sync, c: &theme::Colors, actions: &mut Vec<Action>) {
-    let tab = w.tab().filter(|t| !t.is_plain());
+fn status(ctx: &egui::Context, vim: Option<&Vim>, host: Option<&Host>, sync: &Sync, c: &theme::Colors, actions: &mut Vec<Action>) {
     let host = host.filter(|h| !h.ended());
     let failed = if let Some(Err(e)) = &sync.last { Some(e) } else { None };
-    if tab.is_none() && vim.is_none() && host.is_none() && failed.is_none() && !sync.is_running() {
+    if vim.is_none() && host.is_none() && failed.is_none() && !sync.is_running() {
         return;
     }
     egui::Area::new("status".into()).anchor(egui::Align2::RIGHT_BOTTOM, [0.0, 0.0]).order(egui::Order::Middle).show(ctx, |ui| {
@@ -1703,12 +1713,6 @@ fn status(ctx: &egui::Context, w: &Workspace, vim: Option<&Vim>, lists: &Lists, 
                     && ui.add(egui::Label::new(small("Not synced".into(), ui.visuals().warn_fg_color)).sense(Sense::click())).on_hover_text(e).clicked()
                 {
                     actions.push(Action::Run(Command::Sync));
-                }
-                if let Some(tab) = tab {
-                    let links = w.index.find(&tab.path).map_or(0, |i| w.index.backlinks(i).len());
-                    ui.label(small(if links == 1 { "1 backlink".into() } else { format!("{links} backlinks") }, c.muted));
-                    ui.label(small(format!("{} words", lists.count.2), c.muted));
-                    ui.label(small(format!("{} characters", lists.count.3), c.muted));
                 }
             });
         });
@@ -1778,7 +1782,7 @@ fn more_menu(ui: &mut Ui, split: bool, run: &mut dyn FnMut(Command)) {
 }
 
 /// Where a note is, and what can be done with it.
-fn view_header(ui: &mut Ui, tab: &crate::workspace::Tab, i: usize, active: bool, split: bool, actions: &mut Vec<Action>) {
+fn view_header(ui: &mut Ui, tab: &crate::workspace::Tab, i: usize, active: bool, split: bool, count: Option<(usize, usize, usize)>, actions: &mut Vec<Action>) {
     let c = kit::colors(ui);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), Sense::hover());
     let mut run = |command| actions.extend([Action::Activate(i), Action::Run(command)]);
@@ -1800,9 +1804,17 @@ fn view_header(ui: &mut Ui, tab: &crate::workspace::Tab, i: usize, active: bool,
             run(Command::Reading);
         }
     }
+    let mut room = 90.0;
+    if let Some((words, letters, links)) = count.filter(|_| rect.width() > 460.0) {
+        let many = |n: usize, one: &str, more: &str| format!("{n} {}", if n == 1 { one } else { more });
+        right.add_space(6.0);
+        let text = RichText::new(many(words, "word", "words")).size(12.0).color(c.dim);
+        right.label(text).on_hover_text(format!("{}\n{}", many(letters, "character", "characters"), many(links, "note links here", "notes link here")));
+        room = rect.right() - right.min_rect().left() + 8.0;
+    }
     let folder = tab.path.rsplit_once('/').map_or(String::new(), |(f, _)| f.replace('/', "  /  ") + "  /  ");
-    let title = kit::galley(ui, tab.title(), egui::FontId::proportional(12.5), if active { c.text } else { c.dim }, rect.width() - 180.0);
-    let folder = kit::galley(ui, &folder, egui::FontId::proportional(12.5), c.dim, rect.width() - 180.0 - title.size().x);
+    let title = kit::galley(ui, tab.title(), egui::FontId::proportional(12.5), if active { c.text } else { c.dim }, rect.width() - 2.0 * room);
+    let folder = kit::galley(ui, &folder, egui::FontId::proportional(12.5), c.dim, rect.width() - 2.0 * room - title.size().x);
     let start = rect.center() - egui::vec2((title.size().x + folder.size().x) / 2.0, title.size().y / 2.0);
     let next = start + egui::vec2(folder.size().x, 0.0);
     ui.painter().galley(start, folder, c.dim);
@@ -1830,7 +1842,6 @@ fn nothing_open(ui: &mut Ui, settings: &Settings, actions: &mut Vec<Action>) {
 fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, last: bool, actions: &mut Vec<Action>) {
     let c = kit::colors(ui);
     let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), kit::STRIP), Sense::hover());
-    ui.painter().rect_filled(strip, 0.0, c.side);
     ui.painter().hline(strip.x_range(), strip.bottom() - 0.5, egui::Stroke::new(1.0, c.line));
     kit::drag_area(ui, strip, "drag tabs");
     let mut space = strip;
@@ -1849,7 +1860,6 @@ fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, last: bool, actions: &mut Vec<A
     egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.set_height(kit::STRIP);
-        let mut before = false;
         for n in 0..count {
             let i = n.checked_sub(usize::from(graph));
             let tab = i.map(|i| &w.tabs[i]);
@@ -1861,19 +1871,10 @@ fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, last: bool, actions: &mut Vec<A
             response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, format!("Tab {title}")));
             let near = ui.rect_contains_pointer(rect);
             if on {
-                let round = egui::CornerRadius { nw: 8, ne: 8, ..Default::default() };
-                ui.painter().rect(rect, round, c.panel, egui::Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
-                // Open towards the note.
-                ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(rect.left() + 1.0, rect.bottom() - 2.0), egui::pos2(rect.right() - 1.0, rect.bottom())), 0.0, c.panel);
-            } else {
-                if near {
-                    ui.painter().rect_filled(rect.shrink2(egui::vec2(3.0, 4.0)), 6.0, c.hover);
-                }
-                if n > 0 && !before {
-                    ui.painter().vline(rect.left(), rect.center().y - 8.0..=rect.center().y + 8.0, egui::Stroke::new(1.0, c.line));
-                }
+                ui.painter().hline(rect.x_range(), rect.bottom() - 1.0, egui::Stroke::new(2.0, c.accent));
+            } else if near {
+                ui.painter().rect_filled(rect.shrink2(egui::vec2(3.0, 4.0)), 6.0, c.hover);
             }
-            before = on;
             let color = if on { c.bright } else { c.muted };
             let text = kit::galley(ui, title, egui::FontId::proportional(12.5), color, rect.width() - 38.0);
             ui.painter().galley(egui::pos2(rect.left() + 12.0, rect.center().y - text.size().y / 2.0), text, color);
@@ -1881,7 +1882,7 @@ fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, last: bool, actions: &mut Vec<A
             let close = ui.interact(end, response.id.with("close"), Sense::click());
             close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Close {title}")));
             if tab.is_some_and(|t| t.dirty) && !close.hovered() {
-                ui.painter().circle_filled(end.center(), 3.5, c.dim);
+                ui.painter().circle_filled(end.center(), 3.5, c.accent);
             } else if on || near {
                 if close.hovered() {
                     ui.painter().rect_filled(end, 5.0, c.active);
@@ -2112,10 +2113,13 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
         ui.spacing_mut().item_spacing.y = 0.0;
         match page {
             Page::Appearance => {
-                kit::wide_setting(ui, "Colours", "", |ui| {
+                kit::wide_setting(ui, "Colours", "Light and dark have a theme each.", |ui| {
                     kit::segments(ui, &[(Theme::System, if phone { "Automatic" } else { "Same as the desktop" }), (Theme::Light, "Light"), (Theme::Dark, "Dark")], &mut new.theme);
                 });
+                themes(ui, &mut new);
                 kit::wide_setting(ui, "Accent", "Of links and everything that is on or chosen.", |ui| accents(ui, &mut new));
+                kit::setting(ui, "Colourful headings", "In the colours that the theme has for them.", |ui| kit::toggle(ui, &mut new.colorful, "Colourful headings"));
+                kit::wide_setting(ui, "Font", "Of notes.", |ui| kit::segments(ui, &[(Font::OpenSans, "Open Sans"), (Font::Inter, "Inter")], &mut new.font));
                 kit::wide_setting(ui, "Text size", "Of notes, both while reading and editing.", |ui| {
                     let mut size = f64::from(new.text_size);
                     let text = size.to_string();
@@ -2217,9 +2221,80 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     }
 }
 
-/// Colors to choose from, of which the first is the one of the vault, or the usual one.
+/// The settings with a theme chosen.
+fn with_theme(settings: &Settings, p: &theme::Palette) -> Settings {
+    let mut new = settings.clone();
+    *(if p.dark { &mut new.dark } else { &mut new.light }) = p.id.to_owned();
+    if new.theme != Theme::System {
+        new.theme = if p.dark { Theme::Dark } else { Theme::Light };
+    }
+    // Obsidian's accent goes with its own colors.
+    if new.accent.is_none() && new.vault.accent.is_some() {
+        new.accent = Some(String::new());
+    }
+    new
+}
+
+/// Every theme as a small window in its colors.
+fn themes(ui: &mut Ui, new: &mut Settings) {
+    let (c, gap) = (kit::colors(ui), 10.0);
+    let least = if kit::phone(ui) { 140.0 } else { 104.0 };
+    let columns = ((ui.available_width() + gap) / (least + gap)).floor().max(1.0);
+    let wide = ((ui.available_width() + gap) / columns - gap).floor();
+    for dark in [false, true] {
+        ui.add_space(12.0);
+        ui.label(RichText::new(if dark { "Dark theme" } else { "Light theme" }).size(if kit::phone(ui) { 15.0 } else { 14.0 }).color(c.text));
+        ui.add_space(8.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(gap, 8.0);
+            for p in palettes::ALL.iter().filter(|p| p.dark == dark) {
+                let on = theme::palette(if dark { &new.dark } else { &new.light }, dark) == p;
+                let (rect, response) = ui.allocate_exact_size(egui::vec2(wide, 84.0), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, p.name));
+                if ui.is_rect_visible(rect) {
+                    let card = egui::Rect::from_min_size(rect.min, egui::vec2(wide, 62.0));
+                    theme_card(ui.painter(), card, &theme::colors(p, &Settings { accent: Some(String::new()), ..new.clone() }));
+                    let edge = if on { egui::Stroke::new(2.0, c.accent) } else { egui::Stroke::new(1.0, if response.hovered() { c.dim } else { c.line }) };
+                    ui.painter().rect_stroke(card, 7.0, edge, egui::StrokeKind::Inside);
+                    let color = if on { c.accent } else if response.hovered() { c.bright } else { c.muted };
+                    let name = kit::galley(ui, p.name, egui::FontId::proportional(12.0), color, wide);
+                    ui.painter().galley(egui::pos2(rect.center().x - name.size().x / 2.0, card.bottom() + 5.0), name, color);
+                }
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    *new = with_theme(new, p);
+                }
+            }
+        });
+        ui.add_space(12.0);
+        kit::line(ui);
+    }
+}
+
+fn theme_card(painter: &egui::Painter, card: egui::Rect, c: &theme::Colors) {
+    painter.rect_filled(card, 7.0, c.panel);
+    let side = egui::Rect::from_min_size(card.min, egui::vec2(card.width() * 0.26, card.height()));
+    painter.rect_filled(side, egui::CornerRadius { nw: 7, sw: 7, ..Default::default() }, c.side);
+    painter.vline(side.right(), card.y_range().shrink(1.0), egui::Stroke::new(1.0, c.line));
+    let bar = |x: f32, y: f32, wide: f32, high: f32, color| {
+        painter.rect_filled(egui::Rect::from_min_size(egui::pos2(x, card.top() + y), egui::vec2(wide, high)), high / 2.0, color);
+    };
+    for (i, part) in [0.6, 0.45, 0.55].into_iter().enumerate() {
+        bar(side.left() + 7.0, 14.0 + 10.0 * i as f32, side.width() * part, 3.0, if i == 0 { c.accent } else { c.dim });
+    }
+    let (left, room) = (side.right() + 9.0, card.right() - side.right() - 18.0);
+    bar(left, 12.0, room * 0.55, 5.0, c.heads[0]);
+    bar(left, 23.0, room * 0.92, 3.0, c.text);
+    bar(left, 30.0, room * 0.4, 3.0, c.text);
+    bar(left + room * 0.45, 30.0, room * 0.3, 3.0, c.accent);
+    painter.rect_filled(egui::Rect::from_min_size(egui::pos2(left, card.top() + 39.0), egui::vec2(room, 13.0)), 3.0, c.code);
+    bar(left + 5.0, 44.0, room * 0.2, 3.0, c.word);
+    bar(left + 8.0 + room * 0.2, 44.0, room * 0.25, 3.0, c.call);
+    bar(left + 11.0 + room * 0.45, 44.0, room * 0.25, 3.0, c.string);
+}
+
+/// Colors to choose from, of which the first is the one of the vault, or that of the theme.
 fn accents(ui: &mut Ui, new: &mut Settings) {
-    const ALL: [(&str, &str); 7] = [("", "Green"), ("8a5cf5", "Violet"), ("4c8df6", "Blue"), ("e0559b", "Pink"), ("e5534b", "Red"), ("e08a2b", "Orange"), ("d0a215", "Yellow")];
+    const ALL: [(&str, &str); 8] = [("", "As the theme"), ("2fa67c", "Green"), ("8a5cf5", "Violet"), ("4c8df6", "Blue"), ("e0559b", "Pink"), ("e5534b", "Red"), ("e08a2b", "Orange"), ("d0a215", "Yellow")];
     ui.spacing_mut().item_spacing.x = 7.0;
     let dark = ui.visuals().dark_mode;
     let mut all: Vec<(Option<String>, &str)> = ALL.iter().map(|(hex, name)| (Some((*hex).to_owned()), *name)).collect();
@@ -2229,7 +2304,7 @@ fn accents(ui: &mut Ui, new: &mut Settings) {
     }
     for (value, name) in all {
         let shown = value.as_deref().or(new.vault.accent.as_deref()).filter(|v| !v.is_empty());
-        let color = theme::colors(dark, shown).accent;
+        let color = theme::with_accent(theme::palette(if dark { &new.dark } else { &new.light }, dark), shown).accent;
         let size = if kit::phone(ui) { 34.0 } else { 22.0 };
         let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::click());
         ui.painter().circle_filled(rect.center(), size * 0.36, color);
@@ -2392,6 +2467,7 @@ impl Overlay {
                     OverlayKind::Search => "Search in all notes…",
                     OverlayKind::Template => "Choose a template…",
                     OverlayKind::Versions => "Restore a version of this note…",
+                    OverlayKind::Themes => "Choose a theme…",
                     OverlayKind::Workspaces(_) => "Choose a workspace, or type a name to save the open notes under…",
                     OverlayKind::Tag(tag) => &format!("Notes with #{tag}…"),
                 };
@@ -2511,6 +2587,19 @@ impl Overlay {
                 .filter(|p| matches(p, &words))
                 .map(|p| Item { title: p.rsplit('/').next().unwrap_or(&p).trim_end_matches(".md").to_owned(), detail: String::new(), action: Action::Template(p) })
                 .collect(),
+            OverlayKind::Themes => {
+                let item = |p: &'static theme::Palette| {
+                    let chosen = [&settings.light, &settings.dark].iter().any(|id| *id == p.id);
+                    let detail = format!("{}{}", if p.dark { "Dark" } else { "Light" }, if chosen { ", chosen" } else { "" });
+                    let mut new = with_theme(settings, p);
+                    if new.theme == Theme::System {
+                        // It is to be seen now.
+                        new.theme = if p.dark { Theme::Dark } else { Theme::Light };
+                    }
+                    Item { title: p.name.to_owned(), detail, action: Action::Settings(new) }
+                };
+                palettes::ALL.iter().filter(|p| matches(&format!("{} {}", p.name, if p.dark { "dark" } else { "light" }), &words)).map(item).collect()
+            }
             OverlayKind::Workspaces(all) => {
                 let name = self.query.trim();
                 let open = all.iter().filter(|(n, _)| matches(n, &words)).map(|(n, count)| Item { title: n.clone(), detail: if *count == 1 { "1 note".into() } else { format!("{count} notes") }, action: Action::OpenLayout(n.clone()) });
@@ -3137,7 +3226,7 @@ mod tests {
         settings("types.json", r#"{"types":{"done":"checkbox"}}"#);
         fs::write(d.path().join("Projects/List.md"), "---\nakas: x\naliases: [Engine room]\ndone:\n---\n\n- a\n").unwrap();
         let mut h = start(d.path());
-        assert_ne!(theme::now(&h.ctx).accent, theme::DARK.accent);
+        assert_ne!(theme::now(&h.ctx).accent, theme::DARK.colors.accent);
         press(&mut h, Modifiers::COMMAND, Key::N);
         assert_eq!(workspace(&h).tab().unwrap().path, "In/Untitled.md");
         // A link is written as the vault wants it.
@@ -3254,6 +3343,92 @@ mod tests {
             command(&mut h, "light dark");
             press(&mut h, Modifiers::COMMAND, Key::E);
         }
+    }
+
+    #[test]
+    fn themes_are_chosen_and_kept() {
+        let d = vault();
+        let mut h = start(d.path());
+        let file = d.path().join("settings.json");
+        app(&mut h).settings_file = Some(file.clone());
+        assert_eq!(theme::now(&h.ctx), theme::colors(theme::DARK, &Settings::default()));
+        command(&mut h, "choose theme");
+        type_text(&mut h, "latte");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.run_steps(2);
+        assert_eq!((h.ctx.theme(), app(&mut h).settings.light.as_str()), (egui::Theme::Light, "catppuccin-latte"));
+        press(&mut h, Modifiers::COMMAND, Key::Comma);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Gruvbox Light").click();
+        h.run_steps(2);
+        assert_eq!(theme::now(&h.ctx).panel, theme::palette("gruvbox-light", false).colors.panel);
+        let kept = Settings::load(&file).unwrap();
+        assert_eq!((kept.light.as_str(), kept.dark.as_str(), kept.theme), ("gruvbox-light", "material-dark", Theme::Light));
+    }
+
+    /// The same note in every theme, in the folder `VELLUM_SHOTS`.
+    #[test]
+    #[ignore = "writes pictures to VELLUM_SHOTS"]
+    fn screenshots_of_themes() {
+        let out = PathBuf::from(std::env::var_os("VELLUM_SHOTS").expect("set VELLUM_SHOTS"));
+        let d = vault();
+        let text = concat!(
+            "### Why another Markdown editor?\n\nNotes in **Markdown** are plain files, so they stay yours. Здесь можно писать и по-русски, with *emphasis* and ==marks==.\n\n",
+            "It supports `table`, `quote`, `code block` and all of the [CommonMark Spec](https://commonmark.org) and [[Welcome|links between notes]], with #tags.\n\n",
+            "| Author | Name | Notes |\n|:-:|:-:|---|\n| @jocs | Mark Text | An editor |\n| `x` | [[Welcome]] | Another row |\n\n",
+            "## Code\n\n```js\nconst marktext = 'under development' // now\nfunction status(n) {\n  return marktext + 42\n}\n```\n\n",
+            "> A quote that says something.\n\n- [ ] open\n- [x] done\n- a bullet\n\n$$\n\\int_0^\\infty f x dx\n$$\n");
+        fs::write(d.path().join("Untitled.md"), text).unwrap();
+        let mut h = start_at(d.path(), [1100.0, 860.0], 1.5);
+        until(&mut h, |w| w.index.find("Untitled.md").is_some());
+        app(&mut h).workspace.as_mut().unwrap().open("Untitled.md", None);
+        h.run_steps(4);
+        for p in palettes::ALL {
+            let settings = with_theme(&app(&mut h).settings, p);
+            let ctx = h.ctx.clone();
+            app(&mut h).apply(&ctx, Action::Settings(settings));
+            h.run_steps(3);
+            h.render().unwrap().save(out.join(format!("theme-{}.png", p.id))).unwrap();
+        }
+        let picture = image::RgbImage::from_fn(300, 220, |x, y| image::Rgb([(x * 255 / 300) as u8, (y * 255 / 220) as u8, 140]));
+        picture.save(d.path().join("sky.png")).unwrap();
+        let words = "The text goes next to the picture as far as that reaches, with **bold**, `code` and [[Welcome|links]], and what is left of it continues below, as wide as everything else. ".repeat(4);
+        fs::write(d.path().join("Pictures.md"), format!("# Pictures\n\n![[sky.png#left|220]]\n{words}\n\n![[sky.png#right|160x120]]\n\nA short one.\n\n![[sky.png#center|140]]\n\nBefore ![[sky.png|100]] after.\n")).unwrap();
+        app(&mut h).workspace.as_mut().unwrap().scan();
+        until(&mut h, |w| w.index.find("sky.png").is_some() && w.index.find("Pictures.md").is_some());
+        app(&mut h).workspace.as_mut().unwrap().open("Pictures.md", None);
+        for name in ["live", "reading"] {
+            for _ in 0..20 {
+                std::thread::sleep(Duration::from_millis(10));
+                h.run_steps(1);
+            }
+            h.render().unwrap().save(out.join(format!("pictures-{name}.png"))).unwrap();
+            press(&mut h, Modifiers::COMMAND, Key::E);
+        }
+        app(&mut h).workspace.as_mut().unwrap().open("Untitled.md", None);
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let settings = Settings { colorful: true, ..with_theme(&app(&mut h).settings, theme::DARK) };
+        app(&mut h).apply(&ctx, Action::Settings(settings.clone()));
+        let word = text.find("Markdown editor").unwrap();
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].select = Some(word..word + 8);
+        app(&mut h).focus_editor = true;
+        h.run_steps(6);
+        h.render().unwrap().save(out.join("theme-bar.png")).unwrap();
+        press(&mut h, Modifiers::COMMAND, Key::E);
+        h.run_steps(4);
+        h.render().unwrap().save(out.join("theme-reading.png")).unwrap();
+        app(&mut h).apply(&ctx, Action::Settings(Settings { font: Font::Inter, ..settings }));
+        h.run_steps(4);
+        h.render().unwrap().save(out.join("theme-inter.png")).unwrap();
+        command(&mut h, "choose theme");
+        type_text(&mut h, "dark");
+        h.run_steps(4);
+        h.render().unwrap().save(out.join("theme-choose.png")).unwrap();
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        press(&mut h, Modifiers::COMMAND, Key::Comma);
+        h.run_steps(4);
+        h.render().unwrap().save(out.join("theme-settings.png")).unwrap();
     }
 
     /// Pictures of the features that came from plugins, in the folder `VELLUM_SHOTS`.

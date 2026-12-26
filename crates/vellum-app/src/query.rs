@@ -163,7 +163,7 @@ pub fn tasks(ui: &mut Ui, answer: &Answer, state: &mut bool, index: &Index, look
             ui.push_id((g, i), |ui| {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
-                    let (rect, response) = ui.allocate_exact_size(vec2(size * 1.6, (size * 1.55).round()), Sense::click());
+                    let (rect, response) = ui.allocate_exact_size(vec2(size * 1.6, (size * crate::theme::LINE).round()), Sense::click());
                     let square = egui::Rect::from_center_size(rect.left_center() + vec2(size * 0.6, -size * 0.07), egui::Vec2::splat(size * 0.95));
                     reader::checkbox(ui.painter(), square, t.done, c);
                     response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, t.done, &t.text));

@@ -38,6 +38,7 @@ pub enum Command {
     LeftPanel,
     RightPanel,
     Theme,
+    ChooseTheme,
     Plugins,
     OpenInPlugins,
     OpenOutside,
@@ -138,6 +139,7 @@ commands! {
     LeftPanel "left-panel" "Toggle left sidebar" "" false;
     RightPanel "right-panel" "Toggle right sidebar" "" false;
     Theme "toggle-theme" "Switch between light and dark" "" false;
+    ChooseTheme "choose-theme" "Choose theme" "" false;
     Plugins "plugins" "Open plugin window" "Ctrl+Shift+P" false;
     OpenInPlugins "open-in-plugins" "Open current note in plugin window" "" true;
     OpenOutside "open-outside" "Open current note in default program" "" true;

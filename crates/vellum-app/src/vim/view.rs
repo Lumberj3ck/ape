@@ -210,7 +210,7 @@ impl View {
     pub fn draw(&mut self, ui: &Ui, vim: &Vim, tab: &Tab, galley: &Galley, origin: egui::Pos2, under: egui::layers::ShapeIdx, look: &Look, focused: bool) {
         let clip = ui.clip_rect();
         let text = tab.text.as_str();
-        let high = (look.size * 1.55).round();
+        let high = (look.size * crate::theme::LINE).round();
         let place = |at: usize| galley.pos_from_cursor(CCursor { index: characters(text, at).into(), prefer_next_row: true }).translate(origin.to_vec2());
         let at = place(vim.at.min(text.len()));
         let still = ScrollAnimation::none();

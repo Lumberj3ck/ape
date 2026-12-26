@@ -23,6 +23,11 @@ pub fn row(ui: &Ui) -> f32 {
     if phone(ui) { 44.0 } else { ROW }
 }
 
+/// The room on both sides of a note together. On the left are the arrows and levels of headings.
+pub fn margins(space: f32) -> f32 {
+    if space > 500.0 { 108.0 } else { 56.0 }
+}
+
 pub fn colors(ui: &Ui) -> Colors {
     theme::now(ui.ctx())
 }
@@ -45,10 +50,10 @@ fn sized_button(ui: &mut Ui, icon: char, name: &str, on: bool, space: f32, size:
     let more = if phone(ui) { 1.0 } else { 0.0 };
     let (space, size) = (space + 14.0 * more, size + 4.0 * more);
     let (rect, response) = ui.allocate_exact_size(vec2(space, space), Sense::click());
-    if response.hovered() || on {
-        ui.painter().rect_filled(rect, 6.0, if response.hovered() { c.active } else { c.hover });
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 6.0, c.active);
     }
-    let color = if response.hovered() || on { c.bright } else { c.muted };
+    let color = if on { c.accent } else if response.hovered() { c.bright } else { c.muted };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, icon_font(size), color);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, name));
     response.on_hover_text(name)
@@ -347,6 +352,9 @@ pub fn behind(format: &mut TextFormat, what: Behind) {
     (format.background, format.expand_bg) = (Color32::TRANSPARENT, what as u32 as f32);
 }
 
+/// The room to leave on both sides of code in a line, for the box behind it.
+pub const CHIP: f32 = 5.0;
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum Behind {
     Code = 1001,
@@ -393,7 +401,7 @@ pub fn boxes(ui: &Ui, galley: &Galley, at: Pos2, width: f32, c: &Colors) -> Shap
                     return;
                 }
                 let color = if what == Behind::Code { c.code } else { c.highlight };
-                shapes.push(Shape::rect_filled(r.expand2(vec2(if what == Behind::Code { 3.0 } else { 1.0 }, 1.5)), CornerRadius::same(4), color));
+                shapes.push(Shape::rect_filled(r.expand2(vec2(if what == Behind::Code { CHIP - 1.0 } else { 1.0 }, 1.5)), CornerRadius::same(4), color));
             }
         };
         for glyph in &row.glyphs {

@@ -9,7 +9,7 @@ use crate::kit::{self, Behind};
 use crate::obsidian::Obsidian;
 use crate::query;
 use crate::images::{Images, Picture, is_picture};
-use crate::theme::{Look, bold};
+use crate::theme::{LINE, Look, bold};
 use crate::workspace::{Tab, section};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::text_selection::LabelSelectionState;
@@ -21,12 +21,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use vellum_core::{Align, Block, Footnote, Index, Inline, Item, Look as Style, Shown, Target, Value, document, document_with, parse};
 
+/// Next to what is in the cell of a table.
+const PAD: f32 = 12.0;
+
 /// Notes inside notes inside notes.
 const DEPTH: usize = 4;
 
 #[derive(Default)]
 pub struct Reader {
     shown: Option<(String, u64, Shared)>,
+    look: Option<Look>,
     /// Heights of blocks at a width, so that those out of sight need no layout.
     heights: HashMap<usize, (f32, f32)>,
     /// Whether to go to the footnotes.
@@ -124,6 +128,9 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
         reader.shown = Some((tab.path.clone(), tab.version, Rc::new(document_with(&tab.text, look.strict))));
         reader.heights.clear();
     }
+    if reader.look.replace(*look).is_none_or(|l| l != *look) {
+        reader.heights.clear();
+    }
     let blocks = reader.shown.as_ref().unwrap().2.clone();
     let jump = tab.jump.take().map(|at| {
         fold::open(&mut tab.folds, &tab.text, &tab.note.headings, at);
@@ -138,7 +145,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
     let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look, memory: &mut reader.memory, depth: 0, click: None, over: None, whole: false, all: &blocks, done: false };
     egui::ScrollArea::vertical().id_salt(("reader", &tab.path)).auto_shrink(false).show(ui, |ui| {
         let space = ui.available_width();
-        let width = (space - 56.0).clamp(120.0, look.width);
+        let width = (space - kit::margins(space)).clamp(120.0, look.width);
         ui.add_space(16.0);
         ui.horizontal_top(|ui| {
             ui.add_space(((space - width) / 2.0).max(0.0));
@@ -223,6 +230,14 @@ impl Draw<'_> {
         }
     }
 
+    /// Draws something with another look.
+    fn with(&mut self, look: &Look, draw: impl FnOnce(&mut Draw)) {
+        let mut inner = Draw { look, addons: self.addons, memory: self.memory, click: None, ..*self };
+        draw(&mut inner);
+        let click = inner.click;
+        self.click = self.click.take().or(click);
+    }
+
     fn block(&mut self, ui: &mut Ui, block: &Block, first: bool) {
         let size = self.look.size;
         let c = self.look.colors;
@@ -238,7 +253,7 @@ impl Draw<'_> {
                     let widest = (ui.available_width() - 160.0).max(80.0);
                     egui::Grid::new("properties").min_row_height(0.0).num_columns(2).spacing([28.0, 7.0]).show(ui, |ui| {
                         for (name, value) in all {
-                            ui.label(RichText::new(name).color(c.muted).size(size - 1.5).line_height(Some(((size - 1.5) * 1.55).round())));
+                            ui.label(RichText::new(name).color(c.muted).size(size - 1.5).line_height(Some(((size - 1.5) * LINE).round())));
                             let value = document(value);
                             match &value[..] {
                                 [Block::Paragraph(text)] => {
@@ -256,7 +271,11 @@ impl Draw<'_> {
                     });
                 });
             }
-            Block::Heading { level, text, .. } => self.text(ui, text, self.look.heading(*level), true),
+            Block::Heading { level, text, .. } => {
+                let bright = c.heads[usize::from(level.clamp(&1, &6) - 1)];
+                let colored = Look { colors: crate::theme::Colors { bright, ..c }, ..*self.look };
+                self.with(&colored, |draw| draw.text(ui, text, colored.heading(*level), true));
+            }
             Block::Paragraph(text) => self.text(ui, text, size, false),
             Block::List { start, items } => {
                 for (i, item) in items.iter().enumerate() {
@@ -314,66 +333,48 @@ impl Draw<'_> {
             }
             Block::Table { align, rows } => {
                 let table = ui.id();
+                let widths = self.columns(ui, rows, size - 0.5);
                 let shown = egui::ScrollArea::horizontal().show(ui, |ui| {
-                    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-                    let widest = (ui.available_width() / columns.max(1) as f32 - 26.0).max(90.0);
-                    let (mut lefts, mut tops) = (Vec::new(), Vec::new());
-                    let grid = Frame::new().inner_margin(Margin::symmetric(12, 7)).show(ui, |ui| egui::Grid::new("table").min_row_height(0.0).spacing([24.0, 13.0]).max_col_width(widest).show(ui, |ui| {
-                        for (i, row) in rows.iter().enumerate() {
-                            tops.push(ui.cursor().top());
-                            for (n, cell) in row.iter().enumerate() {
-                                if n == lefts.len() {
-                                    lefts.push(ui.cursor().left());
-                                }
-                                let share = match align.get(n) {
-                                    Some(Align::Center) => 0.5,
-                                    Some(Align::Right) => 1.0,
-                                    _ => 0.0,
-                                };
-                                let id = |row: usize| table.with((row, n));
-                                let content = |draw: &mut Self, ui: &mut Ui| {
-                                    ui.push_id(n, |ui| {
-                                        ui.vertical(|ui| {
-                                            ui.set_max_width(widest);
-                                            draw.text(ui, cell, size - 0.5, i == 0);
-                                        })
-                                        .response
-                                        .rect
-                                        .width()
-                                    })
-                                    .inner
-                                };
-                                if share == 0.0 {
-                                    content(self, ui);
-                                    continue;
-                                }
-                                // The widths come from the last time it was drawn.
-                                let width = |draw: &Self, row| draw.memory.cells.get(&id(row)).copied().unwrap_or(0.0);
-                                let column = (0..rows.len()).map(|row| width(self, row)).fold(0.0, f32::max);
-                                let old = width(self, i);
-                                let new = ui
-                                    .horizontal_top(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 0.0;
-                                        ui.add_space((column - old) * share);
-                                        content(self, ui)
-                                    })
-                                    .inner;
-                                if new != old {
-                                    self.memory.cells.insert(id(i), new);
-                                    ui.ctx().request_discard("a table cell got another width");
-                                }
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    let start = ui.cursor().min;
+                    let wide = widths.iter().map(|w| w + PAD * 2.0).sum::<f32>();
+                    let (mut top, mut tops) = (start.y, Vec::new());
+                    for (i, row) in rows.iter().enumerate() {
+                        let (mut left, mut high) = (start.x + PAD, 0.0f32);
+                        for (n, (cell, &column)) in row.iter().zip(&widths).enumerate() {
+                            let share = match align.get(n) {
+                                Some(Align::Center) => 0.5,
+                                Some(Align::Right) => 1.0,
+                                _ => 0.0,
+                            };
+                            // The width of what is in it comes from the last time it was drawn.
+                            let id = table.with((i, n));
+                            let old = self.memory.cells.get(&id).copied().unwrap_or(0.0);
+                            let space = Rect::from_min_size(pos2(left, top + 6.0), vec2(column, 0.0)).translate(vec2(((column - old) * share).max(0.0), 0.0));
+                            let mut inside = ui.new_child(egui::UiBuilder::new().max_rect(space).id_salt((i, n)).layout(egui::Layout::top_down(egui::Align::Min)));
+                            self.text(&mut inside, cell, size - 0.5, i == 0);
+                            let used = inside.min_rect();
+                            high = high.max(used.height());
+                            left += column + PAD * 2.0;
+                            if share > 0.0 && used.width() != old {
+                                self.memory.cells.insert(id, used.width());
+                                ui.ctx().request_discard("a table cell got another width");
                             }
-                            ui.end_row();
                         }
-                    }));
-                    let area = grid.response.rect.shrink(0.5);
-                    let line = Stroke::new(1.0, c.line);
-                    ui.painter().rect_stroke(area, 6.0, line, egui::StrokeKind::Inside);
-                    for x in lefts.iter().skip(1) {
-                        ui.painter().vline(x - 12.0, area.y_range(), line);
+                        top += high.max((size * LINE).round()) + 12.0;
+                        tops.push(top);
                     }
-                    for y in tops.iter().skip(1) {
-                        ui.painter().hline(area.x_range(), y - 6.5, line);
+                    let (area, _) = ui.allocate_exact_size(vec2(wide, top - start.y), Sense::hover());
+                    let area = area.shrink(0.5);
+                    let line = Stroke::new(1.0, c.grid);
+                    ui.painter().rect_stroke(area, 3.0, line, egui::StrokeKind::Inside);
+                    let mut x = start.x;
+                    for w in &widths[..widths.len().max(1) - 1] {
+                        x += w + PAD * 2.0;
+                        ui.painter().vline(x, area.y_range(), line);
+                    }
+                    for y in &tops[..tops.len().max(1) - 1] {
+                        ui.painter().hline(area.x_range(), *y, line);
                     }
                 });
                 if shown.content_size.x > shown.inner_rect.width() + 1.0 {
@@ -431,12 +432,40 @@ impl Draw<'_> {
         }
     }
 
+    /// How wide the columns of a table are. Together they fill the space, and only if that is too
+    /// little, the widest are made narrower.
+    fn columns(&self, ui: &Ui, rows: &[Vec<Vec<Inline>>], size: f32) -> Vec<f32> {
+        let mut widths = vec![0.0f32; rows.iter().map(Vec::len).max().unwrap_or(0)];
+        for (i, row) in rows.iter().enumerate() {
+            for (cell, width) in row.iter().zip(&mut widths) {
+                let (mut text, mut most) = (String::new(), 0.0f32);
+                let mut more = 2.0;
+                for part in cell {
+                    match part {
+                        Inline::Text { text: t, look, .. } => {
+                            text += t;
+                            more += if look.code { kit::CHIP * 2.0 + t.len() as f32 } else { 0.0 };
+                        }
+                        Inline::Break => text.push('\n'),
+                        Inline::Embed { .. } => most = 160.0,
+                    }
+                }
+                let strong = i == 0 || cell.iter().any(|t| matches!(t, Inline::Text { look, .. } if look.strong));
+                let text = ui.painter().layout_no_wrap(text, self.look.text(size, strong), Color32::PLACEHOLDER);
+                *width = width.max(most.max(text.size().x + more).ceil());
+            }
+        }
+        let space = ui.available_width() - PAD * 2.0 * widths.len() as f32 - 1.0;
+        fit(&mut widths, space);
+        widths
+    }
+
     fn item(&mut self, ui: &mut Ui, item: &Item, number: Option<u64>) {
         let (size, c) = (self.look.size, self.look.colors);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             let mark_width = if number.is_some() { size * 1.9 } else { size * 1.5 };
-            let line = vec2(mark_width, (size * 1.55).round());
+            let line = vec2(mark_width, (size * LINE).round());
             let clickable = item.task.is_some() && self.depth == 0;
             let (rect, response) = ui.allocate_exact_size(line, if clickable { Sense::click() } else { Sense::hover() });
             let painter = ui.painter();
@@ -453,7 +482,7 @@ impl Draw<'_> {
                 }
                 (None, Some(n)) => {
                     let at = egui::pos2(rect.left() + size * 1.5, rect.center().y);
-                    painter.text(at, egui::Align2::RIGHT_CENTER, format!("{n}."), FontId::proportional(size), c.dim);
+                    painter.text(at, egui::Align2::RIGHT_CENTER, format!("{n}."), self.look.text(size, false), c.dim);
                 }
                 (None, None) => {
                     painter.circle_filled(middle, size * 0.16, c.dim);
@@ -510,7 +539,7 @@ impl Draw<'_> {
             ui.set_width(ui.available_width());
             let head = ui.horizontal_top(|ui| {
                 let sign_at = |ui: &mut Ui, sign, size: f32| {
-                    let (rect, _) = ui.allocate_exact_size(vec2(size + 2.0, (self.look.size * 1.55).round()), Sense::hover());
+                    let (rect, _) = ui.allocate_exact_size(vec2(size + 2.0, (self.look.size * LINE).round()), Sense::hover());
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, sign, kit::icon_font(size), color);
                 };
                 if kind != "details" {
@@ -520,10 +549,7 @@ impl Draw<'_> {
                     sign_at(ui, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }, size * 0.9);
                 }
                 let colored = Look { colors: crate::theme::Colors { bright: color, ..self.look.colors }, ..*self.look };
-                let mut inner = Draw { look: &colored, addons: self.addons, memory: self.memory, click: None, ..*self };
-                inner.text(ui, title, size, true);
-                let click = inner.click;
-                self.click = self.click.take().or(click);
+                self.with(&colored, |draw| draw.text(ui, title, size, true));
             });
             if folded.is_some() {
                 let head = ui.interact(head.response.rect, id, Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -638,20 +664,18 @@ impl Draw<'_> {
             c.accent
         } else if self.done {
             c.dim
-        } else if strong || style.strong {
+        } else if strong || style.strong || style.highlight {
             c.bright
         } else {
             c.text
         };
         let mut format = TextFormat {
             font_id: if style.code {
-                FontId::monospace(size - 1.5)
-            } else if strong || style.strong {
-                bold(size)
+                self.look.code(size - 1.5)
             } else {
-                FontId::proportional(size)
+                self.look.text(size, strong || style.strong)
             },
-            line_height: Some((size * 1.55).round()),
+            line_height: Some((size * LINE).round()),
             color,
             italics: style.emphasis || style.math,
             strikethrough: if style.strike || self.done { Stroke::new(1.0, color) } else { Stroke::NONE },
@@ -663,11 +687,11 @@ impl Draw<'_> {
             format.valign = if style.raised { egui::Align::TOP } else { egui::Align::BOTTOM };
         }
         if style.key {
-            format.font_id = FontId::monospace(size - 2.5);
+            format.font_id = self.look.code(size - 2.5);
         }
         if style.highlight {
             kit::behind(&mut format, Behind::Highlight);
-        } else if style.underline {
+        } else if style.underline || link {
             kit::behind(&mut format, Behind::Under);
         } else if style.code || style.key {
             kit::behind(&mut format, Behind::Code);
@@ -943,6 +967,34 @@ pub fn task_box(painter: &egui::Painter, square: Rect, state: char, c: &crate::t
     }
 }
 
+/// Makes columns as wide as the space, or if they need more, takes it from the widest ones. They
+/// stay wide enough to be read, even if that is too wide.
+fn fit(widths: &mut [f32], space: f32) {
+    const LEAST: f32 = 90.0;
+    let sum: f32 = widths.iter().sum();
+    if sum <= space {
+        // Wide columns get more of the rest, but narrow ones get some too.
+        let whole = sum + 60.0 * widths.len() as f32;
+        for w in widths {
+            *w += (space - sum) * (*w + 60.0) / whole;
+        }
+        return;
+    }
+    let mut order = widths.to_vec();
+    order.sort_by(f32::total_cmp);
+    let (mut left, mut most) = (space, LEAST);
+    for (i, w) in order.iter().enumerate() {
+        most = left / (order.len() - i) as f32;
+        if *w > most {
+            break;
+        }
+        left -= w;
+    }
+    for w in widths {
+        *w = w.min(most.max(LEAST));
+    }
+}
+
 /// Text drawn together, and what its parts do when clicked.
 #[derive(Default)]
 struct Run {
@@ -951,13 +1003,18 @@ struct Run {
     links: Vec<(Range<usize>, Click)>,
     /// Numbers of footnotes, with their names.
     notes: Vec<(Range<usize>, String)>,
+    /// Whether the last part was code, whose box needs room after it.
+    code: bool,
     /// Where they are, and their size and color.
     formulas: Vec<(usize, String, f32, Color32)>,
 }
 
 impl Run {
     fn add(&mut self, text: &str, format: TextFormat) {
-        self.job.append(text, 0.0, format);
+        let code = format.expand_bg == Behind::Code as u32 as f32;
+        let space = if code != self.code { kit::CHIP } else { 0.0 };
+        self.code = code;
+        self.job.append(text, space, format);
         self.chars += text.chars().count();
     }
 }
@@ -968,19 +1025,13 @@ const KEYWORDS: &str = " abstract and as async await begin bool break case catch
 /// detail, which keeps it small and quick.
 pub fn highlight(language: &str, text: &str, look: &Look) -> LayoutJob {
     let c = &look.colors;
-    let dark = c.panel.r() < 128;
-    let pick = |on_dark: u32, on_light: u32| {
-        let hex = if dark { on_dark } else { on_light };
-        Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-    };
-    let (word, string, number) = (pick(0xc792ea, 0x7b3fb0), pick(0xa5cf8b, 0x3d7a1f), pick(0xf0a070, 0xb35310));
     let mut job = LayoutJob::default();
     let mut add = |t: &str, color| {
-        job.append(t, 0.0, TextFormat { font_id: FontId::monospace(look.size - 2.0), color, line_height: Some((look.size * 1.4).round()), ..Default::default() });
+        job.append(t, 0.0, TextFormat { font_id: look.code(look.size - 2.0), color, line_height: Some((look.size * 1.4).round()), ..Default::default() });
     };
     let language = language.to_lowercase();
     if matches!(language.as_str(), "" | "text" | "txt" | "plain" | "md" | "markdown" | "mermaid" | "dataview" | "tasks" | "query") {
-        add(text, c.text);
+        add(text, c.written);
         return job;
     }
     let hash = matches!(language.as_str(), "py" | "python" | "sh" | "bash" | "zsh" | "shell" | "fish" | "rb" | "ruby" | "yaml" | "yml" | "toml" | "r" | "perl" | "make" | "makefile" | "dockerfile" | "nix");
@@ -990,9 +1041,9 @@ pub fn highlight(language: &str, text: &str, look: &Look) -> LayoutJob {
         let line = rest.find('\n').unwrap_or(rest.len());
         let word_end = rest.find(|c: char| !c.is_alphanumeric() && c != '_').unwrap_or(rest.len());
         let (len, color) = if (hash && first == '#') || (dashes && rest.starts_with("--")) || (!hash && !dashes && rest.starts_with("//")) {
-            (line, c.dim)
+            (line, c.comment)
         } else if !hash && rest.starts_with("/*") {
-            (rest.find("*/").map_or(rest.len(), |i| i + 2), c.dim)
+            (rest.find("*/").map_or(rest.len(), |i| i + 2), c.comment)
         } else if matches!(first, '"' | '`') || (first == '\'' && rest[1..line.max(1)].contains('\'')) {
             let limit = if first == '`' { rest.len() } else { line };
             let mut escaped = false;
@@ -1001,13 +1052,14 @@ pub fn highlight(language: &str, text: &str, look: &Look) -> LayoutJob {
                 escaped = *ch == '\\' && !escaped;
                 ends
             });
-            (end.map_or(limit, |(i, _)| i + 2), string)
+            (end.map_or(limit, |(i, _)| i + 2), c.string)
         } else if first.is_ascii_digit() {
-            (rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '_').unwrap_or(rest.len()), number)
+            (rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '.' && c != '_').unwrap_or(rest.len()), c.number)
         } else if word_end > 0 {
-            (word_end, if KEYWORDS.contains(&format!(" {} ", &rest[..word_end])) { word } else { c.text })
+            let call = rest[word_end..].starts_with(['(', '!']) && !rest[word_end..].starts_with("!=");
+            (word_end, if KEYWORDS.contains(&format!(" {} ", &rest[..word_end])) { c.word } else if call { c.call } else { c.written })
         } else {
-            (first.len_utf8(), c.text)
+            (first.len_utf8(), c.written)
         };
         add(&rest[..len], color);
         rest = &rest[len..];
@@ -1022,11 +1074,18 @@ mod tests {
 
     #[test]
     fn highlighting_keeps_all_text() {
-        let look = Look { colors: DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
         for (language, text) in [("rust", "let a = 'x'; // é\nfn b<'a>() { \"q\\\"\" }"), ("py", "# c\nx = 'it''s' + \"\n1.5e3"), ("js", "`a\nb` /* x"), ("c", "'"), ("", "a")] {
             let job = highlight(language, text, &look);
             assert_eq!(job.text, text);
         }
         assert_eq!(highlight("rust", "let x = 1", &look).sections.len(), 3);
+    }
+    #[test]
+    fn columns_fill_the_space() {
+        for (mut widths, space, want) in [(vec![40.0, 40.0], 300.0, vec![150.0, 150.0]), (vec![50.0, 900.0], 400.0, vec![50.0, 350.0]), (vec![500.0; 5], 300.0, vec![90.0; 5]), (vec![], 300.0, vec![])] {
+            fit(&mut widths, space);
+            assert_eq!(widths, want);
+        }
     }
 }

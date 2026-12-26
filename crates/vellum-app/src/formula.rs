@@ -125,7 +125,7 @@ fn recolor(list: &mut DisplayList, to: Color) {
 
 /// How high a line must be to have room for a formula in it.
 pub fn line_height(formula: &Formula, size: f32) -> f32 {
-    ((formula.height + 0.5) * size).max(size * 1.55).round()
+    ((formula.height + 0.5) * size).max(size * crate::theme::LINE).round()
 }
 
 /// Where letters stand in a line of text.

@@ -15,11 +15,26 @@ pub enum Theme {
     Light,
 }
 
+/// What notes are written with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Font {
+    #[default]
+    OpenSans,
+    Inter,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 /// What has no value is as the vault says, which can be set in Obsidian.
 pub struct Settings {
     pub theme: Theme,
+    /// The ids of the themes for a light and a dark window.
+    pub light: String,
+    pub dark: String,
+    /// Give headings the colors of the theme.
+    pub colorful: bool,
+    pub font: Font,
     pub text_size: f32,
     pub line_width: f32,
     /// Hide Markdown punctuation except on the line being edited.
@@ -102,8 +117,12 @@ impl Default for Settings {
     fn default() -> Settings {
         Settings {
             theme: Theme::default(),
+            light: crate::theme::LIGHT.id.into(),
+            dark: crate::theme::DARK.id.into(),
+            colorful: false,
+            font: Font::default(),
             text_size: 15.5,
-            line_width: 720.0,
+            line_width: 750.0,
             live_preview: None,
             open_in_reading_view: None,
             accent: None,
@@ -147,7 +166,7 @@ impl Settings {
             Err(e) => return Err(e),
         };
         s.text_size = if s.text_size.is_finite() { s.text_size.clamp(9.0, 40.0) } else { 15.5 };
-        s.line_width = if s.line_width.is_finite() { s.line_width.clamp(300.0, 4000.0) } else { 720.0 };
+        s.line_width = if s.line_width.is_finite() { s.line_width.clamp(300.0, 4000.0) } else { 750.0 };
         Ok(s)
     }
 

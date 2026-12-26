@@ -217,7 +217,7 @@ mod tests {
         // Other files are not shown.
         assert_eq!(image.pixels[30], egui::Color32::TRANSPARENT);
         assert!(try_it("<svg").is_err());
-        let look = Look { colors: crate::theme::DARK, size: 15.0, width: 700.0, live: true, web: false, strict: false };
+        let look = Look { colors: crate::theme::DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
         let svg = mermaid_rs_renderer::render_strict("flowchart TD\n A[Start] --> B{Is it?}", options(&look)).unwrap();
         assert!(draw(svg.as_bytes()).unwrap().size[1] > 100);
         assert!(try_it(&format!("<svg xmlns=\"http://www.w3.org/2000/svg\">{}", "<g>".repeat(50_000))).is_err());
