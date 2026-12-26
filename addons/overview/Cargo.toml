@@ -7,7 +7,7 @@ edition = "2024"
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
-vellum-addon = { path = "../sdk" }
+ape-addon = { path = "../sdk" }
 
 [profile.release]
 opt-level = "s"

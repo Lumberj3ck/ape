@@ -19,5 +19,5 @@ strip = true
 opt-level = 2
 
 # Deriving keys is slow on purpose.
-[profile.dev.package.vellum-sync]
+[profile.dev.package.ape-sync]
 opt-level = 2

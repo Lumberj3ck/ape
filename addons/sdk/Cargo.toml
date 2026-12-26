@@ -1,8 +1,8 @@
 [package]
-name = "vellum-addon"
+name = "ape-addon"
 version = "0.1.0"
 edition = "2024"
-description = "Write Vellum add-ons in Rust"
+description = "Write Ape add-ons in Rust"
 
 [dependencies]
 serde_json = "1"

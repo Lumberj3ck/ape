@@ -6,7 +6,7 @@
 //! ```
 //! ````
 
-use vellum_addon::{Value, addon, json, notes};
+use ape_addon::{Value, addon, json, notes};
 
 addon!(run);
 

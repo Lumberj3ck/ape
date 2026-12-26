@@ -1,7 +1,7 @@
-//! Write Vellum add-ons in Rust. See `addons/overview` for a whole one.
+//! Write Ape add-ons in Rust. See `addons/overview` for a whole one.
 //!
 //! ```ignore
-//! vellum_addon::addon!(run);
+//! ape_addon::addon!(run);
 //! fn run(input: &Value) -> Result<Value, String> { … }
 //! ```
 //!
@@ -16,18 +16,18 @@
 pub use serde_json::{Value, json};
 
 #[cfg(target_arch = "wasm32")]
-#[link(wasm_import_module = "vellum")]
+#[link(wasm_import_module = "ape")]
 unsafe extern "C" {
     #[link_name = "call"]
     fn host_call(at: *const u8, len: usize) -> i64;
 }
 
-/// Asks Vellum something. This needs the permission `read`.
+/// Asks Ape something. This needs the permission `read`.
 #[cfg(target_arch = "wasm32")]
 fn ask(question: Value) -> Result<Value, String> {
     let question = question.to_string();
     let answer = unsafe { host_call(question.as_ptr(), question.len()) };
-    // Vellum put the answer in memory that it got from `alloc`.
+    // Ape put the answer in memory that it got from `alloc`.
     let answer = unsafe { take((answer >> 32) as u32 as *mut u8, answer as u32 as usize) };
     let answer: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
     match answer["error"].as_str() {
@@ -38,7 +38,7 @@ fn ask(question: Value) -> Result<Value, String> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn ask(_: Value) -> Result<Value, String> {
-    Err("only Vellum can answer this".into())
+    Err("only Ape can answer this".into())
 }
 
 /// All notes, each as `{"path", "tags", "tasksOpen", "tasksDone"}`.
@@ -74,20 +74,20 @@ pub fn answer(input: &[u8], run: fn(&Value) -> Result<Value, String>) -> i64 {
     ((Box::into_raw(bytes).cast::<u8>() as usize as i64) << 32) | len as i64
 }
 
-/// Makes `fn(&Value) -> Result<Value, String>` what Vellum runs.
+/// Makes `fn(&Value) -> Result<Value, String>` what Ape runs.
 #[macro_export]
 macro_rules! addon {
     ($run:path) => {
         // Elsewhere, such as in tests, these names would clash with others.
         #[cfg_attr(target_arch = "wasm32", unsafe(export_name = "alloc"))]
-        pub extern "C" fn __vellum_alloc(len: usize) -> *mut u8 {
+        pub extern "C" fn __ape_alloc(len: usize) -> *mut u8 {
             $crate::alloc(len)
         }
 
         /// # Safety
-        /// The input has to be in memory from `__vellum_alloc`, and is used up.
+        /// The input has to be in memory from `__ape_alloc`, and is used up.
         #[cfg_attr(target_arch = "wasm32", unsafe(export_name = "run"))]
-        pub unsafe extern "C" fn __vellum_run(at: *mut u8, len: usize) -> i64 {
+        pub unsafe extern "C" fn __ape_run(at: *mut u8, len: usize) -> i64 {
             let input = unsafe { $crate::take(at, len) };
             $crate::answer(&input, $run)
         }

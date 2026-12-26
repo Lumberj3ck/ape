@@ -169,6 +169,89 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
+name = "ape"
+version = "0.1.0"
+dependencies = [
+ "ape-core",
+ "ape-sync",
+ "eframe",
+ "egui_kittest",
+ "image",
+ "jiff",
+ "krilla",
+ "mermaid-rs-renderer",
+ "percent-encoding",
+ "qrcode",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-svg",
+ "ratex-types",
+ "regex",
+ "resvg",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ttf-parser",
+ "wasmi",
+ "wat",
+]
+
+[[package]]
+name = "ape-android"
+version = "0.1.0"
+dependencies = [
+ "ape",
+ "eframe",
+ "jni",
+ "winit",
+]
+
+[[package]]
+name = "ape-core"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "nucleo-matcher",
+ "percent-encoding",
+ "postcard",
+ "pulldown-cmark",
+ "rayon",
+ "regex",
+ "rustc-hash 2.1.5",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+ "trash",
+]
+
+[[package]]
+name = "ape-sync"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "aes-gcm",
+ "ape-sync",
+ "base64 0.23.1",
+ "crypto_secretbox",
+ "diffy",
+ "flate2",
+ "hmac",
+ "jiff",
+ "pbkdf2",
+ "rand",
+ "roxmltree",
+ "scrypt",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "twox-hash",
+ "unicode-normalization",
+ "ureq",
+]
+
+[[package]]
 name = "arboard"
 version = "3.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4389,89 +4472,6 @@ dependencies = [
  "glifo",
  "hashbrown 0.17.2",
  "vello_common",
-]
-
-[[package]]
-name = "vellum"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "egui_kittest",
- "image",
- "jiff",
- "krilla",
- "mermaid-rs-renderer",
- "percent-encoding",
- "qrcode",
- "ratex-layout",
- "ratex-parser",
- "ratex-svg",
- "ratex-types",
- "regex",
- "resvg",
- "serde",
- "serde_json",
- "tempfile",
- "ttf-parser",
- "vellum-core",
- "vellum-sync",
- "wasmi",
- "wat",
-]
-
-[[package]]
-name = "vellum-android"
-version = "0.1.0"
-dependencies = [
- "eframe",
- "jni",
- "vellum",
- "winit",
-]
-
-[[package]]
-name = "vellum-core"
-version = "0.1.0"
-dependencies = [
- "jiff",
- "nucleo-matcher",
- "percent-encoding",
- "postcard",
- "pulldown-cmark",
- "rayon",
- "regex",
- "rustc-hash 2.1.5",
- "serde",
- "serde-saphyr",
- "serde_json",
- "tempfile",
- "trash",
-]
-
-[[package]]
-name = "vellum-sync"
-version = "0.1.0"
-dependencies = [
- "aes",
- "aes-gcm",
- "base64 0.23.1",
- "crypto_secretbox",
- "diffy",
- "flate2",
- "hmac",
- "jiff",
- "pbkdf2",
- "rand",
- "roxmltree",
- "scrypt",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "twox-hash",
- "unicode-normalization",
- "ureq",
- "vellum-sync",
 ]
 
 [[package]]
