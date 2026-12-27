@@ -13,6 +13,15 @@ Android asks for access to all files then.
 Not on phones: Git, PDF export, two notes side by side. There is no sync while
 the app is closed.
 
+## Install
+
+Get the `.apk` from the [latest release](https://github.com/Lumberj3ck/ape/releases/latest) with the
+phone and open it. Android asks whether the browser may install apps. There is no update by itself:
+install the next version over this one, and the vaults stay.
+
+A version you built yourself is signed with another key and has to be removed first, together with
+the vaults in it, so sync before.
+
 ## Build it
 
 ```sh

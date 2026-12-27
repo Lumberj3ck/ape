@@ -38,7 +38,17 @@ it as it is. It is written in Rust and shows its first frame in about a tenth of
 
 ## Install
 
-There are no ready-made downloads yet. With [Rust](https://rustup.rs) 1.92 or newer and a C compiler:
+From the [latest release](https://github.com/Lumberj3ck/ape/releases/latest):
+
+| | |
+|--|--|
+| Debian, Ubuntu, Mint | the `.deb`, then `sudo apt install ./ape-*.deb` |
+| Other Linux systems, x86-64 with glibc 2.35 or newer | the `.tar.gz`, which has the program `ape` in it |
+| Android 11 or newer, arm64 | the `.apk`, see [Android](docs/android.md) |
+
+`ape ~/Notes` opens a folder. Without one, `ape` opens the vault used last.
+
+To build it instead, with [Rust](https://rustup.rs) 1.92 or newer and a C compiler:
 
 ```sh
 git clone https://github.com/Lumberj3ck/ape && cd ape
@@ -46,8 +56,6 @@ cargo build --release
 target/release/ape docs/demo    # the vault in the pictures
 target/release/ape ~/Notes      # your own
 ```
-
-Without a folder, `ape` opens the vault used last. For phones, see [Android](docs/android.md).
 
 Ape is young, so keep a backup of your notes.
 
@@ -57,6 +65,7 @@ Ape is young, so keep a backup of your notes.
 - [Sync between devices](docs/sync.md)
 - [Android](docs/android.md)
 - [Features from plugins, and add-ons](docs/plugins.md)
+- [Changes](CHANGELOG.md), and [how releases are made](packaging/README.md)
 
 ## Speed
 
