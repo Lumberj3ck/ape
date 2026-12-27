@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Ape
+GenericName=Notes
+Comment=Notes as Markdown files
+Exec=ape
+Icon=ape
+Terminal=false
+Categories=Office;
+Keywords=notes;markdown;vault;
+StartupWMClass=ape

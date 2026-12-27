@@ -1,0 +1,20 @@
+# Changes
+
+## 0.1.0
+
+The first release, for Linux (x86-64) and Android (arm64).
+
+- Opens folders of Markdown notes, such as Obsidian vaults, and reads their settings without changing
+  them.
+- Live preview, reading view and source; links, embeds, callouts, properties, tables, tasks, formulas
+  and Mermaid diagrams.
+- Graph, canvas, Bases as table, cards, list and board, `tasks` and `dataview` blocks, calendar,
+  backlinks, outline, and search with operators.
+- Command palette, keys that can be changed, and Vim mode with `.obsidian.vimrc`.
+- Sync through an S3-compatible bucket, encrypted end to end, also with buckets of Remotely Save and
+  Self-hosted LiveSync; sync with Git on computers.
+- 29 themes, export to PDF, earlier versions of notes, and add-ons in WebAssembly.
+
+Known limits: Obsidian's community plugins, themes and CSS snippets do not run; typing gets slow in
+notes near 1 MB; the phone app does not sync while it is closed. Ape is young, so keep a backup of
+your notes.

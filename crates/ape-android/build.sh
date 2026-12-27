@@ -41,8 +41,8 @@ for abi in "${abis[@]}"; do
     name=${target//-/_}
     export "CC_$name=$bin/$target$min-clang" "CXX_$name=$bin/$target$min-clang++" "AR_$name=$bin/llvm-ar" "CARGO_TARGET_${name^^}_LINKER=$bin/$target$min-clang"
     export ANDROID_NDK_ROOT=$ndk
-    # Pages of 16 KB, which newer phones have.
-    export "CARGO_TARGET_${name^^}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
+    # Pages of 16 KB, which newer phones have, and without the folders of whoever builds it.
+    export "CARGO_TARGET_${name^^}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}/registry/src= --remap-path-prefix=$root=ape"
     (cd "$root" && cargo build -p ape-android --lib --target "$target" --profile "$profile")
     mkdir -p "$out/stage/lib/$abi"
     "$bin/llvm-strip" -o "$out/stage/lib/$abi/libape.so" "$root/target/$target/$([ $profile = dev ] && echo debug || echo release)/libape.so"
@@ -56,6 +56,9 @@ javac -Xlint:-options -source 17 -target 17 -classpath "$platform" -d classes "$
 zip -q -j app.apk dex/classes.dex
 # Uncompressed, so that Android can use it in place.
 zip -q -0 -r app.apk lib
+mkdir assets
+python3 "$root/packaging/notices.py" ape-android "$target" assets/THIRD-PARTY.txt
+zip -q -r app.apk assets
 "$tools/zipalign" -f -P 16 4 app.apk aligned.apk
 final=$out/ape-$version.apk
 if [ -n "${APE_KEYSTORE:-}" ]; then

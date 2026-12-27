@@ -1,0 +1,57 @@
+# Tests, and builds the files for Linux. For a tag, they become a draft of a release.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUST: "1.92"
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - run: cargo test --workspace --locked
+  linux:
+    # An old system, so that the program also runs on others that are not new.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST
+      - name: The version is the one of the tag
+        if: github.ref_type == 'tag'
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml && grep -qx "## ${GITHUB_REF_NAME#v}" CHANGELOG.md
+      - run: packaging/linux.sh
+      - name: Install it and open a window
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgl1-mesa-dri ./target/linux/*.deb
+          ape --version
+          timeout 60 xvfb-run -a ape --startup-time docs/demo
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            target/linux/*.tar.gz
+            target/linux/*.deb
+          if-no-files-found: error
+  draft:
+    if: github.ref_type == 'tag'
+    needs: [test, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh run download "$GITHUB_RUN_ID" --name linux --dir files
+      - run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Ape $version" --notes-file notes.md files/*
