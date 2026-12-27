@@ -7,7 +7,9 @@ id=io.github.lumberj3ck.ape
 root=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$out"
 work=$(mktemp -d)
-cp "$root"/crates/ape-ios/test/* "$work"
+cp "$root"/crates/ape-ios/test/*.* "$work"
+xcrun swiftc "$root/crates/ape-ios/app/Change.swift" "$root/crates/ape-ios/test/change/main.swift" -o "$work/change"
+"$work/change"
 phone=$(xcrun simctl create ape-test "iPhone 17")
 trap 'xcrun simctl delete "$phone" || true' EXIT
 xcrun simctl bootstatus "$phone" -b

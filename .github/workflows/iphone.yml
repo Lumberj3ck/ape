@@ -21,6 +21,12 @@ jobs:
       # Apps built with a newer one have to be made of scenes, which the window library does not do.
       - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version
       - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: ${{ matrix.for }}-${{ hashFiles('Cargo.lock') }}
       - if: matrix.for == 'phone'
         run: crates/ape-ios/build.sh
       - if: matrix.for == 'phone'
