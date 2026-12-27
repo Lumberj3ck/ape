@@ -18,7 +18,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 trash = "5.4.2"
 
 [dev-dependencies]

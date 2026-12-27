@@ -443,7 +443,7 @@ impl App {
     }
 
     /// Makes a PDF file, which takes a moment if there are pictures.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn print(&mut self, note: String, to: PathBuf) {
         let Some(w) = &mut self.workspace else { return };
         let text = match w.tabs.iter().find(|t| t.path == note) {
@@ -468,7 +468,7 @@ impl App {
         });
     }
 
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     fn print(&mut self, _: String, _: PathBuf) {}
 
     pub fn show(&mut self, ui: &mut Ui) {

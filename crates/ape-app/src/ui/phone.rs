@@ -33,6 +33,8 @@ pub enum Message {
     Dark(bool),
     /// Whether folders of other apps can be read now.
     Access(bool),
+    /// One that was chosen, where there is no way to look for them.
+    Folder(PathBuf),
     Pause,
     Resume,
 }
@@ -53,6 +55,52 @@ pub enum Ask {
     Access,
     /// A finger was held long enough, which is felt.
     Held,
+}
+
+impl Message {
+    /// What the part of the app in the language of the system calls it. Only what has a place on
+    /// the screen is missing, since every system counts that differently.
+    pub fn from_system(what: &str, text: String, n: [i32; 4]) -> Option<Message> {
+        Some(match what {
+            "edit" => Message::Edit(Edit { before: n[0], after: n[1], text, select: (n[2], n[3]) }),
+            "key" => {
+                let held = |bit: i32| n[0] & bit != 0;
+                Message::Key(Key::from_name(&text)?, Modifiers { shift: held(1), ctrl: held(2), command: held(2), alt: held(4), mac_cmd: false })
+            }
+            "back" => Message::Back,
+            "paste" => Message::Paste(text),
+            "copy" => Message::Copy,
+            "cut" => Message::Cut,
+            "link" => Message::Link(text),
+            "share" => Message::Share(text),
+            "file" => Message::ShareFile(PathBuf::from(text)),
+            "dark" => Message::Dark(n[0] != 0),
+            "access" => Message::Access(n[0] != 0),
+            "folder" => Message::Folder(PathBuf::from(text)),
+            "pause" => Message::Pause,
+            "resume" => Message::Resume,
+            _ => return None,
+        })
+    }
+}
+
+impl Ask {
+    /// The same the other way round.
+    pub fn to_system(self) -> (&'static str, String, [i32; 4]) {
+        let yes = i32::from;
+        match self {
+            Ask::Field(f) => ("field", f.text, [f.from as i32, f.to as i32, yes(f.secret) | yes(f.lines) << 1, f.edits as i32]),
+            Ask::Keyboard(on) => ("keyboard", String::new(), [yes(on), 0, 0, 0]),
+            Ask::Copy(text) => ("copy", text, [0; 4]),
+            Ask::Paste => ("paste", String::new(), [0; 4]),
+            Ask::Open(url) => ("open", url, [0; 4]),
+            Ask::OpenFile(path) => ("file", path.to_string_lossy().into_owned(), [0; 4]),
+            Ask::Dark(on) => ("dark", String::new(), [yes(on), 0, 0, 0]),
+            Ask::Leave => ("leave", String::new(), [0; 4]),
+            Ask::Access => ("access", String::new(), [0; 4]),
+            Ask::Held => ("held", String::new(), [0; 4]),
+        }
+    }
 }
 
 /// A change by the keyboard: characters are counted from the start and the end of the old
@@ -500,6 +548,10 @@ impl App {
                     let shared = PathBuf::from("/storage/emulated/0");
                     self.phone.as_mut().unwrap().found = Some(vaults_in(&[shared.clone(), shared.join("Documents"), shared.join("Obsidian")]));
                 }
+                Message::Folder(path) => {
+                    self.open_vault(ctx, &path);
+                    self.focus_editor = false;
+                }
                 Message::Access(false) => self.say("Without that, only vaults of this app can be opened."),
                 // The rest is about notes, so it waits until there are some.
                 other if self.workspace.is_none() => self.phone.as_mut().unwrap().news.push(other),
@@ -902,7 +954,7 @@ impl App {
                     }
                     ui.add_space(8.0);
                 };
-                let own: Vec<PathBuf> = std::fs::read_dir(&phone.home).map_or(Vec::new(), |d| d.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect());
+                let own: Vec<PathBuf> = std::fs::read_dir(&phone.home).map_or(Vec::new(), |d| d.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).map(|e| e.path()).filter(|p| p.is_dir()).collect());
                 let known = self.settings_file.as_ref().map(|f| sessions(f).into_keys().filter(|p| p.is_dir() && !own.contains(p)).collect::<Vec<_>>()).unwrap_or_default();
                 if !own.is_empty() || !known.is_empty() {
                     part(ui, "Your vaults", "");
@@ -926,7 +978,7 @@ impl App {
                 part(ui, "Use a folder on this phone", "Such as a vault of Obsidian. The notes stay where they are.");
                 match &phone.found {
                     None => {
-                        if ui.button("Look for vaults").clicked() {
+                        if ui.button(if cfg!(target_os = "ios") { "Choose a folder" } else { "Look for vaults" }).clicked() {
                             phone.ask(Ask::Access);
                         }
                     }

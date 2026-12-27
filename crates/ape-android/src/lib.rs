@@ -2,7 +2,7 @@
 
 #![cfg(target_os = "android")]
 
-use eframe::egui::{self, Key, Modifiers, TouchPhase, pos2};
+use eframe::egui::{self, TouchPhase, pos2};
 use jni::objects::{Global, JClass, JObject, JString, JValue};
 use jni::sys::jint;
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use ape_app::touch::Touch;
-use ape_app::ui::{App, Ask, Edit, Message, Phone};
+use ape_app::ui::{App, Ask, Message, Phone};
 use winit::platform::android::activity::AndroidApp;
 
 /// What Java says goes in here, also before the app runs and while it starts anew.
@@ -47,43 +47,17 @@ fn pass((say, ctx, android): &(Sender<Message>, egui::Context, AndroidApp), said
             Message::Touch(Touch { id: n[0] as u64, phase, at: pos2(points(n[2]), points(n[3])) })
         }
         "edges" => Message::Edges { left: points(n[0]), top: points(n[1]), right: points(n[2]), bottom: points(n[3]), keyboard: n[4] != 0 },
-        "edit" => Message::Edit(Edit { before: n[0], after: n[1], text: said.text, select: (n[2], n[3]) }),
-        "key" => {
-            let Some(key) = Key::from_name(&said.text) else { return };
-            let held = |bit: i32| n[0] & bit != 0;
-            Message::Key(key, Modifiers { shift: held(1), ctrl: held(2), command: held(2), alt: held(4), mac_cmd: false })
-        }
-        "back" => Message::Back,
-        "paste" => Message::Paste(said.text),
-        "copy" => Message::Copy,
-        "cut" => Message::Cut,
-        "link" => Message::Link(said.text),
-        "share" => Message::Share(said.text),
-        "file" => Message::ShareFile(PathBuf::from(said.text)),
-        "dark" => Message::Dark(n[0] != 0),
-        "access" => Message::Access(n[0] != 0),
-        "pause" => Message::Pause,
-        "resume" => Message::Resume,
-        _ => return,
+        what => match Message::from_system(what, said.text, [n[0], n[1], n[2], n[3]]) {
+            Some(message) => message,
+            None => return,
+        },
     };
     let _ = say.send(message);
     ctx.request_repaint();
 }
 
 fn hear(vm: &JavaVM, activity: &Global<JObject<'static>>, ask: Ask) {
-    let yes = i32::from;
-    let (what, text, n) = match ask {
-        Ask::Field(f) => ("field", f.text, [f.from as i32, f.to as i32, yes(f.secret) | yes(f.lines) << 1, f.edits as i32]),
-        Ask::Keyboard(on) => ("keyboard", String::new(), [yes(on), 0, 0, 0]),
-        Ask::Copy(text) => ("copy", text, [0; 4]),
-        Ask::Paste => ("paste", String::new(), [0; 4]),
-        Ask::Open(url) => ("open", url, [0; 4]),
-        Ask::OpenFile(path) => ("file", path.to_string_lossy().into_owned(), [0; 4]),
-        Ask::Dark(on) => ("dark", String::new(), [yes(on), 0, 0, 0]),
-        Ask::Leave => ("leave", String::new(), [0; 4]),
-        Ask::Access => ("access", String::new(), [0; 4]),
-        Ask::Held => ("held", String::new(), [0; 4]),
-    };
+    let (what, text, n) = ask.to_system();
     let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
         let (what, text) = (env.new_string(what)?, env.new_string(&text)?);
         let args = [JValue::Object(&what), JValue::Object(&text), n[0].into(), n[1].into(), n[2].into(), n[3].into()];

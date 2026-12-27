@@ -40,7 +40,7 @@ pub struct Reader {
 
 impl Memory {
     /// Whether pictures are still on their way.
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn busy(&self) -> bool {
         self.images.busy()
     }
@@ -88,7 +88,7 @@ pub fn blocks(ui: &mut Ui, blocks: &[Block], env: &mut Env, memory: &mut Memory,
 }
 
 /// Draws a part of a note for a PDF file, and returns where its blocks are.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn page(ui: &mut Ui, all: &[Block], part: Range<usize>, env: &mut Env, memory: &mut Memory, from: Option<usize>) -> Vec<Rect> {
     let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look: env.look, memory, depth: 0, click: None, over: Some(Pointer::default()), whole: false, all, done: false };
     ui.spacing_mut().item_spacing.y = 0.0;

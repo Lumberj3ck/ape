@@ -3,6 +3,8 @@
 use crate::obsidian::Obsidian;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::{env, fs, io};
 
@@ -209,6 +211,63 @@ pub fn move_old_folders() {
     }
 }
 
+/// Changes the paths of vaults in all that is kept, after their folder was moved. iPhones do that
+/// with every update of an app.
+pub fn vaults_moved(old: &Path, new: &Path) -> io::Result<()> {
+    if let (Some(settings), Some(data)) = (folder(), data_folder()) { change_paths(&settings, &data, old, new) } else { Ok(()) }
+}
+
+fn change_paths(settings: &Path, data: &Path, old: &Path, new: &Path) -> io::Result<()> {
+    let (Some(from), Some(to)) = (old.to_str(), new.to_str()) else { return Ok(()) };
+    if from == to || !settings.is_dir() {
+        return Ok(());
+    }
+    // As they are in JSON, and not in the middle of a name.
+    let quoted = |s: &str| serde_json::to_string(s).map(|s| s[1..s.len() - 1].to_owned()).map_err(io::Error::other);
+    let (from_json, to_json) = (quoted(from)?, quoted(to)?);
+    let mut vaults = std::collections::BTreeSet::new();
+    for file in fs::read_dir(settings)?.flatten().map(|f| f.path()).filter(|f| f.is_file()) {
+        let Ok(text) = fs::read_to_string(&file) else { continue };
+        let changed = if file.extension().is_some_and(|e| e == "json") {
+            for (at, _) in text.match_indices(&format!("\"{from_json}")) {
+                let end = text[at + 1..].find('"').map_or(text.len(), |e| at + 1 + e);
+                if let Ok(path) = serde_json::from_str::<String>(&format!("\"{}\"", &text[at + 1..end])) {
+                    vaults.insert(path);
+                }
+            }
+            text.replace(&format!("\"{from_json}/"), &format!("\"{to_json}/")).replace(&format!("\"{from_json}\""), &format!("\"{to_json}\""))
+        } else {
+            match Path::new(&text).strip_prefix(old) {
+                Ok(rest) => new.join(rest).to_string_lossy().into_owned(),
+                Err(_) => continue,
+            }
+        };
+        if changed != text {
+            // It can hold the keys of a bucket, so who may read it must stay the same.
+            let who = fs::metadata(&file)?.permissions();
+            let mut temporary = file.clone().into_os_string();
+            temporary.push(".ape-new");
+            let _ = fs::remove_file(&temporary);
+            let mut out = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temporary)?;
+            out.write_all(changed.as_bytes())?;
+            out.set_permissions(who)?;
+            fs::rename(&temporary, &file)?;
+        }
+    }
+    // These are called after the path of their vault.
+    for vault in vaults {
+        let Ok(rest) = Path::new(&vault).strip_prefix(old) else { continue };
+        let now = if rest.as_os_str().is_empty() { new.to_owned() } else { new.join(rest) };
+        for kind in ["versions", "sync"] {
+            let (was, is) = (data.join(kind).join(ape_core::vault_id(Path::new(&vault))), data.join(kind).join(ape_core::vault_id(&now)));
+            if was.is_dir() && !is.exists() {
+                fs::rename(was, is)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn take_over(old: &Path, new: &Path) -> io::Result<()> {
     if old.is_dir() && !new.exists() { fs::rename(old, new) } else { Ok(()) }
 }
@@ -239,6 +298,28 @@ mod tests {
         fs::create_dir(&old).unwrap();
         take_over(&old, &new).unwrap();
         assert!(old.exists() && new.join("a").exists());
+    }
+
+    #[test]
+    fn vaults_can_move() {
+        let d = tempfile::tempdir().unwrap();
+        let (settings, data) = (d.path().join("config"), d.path().join("data"));
+        fs::create_dir_all(&settings).unwrap();
+        let (old, new) = (Path::new("/var/A \u{fc}/Documents"), Path::new("/var/B/Documents"));
+        let text = |home: &Path| format!(r#"{{"{0}/Notes":{{"tabs":["a.md"]}},"/other/Notes":1,"x":"in {0}/Notes","{0} 2":2}}"#, home.display());
+        fs::write(settings.join("buckets.json"), text(old)).unwrap();
+        fs::write(settings.join("last-vault"), old.join("Notes").to_str().unwrap()).unwrap();
+        fs::write(settings.join("damaged.json"), "{").unwrap();
+        let sync = |home: &Path| data.join("sync").join(ape_core::vault_id(&home.join("Notes")));
+        fs::create_dir_all(sync(old)).unwrap();
+        fs::write(sync(old).join("known"), "1").unwrap();
+        change_paths(&settings, &data, old, new).unwrap();
+        // Only whole paths, not what was written about them.
+        let want = text(old).replacen(&format!("{}/Notes", old.display()), "/var/B/Documents/Notes", 1);
+        assert_eq!(fs::read_to_string(settings.join("buckets.json")).unwrap(), want);
+        assert_eq!(fs::read_to_string(settings.join("last-vault")).unwrap(), "/var/B/Documents/Notes");
+        assert_eq!(fs::read_to_string(sync(new).join("known")).unwrap(), "1");
+        assert!(!sync(old).exists());
     }
 
     #[test]

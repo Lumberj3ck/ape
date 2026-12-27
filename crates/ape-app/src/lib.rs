@@ -17,7 +17,7 @@ mod kit;
 mod math;
 pub mod obsidian;
 mod palettes;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod pdf;
 mod props;
 mod query;

@@ -13,7 +13,7 @@ name = "ape"
 path = "src/main.rs"
 
 [dependencies]
-eframe = { version = "0.35.0", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.35.0", default-features = false, features = ["default_fonts"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 jiff = "1.1.1"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }
@@ -32,7 +32,11 @@ ape-sync = { version = "0.1.0", path = "../ape-sync" }
 # The faster way of running needs tail calls, and overflows the stack in builds without them.
 wasmi = { version = "2.0.6", default-features = false, features = ["std", "validate", "stable", "portable-dispatch"] }
 
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# iPhones only have Metal.
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+eframe = { version = "0.35.0", default-features = false, features = ["glow"] }
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 eframe = { version = "0.35.0", default-features = false, features = ["wayland", "x11"] }
 krilla = { version = "0.8.2", default-features = false, features = ["raster-images"] }
 ttf-parser = "0.25.1"

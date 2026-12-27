@@ -80,6 +80,7 @@ impl Images {
     }
 
     /// Whether something is still being made.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pub fn busy(&self) -> bool {
         self.known.values().any(|k| matches!(k.picture, Picture::Loading))
     }

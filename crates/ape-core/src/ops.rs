@@ -215,9 +215,9 @@ pub fn trash(root: &Path, path: &str, own: bool) -> io::Result<()> {
     if own {
         return trash_inside(root, path);
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     return ::trash::delete(full).map_err(io::Error::other);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     return trash_inside(root, path);
 }
 
