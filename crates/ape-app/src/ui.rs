@@ -4565,7 +4565,7 @@ mod tests {
     #[test]
     fn a_keyboard_can_correct_a_word_when_something_is_pressed() {
         // iPhones do that at the first touch, or when the keyboard goes away.
-        for variant in 0..5 {
+        for variant in 0..7usize {
             let v = vault();
             let mut p = Handset::new(Some(v.path()), 1.0);
             p.loaded();
@@ -4585,8 +4585,12 @@ mod tests {
                 1 => [(touch(Start), 0), (edit(), 0), (touch(End), 0)],
                 2 => [(touch(Start), 1), (edit(), 2), (touch(End), 0)],
                 3 => [(touch(Start), 4), (edit(), 0), (touch(End), 0)],
-                _ => [(touch(Start), 4), (touch(End), 30), (edit(), 0)],
+                4 => [(touch(Start), 4), (touch(End), 30), (edit(), 0)],
+                // It was not held when the frames are what takes long.
+                5 => [(touch(Start), 4), (edit(), 0), (touch(End), 0)],
+                _ => [(touch(Start), 1), (edit(), 0), (touch(End), 0)],
             };
+            p.pace = [1.0 / 60.0, 0.1, 0.3][variant.saturating_sub(4)];
             for (message, frames) in steps {
                 p.say.send(message).unwrap();
                 p.frames(frames);
@@ -4596,7 +4600,7 @@ mod tests {
             p.frames(60);
             assert!(p.h.query_by_label("Close sidebar").is_some(), "{variant}");
             assert_eq!(p.keyboard(), Some(false));
-            assert_eq!(p.text(), if variant < 4 { "third" } else { "Third" });
+            assert_eq!(p.text(), if variant == 4 { "Third" } else { "third" });
         }
     }
 

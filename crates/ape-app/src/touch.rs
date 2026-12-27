@@ -114,8 +114,9 @@ impl Touches {
         self.swipe.take()
     }
 
-    /// Adds what the touches mean to the input of a frame.
-    pub fn apply(&mut self, ctx: &Context, raw: &mut RawInput, touches: &[Touch]) {
+    /// Adds what the touches mean to the input of a frame. `more` is whether there are others that
+    /// have to wait.
+    pub fn apply(&mut self, ctx: &Context, raw: &mut RawInput, touches: &[Touch], more: bool) {
         let now = raw.time.unwrap_or_default();
         let zones: Zones = ctx.data(|d| d.get_temp(Id::new("touch zones"))).unwrap_or_default();
         let (out, modifiers) = (&mut raw.events, &mut raw.modifiers);
@@ -171,7 +172,9 @@ impl Touches {
         }
         if let (State::Down { since, .. }, Some((_, at))) = (&self.state, self.first) {
             let left = since + HOLD - now;
-            if left > 0.0 {
+            if more {
+                ctx.request_repaint();
+            } else if left > 0.0 {
                 ctx.request_repaint_after(Duration::from_secs_f64(left));
             } else if zones.edit.is_some_and(|r| r.contains(at)) {
                 // Two clicks select a word.
@@ -277,7 +280,7 @@ mod tests {
             self.now += 0.016;
             let mut raw = RawInput { time: Some(self.now), ..Default::default() };
             let touches: Vec<_> = touch.into_iter().map(|(phase, x, y)| Touch { id: 0, phase, at: pos2(x, y) }).collect();
-            self.touches.apply(&self.ctx, &mut raw, &touches);
+            self.touches.apply(&self.ctx, &mut raw, &touches, false);
             raw.events.retain(|e| !matches!(e, Event::Touch { .. }));
             raw.events
         }

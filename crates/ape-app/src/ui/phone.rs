@@ -426,7 +426,8 @@ impl Phone {
             // They could move the cursor away from where it was typed.
             std::mem::swap(&mut self.held, &mut touches);
         }
-        self.touches.apply(ctx, raw, &touches);
+        // A finger can be gone already, and then it was not held.
+        self.touches.apply(ctx, raw, &touches, !self.held.is_empty());
         if raw.events.iter().any(|e| matches!(e, egui::Event::PointerButton { button: egui::PointerButton::Secondary, pressed: true, .. })) {
             self.ask(Ask::Held);
         }

@@ -3,6 +3,7 @@
 ## Next
 
 - An app for iPhones. Apple wants it signed with an Apple ID, see `docs/iphone.md`.
+- A tap counts as one when the keyboard corrects a word at the same moment.
 
 ## 0.1.2
 
