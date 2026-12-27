@@ -18,7 +18,7 @@ cargo build --release --locked -p ape --target $target
 program=$root/target/$target/release/ape
 python3 packaging/notices.py ape $target "$out/THIRD-PARTY.txt"
 
-cp "$program" packaging/ape.desktop CHANGELOG.md "$out/THIRD-PARTY.txt" "$out/$name"
+cp "$program" packaging/ape.desktop LICENSE CHANGELOG.md "$out/THIRD-PARTY.txt" "$out/$name"
 cp docs/images/logo.svg "$out/$name/ape.svg"
 cat > "$out/$name/README.txt" <<END
 Ape $version, https://github.com/Lumberj3ck/ape
@@ -39,7 +39,8 @@ install -D "$program" "$deb/usr/bin/ape"
 install -Dm644 packaging/ape.desktop "$deb/usr/share/applications/ape.desktop"
 install -Dm644 docs/images/logo.svg "$deb/usr/share/icons/hicolor/scalable/apps/ape.svg"
 install -Dm644 crates/ape-app/icon.png "$deb/usr/share/icons/hicolor/128x128/apps/ape.png"
-install -Dm644 "$out/THIRD-PARTY.txt" "$deb/usr/share/doc/ape-notes/copyright"
+mkdir -p "$deb/usr/share/doc/ape-notes"
+cat LICENSE <(echo) "$out/THIRD-PARTY.txt" > "$deb/usr/share/doc/ape-notes/copyright"
 cat > "$deb/DEBIAN/control" <<END
 Package: ape-notes
 Version: $version

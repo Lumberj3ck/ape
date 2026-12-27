@@ -59,6 +59,7 @@ zip -q -j app.apk dex/classes.dex
 zip -q -0 -r app.apk lib
 mkdir assets
 python3 "$root/packaging/notices.py" ape-android "$target" assets/THIRD-PARTY.txt
+cp "$root/LICENSE" assets
 zip -q -r app.apk assets
 "$tools/zipalign" -f -P 16 4 app.apk aligned.apk
 final=$out/ape-$version.apk

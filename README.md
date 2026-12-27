@@ -125,3 +125,7 @@ The logo and the portraits in the demo vault were made with an image generator.
 Ape is not made by or connected with Obsidian. It was written from public material: the published
 plugin API, the JSON Canvas specification, the help pages, and what plugins do. No code of Obsidian
 was used.
+
+## Licence
+
+[MIT](LICENSE). What is built in keeps its own licences, which come with every download.

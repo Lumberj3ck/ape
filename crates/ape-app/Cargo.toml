@@ -3,6 +3,7 @@ name = "ape"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [lib]
 name = "ape_app"
