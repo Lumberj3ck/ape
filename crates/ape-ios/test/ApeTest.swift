@@ -18,20 +18,38 @@ final class ApeTest: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
     }
 
+    /// Taps the keys on the screen.
+    private func press(_ text: String) {
+        let keyboard = app.keyboards.firstMatch
+        for letter in text {
+            switch letter {
+            case " ": keyboard.keys["space"].tap()
+            case "\n": keyboard.buttons["Return"].tap()
+            default:
+                let small = keyboard.keys[String(letter)]
+                (small.exists ? small : keyboard.keys[letter.uppercased()]).tap()
+            }
+        }
+    }
+
     func testWriting() throws {
         app.activate()
         picture("1-start")
         // “Create a vault”
         at(85, 487).tap()
         picture("2-vault", after: 4)
-        app.open(URL(string: "ape://new")!)
+        XCUIDevice.shared.system.open(URL(string: "ape://new")!)
+        let ask = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Open"]
+        if ask.waitForExistence(timeout: 3) { ask.tap() }
         picture("3-new", after: 3)
         at(200, 300).tap()
         picture("4-keyboard", after: 3)
-        let keyboard = app.keyboards.firstMatch
-        XCTAssertTrue(keyboard.waitForExistence(timeout: 5), "no keyboard")
-        app.typeText("Hello ape\nSecond linex")
-        app.typeText(XCUIKeyboardKey.delete.rawValue)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "no keyboard")
+        // A new keyboard first explains itself.
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap() }
+        // The large letters come from the keyboard, which knows where a sentence starts.
+        press("hello ape\nsecond linex")
+        app.keyboards.keys["delete"].tap()
         picture("5-typed")
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 3)
