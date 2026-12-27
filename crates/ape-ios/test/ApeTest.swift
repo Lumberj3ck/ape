@@ -60,6 +60,7 @@ final class ApeTest: XCTestCase {
         XCUIDevice.shared.press(.home)
         Thread.sleep(forTimeInterval: 3)
         app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
         picture("6-back", after: 3)
         XCUIDevice.shared.orientation = .landscapeLeft
         picture("7-landscape", after: 3)
