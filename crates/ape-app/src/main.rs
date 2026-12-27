@@ -10,7 +10,8 @@ Usage: ape [--startup-time] [VAULT | obsidian://ADDRESS]
 
 Opens VAULT, or the vault used last. An address that Obsidian would open works as well.
 
-  --startup-time  Print the time from launch to the first frame, then exit";
+  --startup-time  Print the time from launch to the first frame, then exit
+  -V, --version   Print the version";
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -21,6 +22,10 @@ fn main() -> ExitCode {
         match arg.to_str() {
             Some("-h" | "--help") => {
                 println!("{HELP}");
+                return ExitCode::SUCCESS;
+            }
+            Some("-V" | "--version") => {
+                println!("ape {}", env!("CARGO_PKG_VERSION"));
                 return ExitCode::SUCCESS;
             }
             Some("--startup-time") => measure = true,
