@@ -18,3 +18,4 @@
 | `linux.sh` | builds the `.tar.gz` and the `.deb` |
 | `try-android.sh` | starts an app on a virtual phone and takes pictures of it |
 | `notices.py` | collects the licences of everything that is built in |
+| `android-calls.py` | finds calls that the oldest supported Android does not have; part of the build |

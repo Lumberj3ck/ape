@@ -23,11 +23,19 @@ adb logcat -c
 adb shell am start -W -n "$app/.Main"
 picture() { sleep "$2"; adb exec-out screencap -p > "$out/$1.png"; }
 picture start 8
+# “Create a vault”
+adb shell input tap 85 449
+picture vault 5
 adb shell input keyevent KEYCODE_HOME
 sleep 2
 # Text that another app shares becomes a line in today's note.
 adb shell "am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Shared line' -n $app/.Main"
 picture shared 6
+# The note, and some keys of the keyboard.
+adb shell input tap 200 400
+picture keyboard 5
+for x in 120 270 420; do adb shell input tap $x 960; sleep 0.3; done
+picture typed 3
 adb logcat -d > "$out/log.txt"
 grep -E "FATAL EXCEPTION|Fatal signal|ANR in $app|panicked" "$out/log.txt" && exit 1
 adb shell pidof "$app"

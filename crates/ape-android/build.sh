@@ -52,6 +52,7 @@ cd "$out/stage"
 "$tools/aapt2" compile --dir "$here/res" -o res.zip
 "$tools/aapt2" link -I "$platform" --manifest "$here/AndroidManifest.xml" --min-sdk-version $min --target-sdk-version 35 --version-code "$code" --version-name "$version" -o app.apk res.zip
 javac -Xlint:-options -source 17 -target 17 -classpath "$platform" -d classes "$here"/java/io/github/lumberj3ck/ape/*.java
+python3 "$root/packaging/android-calls.py" "$(dirname "$platform")" $min classes
 "$tools/d8" --release --min-api $min --lib "$platform" --output dex $(find classes -name '*.class')
 zip -q -j app.apk dex/classes.dex
 # Uncompressed, so that Android can use it in place.

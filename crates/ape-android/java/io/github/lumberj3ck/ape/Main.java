@@ -96,6 +96,7 @@ public final class Main extends NativeActivity {
     }
 
     /** Links, and what other apps share. */
+    @SuppressWarnings("deprecation") // What replaces it is only there since Android 13.
     private void hearIntent(Intent intent) {
         if (intent == null) {
             return;
@@ -103,7 +104,7 @@ public final class Main extends NativeActivity {
         if (Intent.ACTION_VIEW.equals(intent.getAction()) && intent.getData() != null) {
             say("link", intent.getDataString());
         } else if (Intent.ACTION_SEND.equals(intent.getAction())) {
-            Uri file = intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri.class);
+            Uri file = intent.getParcelableExtra(Intent.EXTRA_STREAM);
             String text = intent.getStringExtra(Intent.EXTRA_TEXT);
             if (file != null) {
                 new Thread(() -> take(file)).start();
