@@ -4563,6 +4563,44 @@ mod tests {
     }
 
     #[test]
+    fn a_keyboard_can_correct_a_word_when_something_is_pressed() {
+        // iPhones do that at the first touch, or when the keyboard goes away.
+        for variant in 0..5 {
+            let v = vault();
+            let mut p = Handset::new(Some(v.path()), 1.0);
+            p.loaded();
+            p.say(Message::Link("ape://new".into()));
+            p.frames(30);
+            assert_eq!(p.keyboard(), Some(true));
+            p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 335.0, keyboard: true });
+            p.edit(0, 0, "Third");
+            p.frames(60);
+            let at = p.h.get_by_label("Files and more").rect().center();
+            use egui::TouchPhase::*;
+            let touch = |phase| Message::Touch(crate::touch::Touch { id: 1, phase, at });
+            let edit = || Message::Edit(Edit { before: -5, after: -4, text: "t".into(), select: (4, 4) });
+            // Each with the frames after it.
+            let steps = match variant {
+                0 => [(edit(), 0), (touch(Start), 0), (touch(End), 0)],
+                1 => [(touch(Start), 0), (edit(), 0), (touch(End), 0)],
+                2 => [(touch(Start), 1), (edit(), 2), (touch(End), 0)],
+                3 => [(touch(Start), 4), (edit(), 0), (touch(End), 0)],
+                _ => [(touch(Start), 4), (touch(End), 30), (edit(), 0)],
+            };
+            for (message, frames) in steps {
+                p.say.send(message).unwrap();
+                p.frames(frames);
+            }
+            p.frames(40);
+            p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+            p.frames(60);
+            assert!(p.h.query_by_label("Close sidebar").is_some(), "{variant}");
+            assert_eq!(p.keyboard(), Some(false));
+            assert_eq!(p.text(), if variant < 4 { "third" } else { "Third" });
+        }
+    }
+
+    #[test]
     fn notes_are_written_on_a_phone() {
         let v = vault();
         let long: String = (0..400).map(|i| format!("Line {i} of a long note\n\n")).collect();

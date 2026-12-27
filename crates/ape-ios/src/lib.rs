@@ -9,7 +9,8 @@ use eframe::egui_wgpu::WgpuSetup;
 use std::ffi::{CStr, CString, OsStr, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::Instant;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -24,7 +25,18 @@ unsafe extern "C" {
     fn ape_view(view: *mut c_void);
 }
 
+/// Writes down what is said, to find out why something went wrong in a test. It has what is typed
+/// in it, so only if it is asked for.
+fn trace(line: impl FnOnce() -> String) {
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("APE_TRACE").is_some());
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    if *ON {
+        eprintln!("{:8.3} {}", START.elapsed().as_secs_f32(), line());
+    }
+}
+
 fn say(message: Message) {
+    trace(|| format!("> {message:?}"));
     match &*SAY.lock().unwrap() {
         Some((say, ctx)) => {
             let _ = say.send(message);
@@ -140,6 +152,7 @@ pub unsafe extern "C" fn ape_start(documents: *const c_char) {
 }
 
 fn hear(ask: Ask) {
+    trace(|| format!("< {ask:?}"));
     let (what, text, n) = ask.to_system();
     // A zero in the text would be its end for Swift.
     let Ok(what) = CString::new(what) else { return };

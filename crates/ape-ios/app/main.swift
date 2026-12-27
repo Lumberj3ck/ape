@@ -70,13 +70,15 @@ final class Shell: NSObject, UIApplicationDelegate, UIDocumentPickerDelegate {
         say("resume")
     }
 
-    /// The window has a look of its own, so the screen is asked.
-    private func dark() {
-        say("dark", "", UIScreen.main.traitCollection.userInterfaceStyle == .dark ? 1 : 0)
+    /// The view has the look of the app, and the window that of the system.
+    func dark() {
+        guard let window = glass?.window else { return }
+        say("dark", "", window.traitCollection.userInterfaceStyle == .dark ? 1 : 0)
     }
 
     func cover(_ view: UIView) {
         glass = Glass(over: view)
+        glass?.window?.addSubview(Look())
         glass?.becomeFirstResponder()
         dark()
     }
@@ -96,7 +98,7 @@ final class Shell: NSObject, UIApplicationDelegate, UIDocumentPickerDelegate {
             sheet.popoverPresentationController?.sourceView = glass
             sheet.popoverPresentationController?.sourceRect = CGRect(x: glass.bounds.midX, y: glass.bounds.midY, width: 1, height: 1)
             presenter?.present(sheet, animated: true)
-        case "dark": glass.window?.overrideUserInterfaceStyle = a != 0 ? .dark : .light
+        case "dark": glass.window?.rootViewController?.overrideUserInterfaceStyle = a != 0 ? .dark : .light
         case "held": UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         case "access":
             let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
@@ -110,6 +112,14 @@ final class Shell: NSObject, UIApplicationDelegate, UIDocumentPickerDelegate {
         guard let url = urls.first, url.startAccessingSecurityScopedResource() else { return }
         Folders.keep(url)
         say("folder", url.path)
+    }
+}
+
+/// Is in the window only to notice that the system became dark or light.
+final class Look: UIView {
+    override func traitCollectionDidChange(_ old: UITraitCollection?) {
+        super.traitCollectionDidChange(old)
+        shell.dark()
     }
 }
 

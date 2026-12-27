@@ -21,7 +21,7 @@ for try in 1 2 3; do
     xcrun simctl install "$phone" "$app"
     # What it says when it cannot start is only seen this way. The first start is slow on a new
     # phone, which would be too long for the test, so that one uses the app that runs already.
-    xcrun simctl launch --console-pty "$phone" $id > "$out/console.txt" 2>&1 &
+    SIMCTL_CHILD_APE_TRACE=1 xcrun simctl launch --console-pty "$phone" $id > "$out/console.txt" 2>&1 &
     sleep 30
     cat "$out/console.txt"
     xcrun simctl io "$phone" screenshot "$out/0-first.png"
@@ -50,5 +50,5 @@ home=$(xcrun simctl get_app_container "$phone" $id data)
 (cd "$home" && find Documents "Library/Application Support" -type f) | tee "$out/files.txt"
 [ $status = 0 ]
 for line in "Second line" Third; do
-    grep -rqx "$line" "$home/Documents" || { echo "“$line” is not in a note" >&2; exit 1; }
+    grep -rqx "$line" "$home/Documents" || { echo "This is not in a note: $line" >&2; exit 1; }
 done

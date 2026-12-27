@@ -146,7 +146,10 @@ final class Keyboard: UITextView, UITextViewDelegate {
         if units != Array(text.utf16) {
             // Whatever was being composed is over.
             unmarkText()
+            // Otherwise the keyboard goes on with the words that it knew.
+            inputDelegate?.textWillChange(self)
             text = now
+            inputDelegate?.textDidChange(self)
         }
         let wanted = NSRange(location: min(start, units.count), length: max(0, min(end, units.count) - min(start, units.count)))
         if selectedRange != wanted { selectedRange = wanted }
