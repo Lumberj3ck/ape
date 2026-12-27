@@ -807,11 +807,10 @@ fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index, vault: &Obs
         return;
     }
     let dismissed = old.is_some_and(|s| s.dismissed);
-    let from = index.find(&tab.path).unwrap_or(0);
     let items = match link {
         Some(link) if link.contains('#') => {
             let name = link.split('#').next().unwrap();
-            let other = index.entries.get(from).and_then(|_| index.entries[index.resolve(name, from)?].note.as_ref());
+            let other = index.resolve_at(name, &tab.path).and_then(|i| index.entries[i].note.as_ref());
             let note = if name.is_empty() { Some(&tab.note) } else { other };
             let wanted = query.to_lowercase();
             if let Some(id) = wanted.strip_prefix('^') {
@@ -825,7 +824,7 @@ fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index, vault: &Obs
         Some(_) => {
             let names = vault.ignored.last(index, fuzzy(index, query, 8)).into_iter().map(|i| {
                 let folder = index.entries[i].path.rsplit_once('/').map_or(String::new(), |(d, _)| d.to_owned());
-                let (link, wanted) = (vault.links.path(index, i, from), query.to_lowercase());
+                let (link, wanted) = (vault.links.path(index, i, &tab.path), query.to_lowercase());
                 let alias = index.entries[i].note.iter().flat_map(|n| &n.aliases).find(|a| a.to_lowercase().contains(&wanted));
                 match alias.filter(|a| !wanted.is_empty() && !index.entries[i].path.to_lowercase().contains(&wanted) && !a.contains(['|', '[', ']'])) {
                     Some(alias) => (format!("{link}|{alias}"), folder),

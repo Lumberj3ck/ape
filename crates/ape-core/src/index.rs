@@ -185,6 +185,11 @@ impl Index {
         if target.is_empty() {
             return Some(from);
         }
+        self.resolve_at(target, &self.entries[from].path)
+    }
+
+    /// The same for a link in the file at this path, which can be too new to be known here.
+    pub fn resolve_at(&self, target: &str, from: &str) -> Option<usize> {
         let target = target.trim_start_matches('/').to_lowercase();
         let named = |t: &str| self.by_name.get(t.rsplit('/').next().unwrap_or(t));
         // `[[Note.v2]]` and `[[Note.md]]` are both valid ways to name a note.
@@ -202,7 +207,7 @@ impl Index {
         if let Some(&i) = self.by_path.get(target) {
             return Some(i);
         }
-        let folder = self.entries[from].path.rsplit_once('/').map_or("", |(d, _)| d).to_lowercase();
+        let folder = from.rsplit_once('/').map_or("", |(d, _)| d).to_lowercase();
         if let Some(&i) = join(&folder, target).and_then(|p| self.by_path.get(&p)) {
             return Some(i);
         }

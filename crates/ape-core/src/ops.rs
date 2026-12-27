@@ -155,18 +155,18 @@ pub struct Links {
 
 impl Links {
     /// What a link from one file to another names it. Notes only have their `.md` in Markdown.
-    pub fn path(&self, index: &Index, target: usize, from: usize) -> String {
+    pub fn path(&self, index: &Index, target: usize, from: &str) -> String {
         let entry = &index.entries[target];
         let keep = self.markdown || entry.note.is_none();
         let whole = if keep { entry.path.as_str() } else { &entry.path[..entry.path.len() - 3] };
         match self.path {
             LinkPath::Shortest => {
                 let short = whole.rsplit('/').next().unwrap();
-                if index.resolve(short, from) == Some(target) { short } else { whole }.to_owned()
+                if index.resolve_at(short, from) == Some(target) { short } else { whole }.to_owned()
             }
             LinkPath::Whole => whole.to_owned(),
             LinkPath::Relative => {
-                let folder = index.entries[from].path.rsplit_once('/').map_or("", |(d, _)| d);
+                let folder = from.rsplit_once('/').map_or("", |(d, _)| d);
                 let here: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
                 let there: Vec<&str> = whole.split('/').collect();
                 let same = here.iter().zip(&there[..there.len() - 1]).take_while(|(a, b)| a == b).count();
@@ -194,7 +194,7 @@ impl Links {
     }
 
     pub fn to(&self, index: &Index, target: usize, from: usize) -> String {
-        self.write(&self.path(index, target, from), "", None)
+        self.write(&self.path(index, target, &index.entries[from].path), "", None)
     }
 }
 
@@ -382,6 +382,10 @@ mod tests {
                 assert_eq!(index.resolve(&links[0].target, from), Some(target), "{link}");
             }
         }
+        // From a note that is too new to be in the index.
+        let two = index.find("d/Two.md").unwrap();
+        let from_new = |path| Links { path, markdown: false }.path(&index, two, "new/Note.md");
+        assert_eq!([LinkPath::Shortest, LinkPath::Relative].map(from_new), ["d/Two", "../d/Two"]);
         let markdown = Links { markdown: true, ..Links::default() };
         assert_eq!(markdown.write("a/N.md", "One two", None), "[N > One two](a/N.md#One%20two)");
         assert_eq!(markdown.write("", "^id", Some("x]y")), "[x y](#^id)");
