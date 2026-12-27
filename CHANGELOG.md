@@ -1,5 +1,13 @@
 # Changes
 
+## 0.1.1
+
+- Daily notes go to the right folder and use their template on devices that did not get the settings
+  of the vault, as with buckets of Self-hosted LiveSync: Ape asks once, and suggests what the notes
+  look like.
+- A page in the settings for the folder, name and template of daily notes, and the folder of
+  templates.
+
 ## 0.1.0
 
 The first release, for Linux (x86-64) and Android (arm64).
