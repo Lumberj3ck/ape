@@ -2,8 +2,8 @@
 
 1. Set the version in `Cargo.toml` (`[workspace.package]`), run `cargo check` for `Cargo.lock`, and
    write a section for it in `CHANGELOG.md`.
-2. Commit, push, and push a tag `v<version>`. GitHub then runs the tests, builds the files for Linux
-   and makes a draft of the release.
+2. Commit, push, and push a tag `v<version>`. GitHub then runs the tests, builds the files for Linux,
+   tries the Android app on virtual phones, and makes a draft of the release.
 3. Build the Android app with the release key, which is not on GitHub:
 
    ```sh
@@ -16,4 +16,5 @@
 | | |
 |--|--|
 | `linux.sh` | builds the `.tar.gz` and the `.deb` |
+| `try-android.sh` | starts an app on a virtual phone and takes pictures of it |
 | `notices.py` | collects the licences of everything that is built in |

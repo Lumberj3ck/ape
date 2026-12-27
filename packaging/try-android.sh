@@ -1,0 +1,33 @@
+#!/bin/bash
+# Starts the app on a new virtual phone: try-android.sh API APK FOLDER_FOR_PICTURES
+# Needs the Android SDK and KVM. Fails if the app ends or Android says that it does not answer.
+set -euo pipefail
+api=$1 apk=$2 out=$3
+app=io.github.lumberj3ck.ape
+sdk=${ANDROID_HOME:-$HOME/Android/Sdk}
+image="system-images;android-$api;default;x86_64"
+tools=$sdk/cmdline-tools/latest/bin
+mkdir -p "$out"
+(yes || true) | "$tools/sdkmanager" --install emulator platform-tools "$image" >/dev/null
+export ANDROID_AVD_HOME=${ANDROID_AVD_HOME:-$HOME/.android/avd}
+mkdir -p "$ANDROID_AVD_HOME"
+echo no | "$tools/avdmanager" create avd --force --name ape-test --package "$image" >/dev/null
+adb() { timeout 120 "$sdk/platform-tools/adb" "$@"; }
+"$sdk/emulator/emulator" -avd ape-test -no-window -no-audio -no-boot-anim -no-snapshot \
+    -gpu swiftshader_indirect -memory 3072 -cores 4 -skin 540x1200 > "$out/emulator.log" 2>&1 &
+trap 'kill %1 2>/dev/null || true' EXIT
+timeout 300 bash -c "until [ \"\$('$sdk/platform-tools/adb' shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 2; done"
+sleep 5
+adb install "$apk"
+adb logcat -c
+adb shell am start -W -n "$app/.Main"
+picture() { sleep "$2"; adb exec-out screencap -p > "$out/$1.png"; }
+picture start 8
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+# Text that another app shares becomes a line in today's note.
+adb shell "am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Shared line' -n $app/.Main"
+picture shared 6
+adb logcat -d > "$out/log.txt"
+grep -E "FATAL EXCEPTION|Fatal signal|ANR in $app|panicked" "$out/log.txt" && exit 1
+adb shell pidof "$app"

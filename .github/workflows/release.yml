@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 env:
   RUST: "1.92"
 jobs:
@@ -39,9 +40,41 @@ jobs:
             target/linux/*.tar.gz
             target/linux/*.deb
           if-no-files-found: error
+  # The Android app on virtual phones. The one for downloading is built and signed elsewhere.
+  android:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST && rustup target add x86_64-linux-android
+      - run: mkdir -p ~/.android && crates/ape-android/build.sh x86_64
+      - uses: actions/upload-artifact@v7
+        with:
+          name: android-emulator
+          path: target/android/*.apk
+          if-no-files-found: error
+  phone:
+    needs: android
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Android that is supported, and a new one.
+        api: [30, 35]
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh run download "$GITHUB_RUN_ID" --name android-emulator --dir app
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - run: sudo chmod 666 /dev/kvm
+      - run: packaging/try-android.sh ${{ matrix.api }} app/*.apk pictures
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: phone-${{ matrix.api }}
+          path: pictures
   draft:
     if: github.ref_type == 'tag'
-    needs: [test, linux]
+    needs: [test, linux, phone]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
