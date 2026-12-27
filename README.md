@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/images/logo.svg" width="112" alt=""></p>
 <h1 align="center">Ape</h1>
-<p align="center">A fast, native notes app for Obsidian vaults. No web engine, one program file, for Linux and Android.</p>
+<p align="center">A fast, native notes app for Obsidian vaults. No web engine, one program file, for Linux, Android and iPhones.</p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
@@ -45,6 +45,7 @@ From the [latest release](https://github.com/Lumberj3ck/ape/releases/latest):
 | Debian, Ubuntu, Mint | the `.deb`, then `sudo apt install ./ape-*.deb` |
 | Other Linux systems, x86-64 with glibc 2.35 or newer | the `.tar.gz`, which has the program `ape` in it |
 | Android 11 or newer, arm64 | the `.apk`, see [Android](docs/android.md) |
+| iPhones with iOS 16 or newer | the `.ipa` from version 0.1.3 on, to be signed with your own Apple ID, see [iPhone](docs/iphone.md) |
 
 `ape ~/Notes` opens a folder. Without one, `ape` opens the vault used last.
 
@@ -64,6 +65,7 @@ Ape is young, so keep a backup of your notes.
 - [Guide](docs/guide.md): what notes can have, settings, Vim mode, where things are kept
 - [Sync between devices](docs/sync.md)
 - [Android](docs/android.md)
+- [iPhone](docs/iphone.md)
 - [Features from plugins, and add-ons](docs/plugins.md)
 - [Changes](CHANGELOG.md), and [how releases are made](packaging/README.md)
 
@@ -106,6 +108,7 @@ target/release/ape --startup-time /tmp/bench-vault
 | `crates/ape-app` | the window, and everything in it |
 | `crates/ape-sync` | sync with buckets |
 | `crates/ape-android` | what Android needs around the app |
+| `crates/ape-ios` | the same for iPhones |
 | `addons` | the library for add-ons, and an example |
 
 ```sh

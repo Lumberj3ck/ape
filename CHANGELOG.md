@@ -1,5 +1,9 @@
 # Changes
 
+## Next
+
+- An app for iPhones. Apple wants it signed with an Apple ID, see `docs/iphone.md`.
+
 ## 0.1.2
 
 - Daily notes go to the right folder and use their template on devices that did not get the settings

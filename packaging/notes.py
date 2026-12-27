@@ -14,4 +14,5 @@ print(f"""
 |--|--|
 | Debian, Ubuntu, Mint | `ape-{version}-linux-x86_64.deb` |
 | Other Linux systems with glibc 2.35 or newer | `ape-{version}-linux-x86_64.tar.gz` |
-| Android 11 or newer | `ape-{version}-android-arm64.apk` |""")
+| Android 11 or newer | `ape-{version}-android-arm64.apk` |
+| iPhones with iOS 16 or newer | `ape-{version}-ios-unsigned.ipa`, [how to install it](https://github.com/Lumberj3ck/ape/blob/master/docs/iphone.md) |""")

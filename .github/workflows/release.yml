@@ -72,9 +72,11 @@ jobs:
         with:
           name: phone-${{ matrix.api }}
           path: pictures
+  iphone:
+    uses: ./.github/workflows/iphone.yml
   draft:
     if: github.ref_type == 'tag'
-    needs: [test, linux, phone]
+    needs: [test, linux, phone, iphone]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -83,8 +85,8 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v7
-      - run: gh run download "$GITHUB_RUN_ID" --name linux --dir files
+      - run: gh run download "$GITHUB_RUN_ID" --name linux --name iphone --dir files
       - run: |
           version=${GITHUB_REF_NAME#v}
           packaging/notes.py "$version" > notes.md
-          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Ape $version" --notes-file notes.md files/*
+          gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Ape $version" --notes-file notes.md files/*/*

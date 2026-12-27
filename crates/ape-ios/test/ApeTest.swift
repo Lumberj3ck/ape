@@ -35,6 +35,12 @@ final class ApeTest: XCTestCase {
     func testWriting() throws {
         app.activate()
         picture("1-start")
+        // “Choose a folder”
+        at(85, 605).tap()
+        picture("1-folders", after: 5)
+        // A menu like this is pulled down to close it.
+        at(200, 90).press(forDuration: 0.1, thenDragTo: at(200, 800))
+        picture("1-closed", after: 3)
         // “Create a vault”
         at(85, 487).tap()
         picture("2-vault", after: 4)
@@ -59,5 +65,15 @@ final class ApeTest: XCTestCase {
         picture("7-landscape", after: 3)
         XCUIDevice.shared.orientation = .portrait
         picture("8-portrait", after: 3)
+        // The button for a new note, whose first letter is a large one.
+        at(201, 812).tap()
+        Thread.sleep(forTimeInterval: 3)
+        press("third")
+        picture("9-new")
+        at(25, 87).tap()
+        picture("9-side")
+        XCUIDevice.shared.appearance = .dark
+        picture("9-side-dark", after: 3)
+        XCUIDevice.shared.appearance = .light
     }
 }

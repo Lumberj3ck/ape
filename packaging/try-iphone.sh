@@ -49,4 +49,6 @@ cp ~/Library/Logs/DiagnosticReports/Ape* "$out" 2>/dev/null || true
 home=$(xcrun simctl get_app_container "$phone" $id data)
 (cd "$home" && find Documents "Library/Application Support" -type f) | tee "$out/files.txt"
 [ $status = 0 ]
-grep -rqx "Second line" "$home/Documents" || { echo "What was typed is not in a note" >&2; exit 1; }
+for line in "Second line" Third; do
+    grep -rqx "$line" "$home/Documents" || { echo "“$line” is not in a note" >&2; exit 1; }
+done
