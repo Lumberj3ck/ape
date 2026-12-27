@@ -77,8 +77,5 @@ final class ApeTest: XCTestCase {
         at(25, 87).tap()
         picture("9-side-first", after: 0.2)
         picture("9-side")
-        XCUIDevice.shared.appearance = .dark
-        picture("9-side-dark", after: 3)
-        XCUIDevice.shared.appearance = .light
     }
 }

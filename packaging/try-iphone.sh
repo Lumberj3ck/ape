@@ -49,6 +49,16 @@ cp ~/Library/Logs/DiagnosticReports/Ape* "$out" 2>/dev/null || true
 home=$(xcrun simctl get_app_container "$phone" $id data)
 (cd "$home" && find Documents "Library/Application Support" -type f) | tee "$out/files.txt"
 [ $status = 0 ]
+# It starts again with the same note, and becomes dark together with the phone.
+xcrun simctl terminate "$phone" $id || true
+SIMCTL_CHILD_APE_TRACE=1 xcrun simctl launch --console-pty "$phone" $id > "$out/console-again.txt" 2>&1 &
+sleep 20
+xcrun simctl io "$phone" screenshot "$out/10-again.png"
+xcrun simctl ui "$phone" appearance dark
+sleep 10
+xcrun simctl io "$phone" screenshot "$out/11-dark.png"
+tail -5 "$out/console-again.txt"
+grep -q "> Dark(true)" "$out/console-again.txt" || { echo "It did not notice that the phone became dark" >&2; exit 1; }
 # The keyboard can correct the last one.
 for line in "Second line" "[Tt]hird"; do
     grep -rqx "$line" "$home/Documents" || { echo "This is not in a note: $line" >&2; exit 1; }
