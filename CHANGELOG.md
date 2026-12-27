@@ -1,8 +1,9 @@
 # Changes
 
-## Next
+## 0.1.3
 
-- An app for iPhones. Apple wants it signed with an Apple ID, see `docs/iphone.md`.
+- A first app for iPhones, so far only tried on virtual ones. It has to be signed with your own Apple
+  ID to install it.
 - A tap counts as one when the keyboard corrects a word at the same moment.
 
 ## 0.1.2
