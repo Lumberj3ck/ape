@@ -5,10 +5,11 @@
 use ape_app::touch::Touch;
 use ape_app::ui::{App, Ask, Message, Phone};
 use eframe::egui::{self, TouchPhase, pos2};
+use eframe::egui_wgpu::WgpuSetup;
 use std::ffi::{CStr, CString, OsStr, c_char, c_void};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -104,9 +105,17 @@ pub unsafe extern "C" fn ape_start(documents: *const c_char) {
     // SAFETY: the caller promises it.
     let documents = PathBuf::from(unsafe { read(documents) });
     let (sender, inbox): (Sender<Message>, Receiver<Message>) = channel();
+    let mut options = eframe::NativeOptions::default();
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_options.wgpu_setup {
+        // The usual limits are more than old iPhones and the simulator have, and than this needs.
+        setup.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits { max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d, ..wgpu::Limits::downlevel_webgl2_defaults() },
+            ..Default::default()
+        });
+    }
     let result = eframe::run_native(
         "ape",
-        eframe::NativeOptions::default(),
+        options,
         Box::new(move |cc| {
             if let Ok(handle) = cc.window_handle()
                 && let RawWindowHandle::UiKit(h) = handle.as_raw()

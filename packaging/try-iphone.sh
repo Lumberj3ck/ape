@@ -14,6 +14,11 @@ phone=$(xcrun simctl create ape-test "iPhone 17")
 trap 'xcrun simctl delete "$phone" || true' EXIT
 xcrun simctl bootstatus "$phone" -b
 xcrun simctl install "$phone" "$app"
+# What it says when it cannot start is only seen this way.
+xcrun simctl launch --console-pty "$phone" $id > "$out/console.txt" 2>&1 &
+sleep 10
+xcrun simctl terminate "$phone" $id || true
+cat "$out/console.txt"
 (cd "$work" && xcodegen --quiet)
 status=0
 xcodebuild test -project "$work/ApeTest.xcodeproj" -scheme ApeTest -destination "id=$phone" \
