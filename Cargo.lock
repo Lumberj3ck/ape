@@ -226,6 +226,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ape-ios"
+version = "0.1.2"
+dependencies = [
+ "ape",
+ "eframe",
+ "wgpu",
+ "winit",
+]
+
+[[package]]
 name = "ape-sync"
 version = "0.1.2"
 dependencies = [

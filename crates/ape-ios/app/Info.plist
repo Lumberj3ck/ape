@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key><string>io.github.lumberj3ck.ape</string>
+	<key>CFBundleName</key><string>Ape</string>
+	<key>CFBundleDisplayName</key><string>Ape</string>
+	<key>CFBundleExecutable</key><string>Ape</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<!-- build.sh fills in the versions and the platform. -->
+	<key>CFBundleShortVersionString</key><string>0</string>
+	<key>CFBundleVersion</key><string>0</string>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<key>MinimumOSVersion</key><string>16.0</string>
+	<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+	<key>UIRequiredDeviceCapabilities</key><array><string>arm64</string><string>metal</string></array>
+	<!-- Without this one, the app is shown small, as those for old phones. -->
+	<key>UILaunchScreen</key><dict/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<!-- Up to 120 pictures a second where the screen can show them. -->
+	<key>CADisableMinimumFrameDurationOnPhone</key><true/>
+	<!-- The vaults are in the Files app, below Ape. -->
+	<key>UIFileSharingEnabled</key><true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key><string>io.github.lumberj3ck.ape</string>
+			<key>CFBundleURLSchemes</key><array><string>ape</string></array>
+		</dict>
+	</array>
+	<!-- What the icon offers when it is held. -->
+	<key>UIApplicationShortcutItems</key>
+	<array>
+		<dict>
+			<key>UIApplicationShortcutItemType</key><string>ape://search</string>
+			<key>UIApplicationShortcutItemTitle</key><string>Find a note</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>magnifyingglass</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key><string>ape://new</string>
+			<key>UIApplicationShortcutItemTitle</key><string>New note</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>square.and.pencil</string>
+		</dict>
+		<dict>
+			<key>UIApplicationShortcutItemType</key><string>ape://capture</string>
+			<key>UIApplicationShortcutItemTitle</key><string>Add to today’s note</string>
+			<key>UIApplicationShortcutItemIconSymbolName</key><string>text.badge.plus</string>
+		</dict>
+	</array>
+</dict>
+</plist>

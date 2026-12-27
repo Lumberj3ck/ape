@@ -1,0 +1,22 @@
+# For XcodeGen. It only holds the test, and starts the app that is installed.
+name: ApeTest
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  ApeTest:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ApeTest.swift]
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: io.github.lumberj3ck.ape.test
+      CODE_SIGN_IDENTITY: "-"
+      SWIFT_VERSION: "5"
+schemes:
+  ApeTest:
+    build:
+      targets:
+        ApeTest: [test]
+    test:
+      targets: [ApeTest]

@@ -1,0 +1,40 @@
+# Builds the iPhone app, and uses it on a virtual iPhone.
+name: iPhone
+on:
+  push:
+    branches: [iphone]
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+env:
+  RUST: "1.92"
+jobs:
+  iphone:
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        for: [phone, simulator]
+    steps:
+      - uses: actions/checkout@v7
+      # Apps built with a newer one have to be made of scenes, which the window library does not do.
+      - run: sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)" && xcodebuild -version
+      - run: rustup toolchain install $RUST --profile minimal && rustup default $RUST && rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+      - if: matrix.for == 'phone'
+        run: crates/ape-ios/build.sh
+      - if: matrix.for == 'phone'
+        uses: actions/upload-artifact@v7
+        with:
+          name: iphone
+          path: target/ios/*.ipa
+          if-no-files-found: error
+      - if: matrix.for == 'simulator'
+        run: crates/ape-ios/build.sh --simulator
+      - if: matrix.for == 'simulator'
+        run: brew install xcodegen && packaging/try-iphone.sh target/ios-simulator/Payload/Ape.app pictures
+      - if: always() && matrix.for == 'simulator'
+        uses: actions/upload-artifact@v7
+        with:
+          name: iphone-pictures
+          path: pictures
