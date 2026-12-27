@@ -6,7 +6,7 @@
 			"x": -40,
 			"y": -70,
 			"width": 1030,
-			"height": 320,
+			"height": 440,
 			"label": "Field trip"
 		},
 		{
@@ -35,7 +35,7 @@
 			"x": 710,
 			"y": 0,
 			"width": 240,
-			"height": 210,
+			"height": 330,
 			"file": "Species/Eastern gorilla.md",
 			"color": "6"
 		},
@@ -43,7 +43,7 @@
 			"id": "d",
 			"type": "text",
 			"x": 350,
-			"y": 330,
+			"y": 440,
 			"width": 270,
 			"height": 130,
 			"text": "**Rule one**\n\nKeep ten metres away. Always.",
@@ -53,7 +53,7 @@
 			"id": "e",
 			"type": "file",
 			"x": 710,
-			"y": 330,
+			"y": 440,
 			"width": 240,
 			"height": 84,
 			"file": "Attachments/forest.png"

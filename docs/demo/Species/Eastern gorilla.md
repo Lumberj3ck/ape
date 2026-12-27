@@ -3,10 +3,12 @@ family: Gorilla
 continent: Africa
 status: Critically endangered
 home: "[[Virunga Mountains]]"
-cover: "[[gorilla.svg]]"
+cover: "[[Eastern gorilla.jpg]]"
 tags: [species]
 ---
 # Eastern gorilla
+
+![[Eastern gorilla.jpg|320]]
 
 The largest living primate. Mountain gorillas are one of its two subspecies.
 

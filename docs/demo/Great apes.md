@@ -4,9 +4,9 @@ up: "[[Reading list]]"
 ---
 # Great apes
 
-Our closest relatives: **gorillas**, **orangutans**, **chimpanzees** and [[Bonobo|bonobos]]. The [[Song|singing]] gibbons are the *lesser* apes. ==Every one of them is endangered.==
+![[Western gorilla.jpg#right|330]]
 
-![[forest.png]]
+Our closest relatives: **gorillas**, **orangutans**, **chimpanzees** and [[Bonobo|bonobos]]. The [[Song|singing]] gibbons are the *lesser* apes. They plan ahead, learn from each other, and make a new [[Nests|nest]] nearly every evening. ==Every one of them is endangered.==
 
 > [!tip] Telling apes from monkeys
 > Apes have no tail, and their shoulders let them hang and swing by their arms.

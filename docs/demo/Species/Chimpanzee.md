@@ -3,10 +3,12 @@ family: Chimpanzee
 continent: Africa
 status: Endangered
 home: "[[Congo Basin]]"
-cover: "[[chimpanzee.svg]]"
+cover: "[[Chimpanzee.jpg]]"
 tags: [species]
 ---
 # Chimpanzee
+
+![[Chimpanzee.jpg|320]]
 
 Uses the widest range of tools of all animals but us.
 
