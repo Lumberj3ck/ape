@@ -2,6 +2,7 @@
 
 use crate::fold;
 use crate::canvas;
+use crate::daily::Daily;
 use crate::obsidian::{NewNotes, Obsidian};
 use crate::settings::write as write_file;
 use serde_json::{Value, json};
@@ -375,6 +376,12 @@ pub struct DailyNames {
 }
 
 impl DailyNames {
+    pub fn new(daily: &Daily) -> DailyNames {
+        let get = |text: &str| Some(text.trim()).filter(|s| !s.is_empty()).map(str::to_owned);
+        let folder = get(&daily.folder).map(|f| f.trim_matches('/').to_owned()).filter(|f| !f.is_empty());
+        DailyNames { format: get(&daily.format).unwrap_or_else(|| "YYYY-MM-DD".into()), folder, template: get(&daily.template) }
+    }
+
     /// Without `.md`.
     pub fn path(&self, day: &jiff::ZonedDateTime) -> String {
         let name = dates::format(day, &self.format);
@@ -917,7 +924,7 @@ impl Workspace {
     }
 
     /// A settings file in the format that Obsidian uses, so that a vault can be used with both.
-    fn vault_settings(&self, name: &str) -> std::io::Result<Value> {
+    pub(crate) fn vault_settings(&self, name: &str) -> std::io::Result<Value> {
         match std::fs::read(self.root.join(".obsidian").join(name)) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
@@ -927,10 +934,7 @@ impl Workspace {
 
     /// The path of the daily note of a day, without its ending, and its template.
     pub fn daily_names(&self) -> std::io::Result<DailyNames> {
-        let settings = self.vault_settings("daily-notes.json")?;
-        let get = |name: &str| settings[name].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-        let folder = get("folder").map(|f| f.trim_matches('/').to_owned()).filter(|f| !f.is_empty());
-        Ok(DailyNames { format: get("format").unwrap_or_else(|| "YYYY-MM-DD".into()), folder, template: get("template") })
+        Ok(DailyNames::new(&self.daily()?))
     }
 
     /// Opens the note for a day, creating it from its template if needed.
@@ -988,8 +992,8 @@ impl Workspace {
 
     /// Notes in the templates folder.
     pub fn templates(&self) -> Vec<String> {
-        let settings = self.vault_settings("templates.json").unwrap_or_default();
-        let folder = settings["folder"].as_str().unwrap_or("Templates").trim_matches('/').to_owned() + "/";
+        let folder = self.daily().map(|d| d.templates).unwrap_or_default();
+        let folder = Some(folder.trim_matches('/')).filter(|f| !f.is_empty()).unwrap_or("Templates").to_owned() + "/";
         self.index.entries.iter().filter(|e| e.note.is_some() && e.path.starts_with(&folder)).map(|e| e.path.clone()).collect()
     }
 

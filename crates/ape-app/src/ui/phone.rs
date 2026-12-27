@@ -512,13 +512,11 @@ impl App {
                 },
                 Message::Share(text) => actions.push(Action::Dialog(Dialog::Capture { text, task: false })),
                 Message::ShareFile(file) => {
-                    let w = self.workspace.as_mut().unwrap();
-                    if w.tab().is_none_or(|t| t.is_plain()) {
-                        w.daily_note(&ZonedDateTime::now());
+                    if self.workspace.as_ref().unwrap().tab().is_none_or(|t| t.is_plain()) {
+                        self.daily(Then::Attach(file));
+                    } else {
+                        self.attach_shared(&file);
                     }
-                    w.attach(&file);
-                    // It was only put there for this.
-                    let _ = std::fs::remove_file(&file);
                 }
                 Message::Back => self.back(actions),
                 Message::Pause => {

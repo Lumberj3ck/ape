@@ -24,4 +24,6 @@ shows a code for the camera of the phone, with everything but the password.
 - What was deleted elsewhere goes to `.trash` in the vault. If more than half of the files would be
   deleted, it asks first.
 - Hidden files stay on the device, except the settings for daily notes, templates, bookmarks and
-  property types. Files over 200 MB are left out.
+  property types. In a bucket of LiveSync these stay on the device too, and Remotely Save only sends
+  them from Obsidian if it is set to sync the settings folder. Ape asks once where daily notes go then.
+- Files over 200 MB are left out.

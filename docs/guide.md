@@ -41,14 +41,14 @@ edges.
 ## Settings of the vault
 
 These are read from `.obsidian` when a vault is opened and when the window is used again. What is
-chosen in Ape's own settings goes first. Ape writes only the bookmarks there, and sync the settings
-that it [carries between devices](sync.md).
+chosen in Ape's own settings goes first. Ape writes only the bookmarks and what is chosen for daily
+notes and templates there, and sync the settings that it [carries between devices](sync.md).
 
 | | |
 |--|--|
 | Editor | the name as a title, Vim keys, line numbers, live preview or source, reading view first, readable line length, strict line breaks, tabs or spaces |
 | Files and links | shortest, relative or whole paths, `[[ ]]` or Markdown links, where new notes go, excluded files, deleted files to `.trash` or the system's trash |
-| Daily notes | folder, format of the name, template (`daily-notes.json`); without them, `YYYY-MM-DD` at the top of the vault |
+| Daily notes | folder, format of the name, template (`daily-notes.json`); without them, Ape asks once if the notes look like they have a place of their own; otherwise `YYYY-MM-DD` at the top of the vault. They can be changed in Settings, Daily notes |
 | Templates | their folder (`templates.json`); without it, `Templates` |
 | Others | accent colour, hotkeys of commands that exist here, types of properties |
 

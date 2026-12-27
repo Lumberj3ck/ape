@@ -5,6 +5,7 @@ mod base;
 mod bucket;
 mod canvas;
 mod commands;
+mod daily;
 mod editor;
 mod find;
 mod fold;

@@ -24,6 +24,7 @@ use crate::theme::{self, Look};
 use crate::tables::{self, Table};
 use crate::vim::{self, Effect, Vim};
 use crate::wheel::Wheel;
+use crate::daily::{self, Daily};
 use crate::workspace::{DailyNames, RowKind, Workspace, has_view};
 use eframe::egui::{self, Align, Key, Modifiers, RichText, Sense, Ui};
 use jiff::civil::Date;
@@ -62,6 +63,8 @@ pub struct App {
     roomy: bool,
     lists: Lists,
     /// PDF files that are being made, and what to say about them.
+    /// Waits until the notes were read.
+    later: Option<Then>,
     printing: Vec<std::sync::mpsc::Receiver<Result<String, String>>>,
     sync: Sync,
     /// The bucket of this vault, and what is being typed about it.
@@ -141,6 +144,7 @@ enum Page {
     #[default]
     Appearance,
     Editor,
+    Daily,
     Sync,
     Addons,
     Keys,
@@ -152,11 +156,21 @@ enum Dialog {
     Trash(String),
     Tag { from: String, to: String, started: bool },
     Capture { text: String, task: bool },
+    /// Where daily notes go, and what to do once that is known.
+    Daily { new: Daily, then: Then },
     Pdf { note: String, to: String },
     Settings { page: Page, filter: String, capture: Option<&'static str> },
     /// A sync would delete this many files here and there.
     Deletions { here: usize, there: usize, of: usize },
     Vault,
+}
+
+/// Something about a daily note.
+#[derive(Clone)]
+enum Then {
+    Open(ZonedDateTime),
+    Add(String),
+    Attach(PathBuf),
 }
 
 /// What the user did, applied once drawing is finished.
@@ -183,6 +197,7 @@ enum Action {
     Folder(String),
     RenameTag(String, String),
     Capture(String),
+    Daily(Daily, Option<Then>),
     Place(Option<Place>),
     SyncAnyway,
     Template(String),
@@ -230,6 +245,7 @@ impl App {
             right: true,
             roomy: true,
             lists: Lists::default(),
+            later: None,
             printing: Vec::new(),
             sync: Sync::default(),
             place: None,
@@ -467,6 +483,10 @@ impl App {
             Ok(Err(text)) => { (w.notice, w.error) = (None, Some(text)); false }
             Err(e) => e == std::sync::mpsc::TryRecvError::Empty,
         });
+        if !w.is_loading() && let Some(then) = self.later.take() {
+            self.daily(then);
+        }
+        let w = self.workspace.as_mut().unwrap();
         if let Some((result, asked)) = self.sync.finished() {
             // Shows what came in.
             w.scan();
@@ -848,14 +868,21 @@ impl App {
             Action::Place(place) => return self.set_place(place),
             Action::SyncAnyway => self.sync_now(true),
             Action::RenameTag(from, to) => w.rename_tag(&from, &to),
-            Action::Capture(line) => w.capture(&line, &ZonedDateTime::now()),
+            Action::Capture(line) => return self.daily(Then::Add(line)),
+            Action::Daily(new, then) => {
+                if w.set_daily(&new) {
+                    self.lists.index = None;
+                    if let Some(then) = then {
+                        self.focus_editor = self.phone.is_none();
+                        self.daily(then);
+                    }
+                }
+                return;
+            }
             Action::Template(path) => w.insert_template(&path, &ZonedDateTime::now()),
             Action::Restore(file) => w.restore(&file),
             Action::Scan => w.scan(),
-            Action::Day(day) => {
-                self.graph = None;
-                return w.daily_note(&day);
-            }
+            Action::Day(day) => return self.daily(Then::Open(day)),
             Action::OpenLayout(name) => {
                 if w.save_all() && let Some(saved) = self.session.saved.get(&name).cloned() {
                     self.session = Session { saved: std::mem::take(&mut self.session.saved), ..saved };
@@ -1134,10 +1161,7 @@ impl App {
                 tab.jump = Some(tab.cursor);
                 return;
             }
-            Command::DailyNote => {
-                self.graph = None;
-                return w.daily_note(&ZonedDateTime::now());
-            }
+            Command::DailyNote => return self.daily(Then::Open(ZonedDateTime::now())),
             Command::Bookmark => {
                 w.toggle_bookmark(&ZonedDateTime::now());
                 self.lists.index = None;
@@ -1288,6 +1312,46 @@ impl App {
                 }
             });
         });
+    }
+}
+
+impl App {
+    /// Does something with a daily note, once it is known where these go.
+    fn daily(&mut self, then: Then) {
+        let Some(w) = &mut self.workspace else { return };
+        self.dialog = None;
+        if !w.has_daily() {
+            // The notes tell, once they were read.
+            if w.is_loading() {
+                return self.later = Some(then);
+            }
+            if let Some(new) = w.daily_guess() {
+                return self.dialog = Some(Dialog::Daily { new, then });
+            }
+        }
+        match then {
+            Then::Open(day) => {
+                self.graph = None;
+                w.daily_note(&day);
+            }
+            Then::Add(line) => {
+                w.capture(&line, &ZonedDateTime::now());
+                self.lists.index = None;
+                self.focus_editor = self.phone.is_none();
+            }
+            Then::Attach(file) => {
+                w.daily_note(&ZonedDateTime::now());
+                self.attach_shared(&file);
+            }
+        }
+    }
+
+    fn attach_shared(&mut self, file: &Path) {
+        if let Some(w) = &mut self.workspace {
+            w.attach(file);
+        }
+        // It was only put there for this.
+        let _ = std::fs::remove_file(file);
     }
 }
 
@@ -2024,6 +2088,14 @@ impl Dialog {
                     let line = format!("- {}{}", if *task { "[ ] " } else { "" }, text.trim());
                     answer(ui, "Add", if text.trim().is_empty() { Action::Dismiss } else { Action::Capture(line) });
                 }
+                Dialog::Daily { new, then } => {
+                    title(ui, "Where do daily notes go?");
+                    ui.weak("This vault does not say it, so here is what its notes look like. It is asked only once, and can be changed in the settings.");
+                    // With a keyboard on the screen there is little space.
+                    let high = (ui.ctx().content_rect().height() - 290.0).max(120.0);
+                    egui::ScrollArea::vertical().max_height(high).show(ui, |ui| daily::fields(ui, w, new, false));
+                    answer(ui, if matches!(then, Then::Open(_)) { "Open the note" } else { "Add" }, Action::Daily(new.clone(), Some(then.clone())));
+                }
                 Dialog::Trash(path) => {
                     title(ui, &format!("Move “{path}” to the trash?"));
                     let links = w.index.find(path).map_or(0, |i| w.index.backlinks(i).len());
@@ -2063,7 +2135,7 @@ impl Dialog {
 }
 
 /// The space around the text in the fields of dialogs.
-const FIELD: egui::Margin = egui::Margin::symmetric(10, 7);
+pub(crate) const FIELD: egui::Margin = egui::Margin::symmetric(10, 7);
 
 /// A text field that starts with part of its text selected.
 fn input(ui: &mut Ui, text: &mut String, started: &mut bool, select: std::ops::Range<usize>) {
@@ -2084,6 +2156,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     let names = [
         (Page::Appearance, icon::PALETTE, "Appearance"),
         (Page::Editor, icon::SQUARE_PEN, "Editor"),
+        (Page::Daily, icon::CALENDAR_DAYS, "Daily notes"),
         (Page::Sync, icon::REFRESH_CW, "Sync"),
         (Page::Addons, icon::BLOCKS, "Add-ons"),
         (Page::Keys, icon::KEYBOARD, "Hotkeys"),
@@ -2125,7 +2198,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     });
     if phone {
         ui.add_space(4.0);
-        kit::segments(ui, &[0, 1, 2].map(|i| (names[i].0, names[i].2)), page);
+        kit::segments(ui, &[(Page::Appearance, "Look"), (Page::Editor, "Editor"), (Page::Daily, "Daily notes"), (Page::Sync, "Sync")], page);
     }
     ui.add_space(6.0);
     if *page == Page::Keys {
@@ -2181,6 +2254,26 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
                 kit::setting(ui, "Line numbers", "", |ui| kit::own(ui, &mut new.line_numbers, new.vault.line_numbers, "Line numbers"));
                 let about = "Edit with the keys of Vim. Your own ones go in the file .obsidian.vimrc in the vault.";
                 kit::setting(ui, "Vim mode", about, |ui| kit::own(ui, &mut new.vim, new.vault.vim, "Vim mode"));
+            }
+            Page::Daily => {
+                let old = match w.daily() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        ui.colored_label(ui.visuals().warn_fg_color, format!("The settings in the vault could not be read: {e}"));
+                        return;
+                    }
+                };
+                let mut new = old.clone();
+                daily::fields(ui, w, &mut new, true);
+                if let Some(guess) = w.daily_guess() {
+                    ui.add_space(10.0);
+                    if ui.button("Fill in from the notes here").clicked() {
+                        new = guess;
+                    }
+                }
+                if new != old {
+                    actions.push(Action::Daily(new, None));
+                }
             }
             Page::Sync => {
                 let last = if around.place.is_some() { around.sync.last.as_ref() } else { None };
@@ -4797,6 +4890,82 @@ mod tests {
         assert!(p.h.query_by_label("Close sidebar").is_none());
     }
 
+    /// A vault that came through a bucket of LiveSync, which leaves out what is in `.obsidian`.
+    fn vault_without_settings() -> tempfile::TempDir {
+        let v = vault();
+        for (path, text) in [("Daily/2026-01-02.md", "old"), ("Daily/2026-01-03.md", "old"), ("Templates/Daily note.md", "# {{title}}\n\n## Plan\n"), ("2026-01-04.md", "in the wrong place")] {
+            fs::create_dir_all(v.path().join(path).parent().unwrap()).unwrap();
+            fs::write(v.path().join(path), text).unwrap();
+        }
+        v
+    }
+
+    #[test]
+    fn a_phone_asks_once_where_daily_notes_go() {
+        let v = vault_without_settings();
+        let day = ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        // Before the notes were read, such as from the icon of the app.
+        p.say(Message::Link("ape://today".into()));
+        p.loaded();
+        p.frames(5);
+        assert!(!v.path().join(format!("{day}.md")).exists());
+        assert!(p.h.query_by_label("Where do daily notes go?").is_some());
+        p.tap("Open the note");
+        p.frames(5);
+        let tab = workspace(&p.h).tab().unwrap();
+        assert_eq!((tab.path.clone(), tab.text.clone()), (format!("Daily/{day}.md"), format!("# {day}\n\n## Plan\n")));
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(v.path().join(".obsidian/daily-notes.json")).unwrap()).unwrap();
+        assert_eq!(kept, serde_json::json!({"folder": "Daily", "template": "Templates/Daily note"}));
+        app(&mut p.h).workspace.as_mut().unwrap().open("Welcome.md", None);
+        p.frames(3);
+        p.tap("Today's note");
+        p.frames(5);
+        assert!(p.h.query_by_label("Where do daily notes go?").is_none());
+        assert_eq!(workspace(&p.h).tab().unwrap().path, format!("Daily/{day}.md"));
+    }
+
+    #[test]
+    fn what_is_shared_waits_for_the_answer() {
+        let v = vault_without_settings();
+        let day = ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        p.say(Message::Share("milk".into()));
+        p.frames(5);
+        p.tap("Add");
+        p.frames(5);
+        assert!(p.h.query_by_label("Where do daily notes go?").is_some());
+        p.tap("Add");
+        p.frames(5);
+        assert_eq!(fs::read_to_string(v.path().join(format!("Daily/{day}.md"))).unwrap(), format!("# {day}\n\n## Plan\n- milk\n"));
+        assert!(app(&mut p.h).dialog.is_none());
+    }
+
+    #[test]
+    fn the_settings_say_where_daily_notes_go() {
+        let v = vault_without_settings();
+        fs::create_dir_all(v.path().join(".obsidian")).unwrap();
+        let file = v.path().join(".obsidian/daily-notes.json");
+        fs::write(&file, r#"{"autorun":true,"folder":"Old"}"#).unwrap();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Daily, filter: String::new(), capture: None });
+        p.frames(5);
+        p.tap("Template for daily notes");
+        p.frames(5);
+        // What fits is offered, and taken with a finger.
+        p.tap("Templates/Daily note");
+        p.frames(5);
+        let kept: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(kept, serde_json::json!({"autorun": true, "folder": "Old", "template": "Templates/Daily note"}));
+        // A damaged file is not replaced.
+        fs::write(&file, "{").unwrap();
+        p.frames(5);
+        app(&mut p.h).workspace.as_mut().unwrap().set_daily(&Daily::default());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "{");
+    }
+
     #[test]
     fn the_bar_of_a_phone_only_says_what_the_page_does_not() {
         let v = vault();
@@ -4882,5 +5051,23 @@ mod tests {
         app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Editor, filter: String::new(), capture: None });
         p.frames(30);
         shot(&mut p, "editor");
+        let v = vault_without_settings();
+        let mut p = Handset::new(Some(v.path()), 2.0);
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
+        p.say(Message::Dark(false));
+        p.loaded();
+        p.tap("Today's note");
+        p.frames(30);
+        shot(&mut p, "daily-ask");
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 320.0, keyboard: true });
+        p.tap("Folder of daily notes");
+        p.frames(30);
+        shot(&mut p, "daily-ask-typing");
+        app(&mut p.h).dialog = Some(Dialog::Settings { page: Page::Daily, filter: String::new(), capture: None });
+        p.frames(30);
+        shot(&mut p, "daily");
+        p.tap("Template for daily notes");
+        p.frames(10);
+        shot(&mut p, "daily-choose");
     }
 }
