@@ -1,6 +1,6 @@
 # Changes
 
-## 0.1.1
+## 0.1.2
 
 - Daily notes go to the right folder and use their template on devices that did not get the settings
   of the vault, as with buckets of Self-hosted LiveSync: Ape asks once, and suggests what the notes
@@ -8,6 +8,8 @@
 - A page in the settings for the folder, name and template of daily notes, and the folder of
   templates.
 - On phones, files and other lines no longer light up below a finger that scrolls.
+- Links completed right after making a note no longer point to the wrong place in vaults with
+  relative links.
 - Ape now has a licence of its own, MIT.
 
 ## 0.1.0
