@@ -500,7 +500,7 @@ fn level(ui: &Ui, tab: &mut Tab, focused: bool, output: &egui::text_edit::TextEd
     }
     let response = ui.interact(area, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Level of the heading"));
-    let color = if response.hovered() { look.colors.text } else { look.colors.dim };
+    let color = if kit::over(&response) { look.colors.text } else { look.colors.dim };
     let h = ui.painter().text(area.left_center() + egui::vec2(3.0, -1.0), egui::Align2::LEFT_CENTER, "H", FontId::proportional(16.0), color);
     ui.painter().text(egui::pos2(h.right() + 1.0, h.bottom() - 2.0), egui::Align2::LEFT_BOTTOM, level, FontId::proportional(10.0), color);
     let mut new = None;

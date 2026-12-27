@@ -68,7 +68,7 @@ pub fn arrow(ui: &Ui, line: egui::Rect, folded: bool, id: egui::Id, look: &Look)
         return false;
     }
     let response = ui.interact(area, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let color = if response.hovered() { look.colors.text } else { look.colors.dim };
+    let color = if kit::over(&response) { look.colors.text } else { look.colors.dim };
     let icon = if folded { icon::CHEVRON_RIGHT } else { icon::CHEVRON_DOWN };
     ui.painter().text(area.center(), egui::Align2::CENTER_CENTER, icon, kit::icon_font(15.0), color);
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, if folded { "Unfold section" } else { "Fold section" }));

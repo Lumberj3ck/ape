@@ -934,7 +934,7 @@ impl Draw<'_> {
     fn card(&mut self, ui: &mut Ui, name: &str, about: &str, click: Click) {
         let c = self.look.colors;
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width().min(420.0), 46.0), Sense::click());
-        ui.painter().rect(rect, 8.0, if response.hovered() { c.hover } else { c.code }, Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
+        ui.painter().rect(rect, 8.0, if kit::over(&response) { c.hover } else { c.code }, Stroke::new(1.0, c.line), egui::StrokeKind::Inside);
         ui.painter().text(pos2(rect.left() + 24.0, rect.center().y), egui::Align2::CENTER_CENTER, icon::FILE_TEXT, kit::icon_font(19.0), c.muted);
         let title = kit::galley(ui, name, FontId::proportional(14.0), c.text, rect.width() - 60.0);
         ui.painter().galley(pos2(rect.left() + 46.0, rect.top() + 6.0), title, c.text);

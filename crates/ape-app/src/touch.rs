@@ -8,6 +8,8 @@ use std::time::Duration;
 const SLOP: f32 = 9.0;
 /// Seconds until it counts as held.
 const HOLD: f64 = 0.45;
+/// Seconds until what is below it lights up. Before, it may be about to scroll.
+const REST: f64 = 0.08;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Touch {
@@ -48,6 +50,11 @@ pub fn wide(ui: &Ui, rect: Rect) {
 
 pub fn edit(ctx: &Context, rect: Rect) {
     zones(ctx, |z| z.edit = Some(rect));
+}
+
+/// Whether a finger is on something and does not scroll.
+pub fn rests(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp(Id::new("finger rests"))).unwrap_or(false)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,6 +197,17 @@ impl Touches {
         if !self.later.is_empty() {
             ctx.request_repaint();
         }
+        let rests = match self.state {
+            State::Down { since, stopped: false } => {
+                if now - since < REST {
+                    ctx.request_repaint_after(Duration::from_secs_f64(REST - (now - since)));
+                }
+                now - since >= REST
+            }
+            State::Direct | State::Done => true,
+            _ => false,
+        };
+        ctx.data_mut(|d| d.insert_temp(Id::new("finger rests"), rests));
     }
 
     fn moved(&mut self, to: Pos2, now: f64, zones: &Zones, modifiers: &mut Modifiers, out: &mut Vec<Event>) {

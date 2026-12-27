@@ -167,6 +167,7 @@ pub fn paint(ctx: &egui::Context, settings: &Settings) {
     let [light, dark] = [(&settings.light, false), (&settings.dark, true)].map(|(id, dark)| colors(palette(id, dark), settings));
     for (theme, c) in [(egui::Theme::Dark, dark), (egui::Theme::Light, light)] {
         ctx.style_mut_of(theme, |s| {
+            let phone = crate::kit::phone_style(s);
             let v = &mut s.visuals;
             v.panel_fill = c.panel;
             v.window_fill = c.window;
@@ -191,6 +192,9 @@ pub fn paint(ctx: &egui::Context, settings: &Settings) {
                 (w.weak_bg_fill, w.bg_fill, w.fg_stroke.color) = (fill, fill, text);
                 (w.expansion, w.corner_radius) = (0.0, 6.into());
                 w.bg_stroke = Stroke::new(1.0, edge);
+            }
+            if phone {
+                v.widgets.hovered = v.widgets.inactive;
             }
         });
     }
@@ -263,6 +267,8 @@ pub fn for_fingers(ctx: &egui::Context) {
         s.spacing.button_padding = vec2(14.0, 9.0);
         s.spacing.item_spacing.y = 6.0;
         s.interaction.tooltip_delay = 1e6;
+        // A finger that scrolls is not above anything.
+        s.visuals.widgets.hovered = s.visuals.widgets.inactive;
         for (style, size) in [(TextStyle::Body, 15.0), (TextStyle::Button, 15.0), (TextStyle::Small, 13.0), (TextStyle::Heading, 21.0)] {
             s.text_styles.insert(style, FontId::proportional(size));
         }

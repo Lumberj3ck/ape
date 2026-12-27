@@ -7,6 +7,8 @@
   look like.
 - A page in the settings for the folder, name and template of daily notes, and the folder of
   templates.
+- On phones, files and other lines no longer light up below a finger that scrolls.
+- Ape now has a licence of its own, MIT.
 
 ## 0.1.0
 

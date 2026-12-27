@@ -47,7 +47,7 @@ const ROW: f32 = 50.0;
 fn row(ui: &mut Ui, icon: char, name: &str, color: egui::Color32) -> bool {
     let c = kit::colors(ui);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::click());
-    if response.is_pointer_button_down_on() || response.hovered() {
+    if response.is_pointer_button_down_on() || kit::over(&response) {
         ui.painter().rect_filled(rect, 10.0, c.active);
     }
     let sign = if color == c.text { c.muted } else { color };
@@ -78,7 +78,7 @@ fn tiles(ui: &mut Ui, all: &[(char, &str, Command)], actions: &mut Vec<Action>) 
         ui.spacing_mut().item_spacing.x = gap;
         for (icon, name, command) in all {
             let (rect, response) = ui.allocate_exact_size(vec2(wide, 66.0), Sense::click());
-            ui.painter().rect_filled(rect, 12.0, if response.hovered() { c.active } else { c.hover });
+            ui.painter().rect_filled(rect, 12.0, if kit::over(&response) { c.active } else { c.hover });
             ui.painter().text(rect.center() - vec2(0.0, 10.0), egui::Align2::CENTER_CENTER, icon, kit::icon_font(21.0), c.text);
             ui.painter().text(rect.center() + vec2(0.0, 17.0), egui::Align2::CENTER_CENTER, name, egui::FontId::proportional(12.5), c.muted);
             response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));

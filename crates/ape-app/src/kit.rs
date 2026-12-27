@@ -19,6 +19,12 @@ pub fn phone_style(style: &egui::Style) -> bool {
     style.spacing.interact_size.y > 35.0
 }
 
+/// Whether to show that a click would do something here. Under a finger that scrolls, the pointer
+/// stays where it came down, and what passes below it is not meant.
+pub fn over(response: &Response) -> bool {
+    response.hovered() && (!phone_style(&response.ctx.global_style()) || crate::touch::rests(&response.ctx))
+}
+
 /// Whether this is drawn for a PDF file, where nothing can be opened or scrolled.
 pub fn paper(ui: &Ui) -> bool {
     ui.ctx().data(|d| d.get_temp::<Links>(egui::Id::new("paper")).is_some())
@@ -58,10 +64,10 @@ fn sized_button(ui: &mut Ui, icon: char, name: &str, on: bool, space: f32, size:
     let more = if phone(ui) { 1.0 } else { 0.0 };
     let (space, size) = (space + 14.0 * more, size + 4.0 * more);
     let (rect, response) = ui.allocate_exact_size(vec2(space, space), Sense::click());
-    if response.hovered() {
+    if over(&response) {
         ui.painter().rect_filled(rect, 6.0, c.active);
     }
-    let color = if on { c.accent } else if response.hovered() { c.bright } else { c.muted };
+    let color = if on { c.accent } else if over(&response) { c.bright } else { c.muted };
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon, icon_font(size), color);
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, on, name));
     response.on_hover_text(name)
@@ -90,7 +96,7 @@ impl Row<'_> {
         if !ui.is_rect_visible(rect) {
             return response;
         }
-        if self.selected || response.hovered() {
+        if self.selected || over(&response) {
             ui.painter().rect_filled(rect, 5.0, if self.selected { c.active } else { c.hover });
         }
         const STEP: f32 = 17.0;
@@ -99,7 +105,7 @@ impl Row<'_> {
             ui.painter().vline(x, rect.y_range().expand(1.0), Stroke::new(1.0, c.line));
         }
         let mut left = rect.left() + 8.0 + STEP * self.depth as f32;
-        let color = if self.faint { c.dim } else if self.selected || response.hovered() { c.bright } else { c.muted };
+        let color = if self.faint { c.dim } else if self.selected || over(&response) { c.bright } else { c.muted };
         if let Some(open) = self.open {
             ui.painter().text(pos2(left + 5.0, rect.center().y), Align2::CENTER_CENTER, if open { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT }, icon_font(13.0), c.dim);
             left += 16.0;
@@ -153,7 +159,7 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
     }
     response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, name));
     let t = ui.ctx().animate_bool_responsive(response.id, *on);
-    let off = if response.hovered() { c.dim } else { c.dim.gamma_multiply(0.6) };
+    let off = if over(&response) { c.dim } else { c.dim.gamma_multiply(0.6) };
     ui.painter().rect_filled(rect, 10.5 * scale, off.lerp_to_gamma(c.accent, t));
     let x = egui::lerp(rect.left() + 10.5 * scale..=rect.right() - 10.5 * scale, t);
     ui.painter().circle_filled(pos2(x, rect.center().y), 7.5 * scale, Color32::WHITE);
@@ -185,7 +191,7 @@ pub fn slider(ui: &mut Ui, value: &mut f64, range: std::ops::RangeInclusive<f64>
     let bar = |from, to, color| ui.painter().rect_filled(Rect::from_x_y_ranges(from..=to, track.center().y - 2.0..=track.center().y + 2.0), 2.0, color);
     bar(track.left(), track.right(), c.active);
     bar(track.left(), x, c.accent);
-    let ring = Stroke::new(1.0, if response.hovered() || response.has_focus() { c.accent } else { c.dim.gamma_multiply(0.7) });
+    let ring = Stroke::new(1.0, if over(&response) || response.has_focus() { c.accent } else { c.dim.gamma_multiply(0.7) });
     ui.painter().circle(pos2(x, track.center().y), 7.5, Color32::WHITE, ring);
     ui.add_space(6.0);
     ui.label(egui::RichText::new(text).size(13.0).color(c.muted));
@@ -271,7 +277,7 @@ pub fn segments<T: Copy + PartialEq>(ui: &mut Ui, all: &[(T, &str)], now: &mut T
         if on {
             ui.painter().rect_filled(part, high * 0.23, c.accent.gamma_multiply(0.2));
         }
-        ui.painter().galley_with_override_text_color(part.center() - text.size() / 2.0, text, if on { c.accent } else if response.hovered() { c.bright } else { c.muted });
+        ui.painter().galley_with_override_text_color(part.center() - text.size() / 2.0, text, if on { c.accent } else if over(&response) { c.bright } else { c.muted });
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             *now = *value;
         }

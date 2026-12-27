@@ -703,7 +703,7 @@ impl App {
                 if *command == Command::NewNote {
                     // What is done most is the easiest to find.
                     let (rect, response) = ui.allocate_exact_size(place.size(), Sense::click());
-                    ui.painter().rect_filled(Rect::from_center_size(rect.center(), vec2(50.0, 36.0)), 12.0, c.accent.gamma_multiply(if response.hovered() { 0.32 } else { 0.18 }));
+                    ui.painter().rect_filled(Rect::from_center_size(rect.center(), vec2(50.0, 36.0)), 12.0, c.accent.gamma_multiply(if kit::over(&response) { 0.32 } else { 0.18 }));
                     ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icon, kit::icon_font(22.0), c.accent);
                     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
                     if response.clicked() {

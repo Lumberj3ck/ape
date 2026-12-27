@@ -1498,7 +1498,7 @@ fn vault_menu(ui: &mut Ui, w: &Workspace, settings: Option<&Path>, actions: &mut
         }
         let name = w.root.file_name().map_or("Vault".into(), |n| n.to_string_lossy());
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width() - 4.0, 30.0), Sense::click());
-        if response.hovered() {
+        if kit::over(&response) {
             ui.painter().rect_filled(rect, 6.0, c.hover);
         }
         ui.painter().text(rect.left_center() + egui::vec2(15.0, 0.0), egui::Align2::CENTER_CENTER, icon::CHEVRONS_UP_DOWN, kit::icon_font(14.0), c.dim);
@@ -1670,7 +1670,7 @@ fn calendar(ui: &mut Ui, lists: &mut Lists, w: &Workspace, actions: &mut Vec<Act
             let area = cell(row, n).shrink(1.0);
             let response = ui.interact(area, ui.id().with(("day", week, n)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
             let open = w.tab().is_some_and(|t| t.path == path);
-            if open || response.hovered() {
+            if open || kit::over(&response) {
                 ui.painter().rect_filled(area, 6.0, if open { c.active } else { c.hover });
             }
             let color = if date == today { c.accent } else if date.month() == first.month() { c.text } else { c.dim.gamma_multiply(0.7) };
@@ -1971,13 +1971,13 @@ fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, last: bool, actions: &mut Vec<A
             let end = egui::Rect::from_center_size(egui::pos2(rect.right() - 15.0, rect.center().y), egui::Vec2::splat(20.0));
             let close = ui.interact(end, response.id.with("close"), Sense::click());
             close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Close {title}")));
-            if tab.is_some_and(|t| t.dirty) && !close.hovered() {
+            if tab.is_some_and(|t| t.dirty) && !kit::over(&close) {
                 ui.painter().circle_filled(end.center(), 3.5, c.accent);
             } else if on || near {
-                if close.hovered() {
+                if kit::over(&close) {
                     ui.painter().rect_filled(end, 5.0, c.active);
                 }
-                ui.painter().text(end.center(), egui::Align2::CENTER_CENTER, icon::X, kit::icon_font(13.0), if close.hovered() { c.bright } else { c.dim });
+                ui.painter().text(end.center(), egui::Align2::CENTER_CENTER, icon::X, kit::icon_font(13.0), if kit::over(&close) { c.bright } else { c.dim });
             }
             let closing = close.clicked() || response.middle_clicked();
             match i {
@@ -2370,9 +2370,9 @@ fn themes(ui: &mut Ui, new: &mut Settings) {
                 if ui.is_rect_visible(rect) {
                     let card = egui::Rect::from_min_size(rect.min, egui::vec2(wide, 62.0));
                     theme_card(ui.painter(), card, &theme::colors(p, &Settings { accent: Some(String::new()), ..new.clone() }));
-                    let edge = if on { egui::Stroke::new(2.0, c.accent) } else { egui::Stroke::new(1.0, if response.hovered() { c.dim } else { c.line }) };
+                    let edge = if on { egui::Stroke::new(2.0, c.accent) } else { egui::Stroke::new(1.0, if kit::over(&response) { c.dim } else { c.line }) };
                     ui.painter().rect_stroke(card, 7.0, edge, egui::StrokeKind::Inside);
-                    let color = if on { c.accent } else if response.hovered() { c.bright } else { c.muted };
+                    let color = if on { c.accent } else if kit::over(&response) { c.bright } else { c.muted };
                     let name = kit::galley(ui, p.name, egui::FontId::proportional(12.0), color, wide);
                     ui.painter().galley(egui::pos2(rect.center().x - name.size().x / 2.0, card.bottom() + 5.0), name, color);
                 }
@@ -2425,7 +2425,7 @@ fn accents(ui: &mut Ui, new: &mut Settings) {
         let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(size), Sense::click());
         ui.painter().circle_filled(rect.center(), size * 0.36, color);
         let on = new.accent == value;
-        if on || response.hovered() {
+        if on || kit::over(&response) {
             ui.painter().circle_stroke(rect.center(), size * 0.48, egui::Stroke::new(1.5, if on { color } else { kit::colors(ui).line }));
         }
         response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, true, on, name));
@@ -2509,7 +2509,7 @@ fn result(ui: &mut Ui, item: &Item, selected: bool, kind: &OverlayKind, c: &them
     if !ui.is_rect_visible(rect) {
         return response;
     }
-    if selected || response.hovered() {
+    if selected || kit::over(&response) {
         ui.painter().rect_filled(rect, 6.0, if selected { c.active } else { c.hover });
     }
     let (mut left, mut right) = (rect.left() + 10.0, rect.right() - 10.0);
@@ -4888,6 +4888,42 @@ mod tests {
         p.finger(&[(100.0, 500.0), (125.0, 500.0), (150.0, 500.0), (110.0, 500.0), (110.0, 500.0)]);
         p.frames(30);
         assert!(p.h.query_by_label("Close sidebar").is_none());
+    }
+
+    #[test]
+    fn nothing_lights_up_below_a_finger_that_scrolls() {
+        fn lit(p: &Handset) -> usize {
+            let hover = theme::now(&p.h.ctx).hover;
+            let wide = |s: &egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Rect(r) if r.fill == hover && r.rect.width() > 150.0);
+            p.h.output().shapes.iter().filter(|s| wide(s)).count()
+        }
+        let v = vault();
+        for i in 0..60 {
+            fs::write(v.path().join(format!("File {i:02}.md")), "").unwrap();
+        }
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        p.tap("Files and more");
+        p.frames(20);
+        let touch = |p: &mut Handset, phase, y: f32| {
+            p.say.send(Message::Touch(crate::touch::Touch { id: 1, phase, at: egui::pos2(150.0, y) })).unwrap();
+            p.frames(1);
+        };
+        assert_eq!(lit(&p), 0);
+        touch(&mut p, egui::TouchPhase::Start, 600.0);
+        p.frames(8);
+        assert_eq!(lit(&p), 1, "a finger that rests");
+        let before = p.h.get_by_label("File 05").rect().top();
+        for i in 1..15 {
+            touch(&mut p, egui::TouchPhase::Move, 600.0 - 20.0 * i as f32);
+            assert_eq!(lit(&p), 0, "while scrolling");
+        }
+        assert!(p.h.query_by_label("File 05").is_none_or(|f| f.rect().top() < before - 100.0));
+        touch(&mut p, egui::TouchPhase::End, 320.0);
+        for _ in 0..60 {
+            p.frames(1);
+            assert_eq!(lit(&p), 0, "while it rolls on");
+        }
     }
 
     /// A vault that came through a bucket of LiveSync, which leaves out what is in `.obsidian`.
