@@ -16,7 +16,9 @@ Apple only lets apps onto an iPhone that are signed, and signing for everybody n
 membership, so Ape is not in the App Store. The `.ipa` of a release is not signed. A tool such as
 [AltStore](https://altstore.io) or [Sideloadly](https://sideloadly.io) signs it with your own Apple
 ID and installs it. With a free account, that has to be renewed every 7 days, which these tools can
-do by themselves. The vaults stay when it is renewed or updated, but not when the app is deleted.
+do by themselves. Both need a computer with Windows or macOS. iOS then wants Developer Mode, in
+Settings below Privacy & Security, and that you trust your Apple ID, in General below VPN & Device
+Management. The vaults stay when it is renewed or updated, but not when the app is deleted.
 
 It runs on iOS 16 and newer.
 

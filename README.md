@@ -45,7 +45,7 @@ From the [latest release](https://github.com/Lumberj3ck/ape/releases/latest):
 | Debian, Ubuntu, Mint | the `.deb`, then `sudo apt install ./ape-*.deb` |
 | Other Linux systems, x86-64 with glibc 2.35 or newer | the `.tar.gz`, which has the program `ape` in it |
 | Android 11 or newer, arm64 | the `.apk`, see [Android](docs/android.md) |
-| iPhones with iOS 16 or newer | the `.ipa` from version 0.1.3 on, to be signed with your own Apple ID, see [iPhone](docs/iphone.md) |
+| iPhones with iOS 16 or newer | the `.ipa`, to be signed with your own Apple ID, see [iPhone](docs/iphone.md) |
 
 `ape ~/Notes` opens a folder. Without one, `ape` opens the vault used last.
 
