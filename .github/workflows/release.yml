@@ -86,5 +86,5 @@ jobs:
       - run: gh run download "$GITHUB_RUN_ID" --name linux --dir files
       - run: |
           version=${GITHUB_REF_NAME#v}
-          awk -v v="## $version" '$0 == v {on = 1; next} /^## / {on = 0} on' CHANGELOG.md > notes.md
+          packaging/notes.py "$version" > notes.md
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "Ape $version" --notes-file notes.md files/*

@@ -11,11 +11,12 @@
    ```
 
    Every version must be signed with the same key, or phones refuse the update.
-4. Add the `.apk` and `SHA256SUMS` to the draft with `gh release upload`, and publish it.
+4. Add the `.apk`, as `ape-<version>-android-arm64.apk`, and `SHA256SUMS` to the draft with `gh release upload`, and publish it.
 
 | | |
 |--|--|
 | `linux.sh` | builds the `.tar.gz` and the `.deb` |
 | `try-android.sh` | starts an app on a virtual phone and takes pictures of it |
+| `notes.py` | the text of a release, from `CHANGELOG.md` |
 | `notices.py` | collects the licences of everything that is built in |
 | `android-calls.py` | finds calls that the oldest supported Android does not have; part of the build |
