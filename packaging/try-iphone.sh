@@ -13,20 +13,26 @@ xcrun swiftc "$root/crates/ape-ios/app/Change.swift" "$root/crates/ape-ios/test/
 phone=$(xcrun simctl create ape-test "iPhone 17")
 trap 'xcrun simctl delete "$phone" || true' EXIT
 xcrun simctl bootstatus "$phone" -b
-xcrun simctl install "$phone" "$app"
-# What it says when it cannot start is only seen this way. The first start is slow on a new phone,
-# which would be too long for the test, so that one uses the app that runs already.
-xcrun simctl launch --console-pty "$phone" $id > "$out/console.txt" 2>&1 &
-sleep 3
-sample Ape 5 -file "$out/start.txt" >/dev/null 2>&1 || true
-sleep 40
-cat "$out/console.txt"
-xcrun simctl io "$phone" screenshot "$out/0-first.png"
 (cd "$work" && xcodegen --quiet)
-status=0
-xcodebuild test -project "$work/ApeTest.xcodeproj" -scheme ApeTest -destination "id=$phone" \
-    -resultBundlePath "$work/result.xcresult" > "$out/test.log" 2>&1 || status=$?
-grep -E "error:|Test Case|\*\* " "$out/test.log" || true
+test=(-project "$work/ApeTest.xcodeproj" -scheme ApeTest -destination "id=$phone" -derivedDataPath "$work/built")
+xcodebuild build-for-testing "${test[@]}" > "$out/build.log" 2>&1 || { tail -30 "$out/build.log"; exit 1; }
+for try in 1 2 3; do
+    xcrun simctl uninstall "$phone" $id || true
+    xcrun simctl install "$phone" "$app"
+    # What it says when it cannot start is only seen this way. The first start is slow on a new
+    # phone, which would be too long for the test, so that one uses the app that runs already.
+    xcrun simctl launch --console-pty "$phone" $id > "$out/console.txt" 2>&1 &
+    sleep 30
+    cat "$out/console.txt"
+    xcrun simctl io "$phone" screenshot "$out/0-first.png"
+    status=0
+    rm -rf "$work/result.xcresult"
+    xcodebuild test-without-building "${test[@]}" -resultBundlePath "$work/result.xcresult" > "$out/test.log" 2>&1 || status=$?
+    grep -E "error:|Test Case|\*\* " "$out/test.log" || true
+    # Virtual phones on slow computers can take minutes for this, whatever the app does.
+    grep -qE "Timed out attempting to launch app|has not loaded accessibility" "$out/test.log" || break
+    echo "The phone was too slow, again"
+done
 xcrun xcresulttool export attachments --path "$work/result.xcresult" --output-path "$work/pictures"
 # They are called after numbers, and their names are in a list.
 python3 - "$work/pictures" "$out" <<'PY'
