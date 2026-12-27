@@ -14,11 +14,14 @@ phone=$(xcrun simctl create ape-test "iPhone 17")
 trap 'xcrun simctl delete "$phone" || true' EXIT
 xcrun simctl bootstatus "$phone" -b
 xcrun simctl install "$phone" "$app"
-# What it says when it cannot start is only seen this way.
+# What it says when it cannot start is only seen this way. The first start is slow on a new phone,
+# which would be too long for the test, so that one uses the app that runs already.
 xcrun simctl launch --console-pty "$phone" $id > "$out/console.txt" 2>&1 &
-sleep 10
-xcrun simctl terminate "$phone" $id || true
+sleep 3
+sample Ape 5 -file "$out/start.txt" >/dev/null 2>&1 || true
+sleep 40
 cat "$out/console.txt"
+xcrun simctl io "$phone" screenshot "$out/0-first.png"
 (cd "$work" && xcodegen --quiet)
 status=0
 xcodebuild test -project "$work/ApeTest.xcodeproj" -scheme ApeTest -destination "id=$phone" \

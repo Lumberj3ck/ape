@@ -19,8 +19,8 @@ final class ApeTest: XCTestCase {
     }
 
     func testWriting() throws {
-        app.launch()
-        picture("1-start", after: 6)
+        app.activate()
+        picture("1-start")
         // “Create a vault”
         at(85, 487).tap()
         picture("2-vault", after: 4)
