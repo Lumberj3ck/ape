@@ -204,6 +204,14 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         let styled = styled.as_mut().unwrap();
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
+            let top = ui.cursor().top();
+            if reader::titled(tab, look) {
+                if reader::title(ui, tab, look, width) {
+                    return Some(Outcome::Run(Command::Rename));
+                }
+                ui.add_space((look.size * 0.75).round());
+            }
+            let above = ui.cursor().top() - top;
             let before = tab.selection.clone();
             let heights_known = &*heights;
             let addons = &*env.addons;
@@ -254,7 +262,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 .frame(egui::Frame::NONE)
                 .desired_width(width)
                 // A click anywhere below the text goes to its end.
-                .desired_rows(((ui.clip_rect().height() - 48.0) / line_height).max(4.0) as usize)
+                .desired_rows(((ui.clip_rect().height() - 48.0 - above) / line_height).max(4.0) as usize)
                 .lock_focus(true)
                 .hint_text("Start writing…")
                 .layouter(&mut layouter)
@@ -1149,7 +1157,7 @@ mod tests {
 
     #[test]
     fn live_preview_hides_only_punctuation_elsewhere() {
-        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, title: true, web: false, strict: false, font: Default::default() };
         let shown = |text: &str, active: Range<usize>| -> String {
             let (job, ..) = style(text, &spans(text), (&active, None), &[], &look, &|_| Some((5.0, 23.0)));
             assert_eq!(job.text, text);
@@ -1176,7 +1184,7 @@ mod tests {
 
     #[test]
     fn parts_and_marks() {
-        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, title: true, web: false, strict: false, font: Default::default() };
         let text = "---\na: é\n---\n- [x] t\n  * b\n1. n\n\n| a |\n|--|\n| **b** |\n\n![[p.png]]\n\nsee ![[p.png]]\n\n```x\ny\n```\n***";
         let parts = find_parts(text, sections(text), &Addons::default());
         let found: Vec<&str> = parts.iter().map(|p| &text[p.range.clone()]).collect();
@@ -1199,7 +1207,7 @@ mod tests {
     fn steps() {
         let part = "## Part\n\nSome **bold** text with a [[Welcome]] link, #tag and `code`, long enough to wrap around once or maybe even twice in the window.\n\n- [ ] task\n- item\n\n| a | b |\n|--|--:|\n| 1 | 2 |\n\n> [!tip] Tip\n> body\n\n";
         let mut text = part.repeat(100 * 1024 / part.len());
-        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, title: true, web: false, strict: false, font: Default::default() };
         let ctx = egui::Context::default();
         crate::theme::install(&ctx);
         for _ in 0..4 {
@@ -1234,7 +1242,7 @@ mod tests {
 
     #[test]
     fn room_is_made_as_by_a_new_layout() {
-        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, title: true, web: false, strict: false, font: Default::default() };
         let text = "# One\n\n| a |\n|--|\n| b |\n\nSome text\n\n> [!tip] Two\n> c\n\n![[p.png]]\nEnd\n\n| a |\n|--|\n| b |\n";
         let (parts, (_, spans, _)) = (find_parts(text, sections(text), &Addons::default()), analyse(text));
         assert_eq!(parts.len(), 4);

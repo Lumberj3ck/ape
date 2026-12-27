@@ -123,6 +123,8 @@ pub enum Click {
     File(String, String),
     /// The footnotes at the end.
     Notes,
+    /// The name above the note.
+    Title,
     /// The byte offset of a checkbox.
     Task(usize),
     /// A task in any note: its path, where it is, and what it says.
@@ -131,6 +133,27 @@ pub enum Click {
     At(String, usize),
     /// A property of a note gets another value, or goes away.
     Set(String, String, Option<Value>),
+}
+
+/// Whether the name of a note is above it. One that starts with it does not need it twice.
+pub fn titled(tab: &Tab, look: &Look) -> bool {
+    look.title && !tab.is_plain() && !tab.says_name()
+}
+
+/// Shows the name of a note above it, and returns whether it was clicked.
+pub fn title(ui: &mut Ui, tab: &Tab, look: &Look, width: f32) -> bool {
+    let c = look.colors;
+    let size = look.heading(1);
+    let mut job = LayoutJob::simple(tab.title().to_owned(), look.text(size, true), c.heads[0], width);
+    job.sections[0].format.line_height = Some((size * 1.3).round());
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let (rect, response) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::click());
+    ui.painter().galley(rect.min, galley, c.bright);
+    ui.add_space((look.size * 0.3).round());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Rename {}", tab.title())));
+    let clicked = response.clicked();
+    response.on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Click to rename");
+    clicked
 }
 
 /// A `.base` file on its own.
@@ -158,19 +181,24 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
     });
     let jump = if std::mem::take(&mut reader.down) { Some(blocks.len() - 1) } else { jump };
     let from = env.index.find(&tab.path);
+    let titled = titled(tab, look);
     let mut toggle = None;
     // The level of the folded heading that hides what comes.
     let mut under = None;
     let mut draw = Draw { addons: env.addons, root: env.root, index: env.index, from, look, memory: &mut reader.memory, depth: 0, click: None, over: None, whole: false, all: &blocks, done: false };
     egui::ScrollArea::vertical().id_salt(("reader", &tab.path)).auto_shrink(false).show(ui, |ui| {
         let space = ui.available_width();
-        let width = (space - kit::margins(space)).clamp(120.0, look.width);
+        // As wide as in the editor, so that nothing moves when changing between them.
+        let width = (space - if kit::phone(ui) { 44.0 } else { kit::margins(space) }).clamp(120.0, look.width);
         ui.add_space(16.0);
         ui.horizontal_top(|ui| {
             ui.add_space(((space - width) / 2.0).max(0.0));
             ui.vertical(|ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
+                if titled && title(ui, tab, look, width) {
+                    draw.click = Some(Click::Title);
+                }
                 for (i, block) in blocks.iter().enumerate() {
                     let heading = match block {
                         Block::Heading { level, offset, .. } => Some((*level, *offset)),
@@ -190,7 +218,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
                     }
                     let rect = ui.push_id(i, |ui| ui.vertical(|ui| {
                         ui.set_width(width);
-                        draw.block(ui, block, i == 0);
+                        draw.block(ui, block, i == 0 && !titled);
                     }).response.rect).inner;
                     reader.heights.insert(i, (width, rect.height()));
                     if let Some((level, at)) = heading
@@ -1290,7 +1318,7 @@ mod tests {
 
     #[test]
     fn highlighting_keeps_all_text() {
-        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, web: false, strict: false, font: Default::default() };
+        let look = Look { colors: DARK.colors, size: 15.0, width: 700.0, live: true, title: true, web: false, strict: false, font: Default::default() };
         for (language, text) in [("rust", "let a = 'x'; // é\nfn b<'a>() { \"q\\\"\" }"), ("py", "# c\nx = 'it''s' + \"\n1.5e3"), ("js", "`a\nb` /* x"), ("c", "'"), ("", "a")] {
             let job = highlight(language, text, &look);
             assert_eq!(job.text, text);

@@ -42,6 +42,8 @@ pub struct Settings {
     /// Hide Markdown punctuation except on the line being edited.
     pub live_preview: Option<bool>,
     pub open_in_reading_view: Option<bool>,
+    /// Show the name of a note above its text.
+    pub title: Option<bool>,
     /// Six hexadecimal digits.
     pub accent: Option<String>,
     /// Load pictures that are not in the vault. Their sites can see when.
@@ -125,6 +127,7 @@ impl Default for Settings {
             scroll_speed: 1.0,
             live_preview: None,
             open_in_reading_view: None,
+            title: None,
             accent: None,
             web_pictures: true,
             vim: None,
@@ -143,6 +146,10 @@ impl Settings {
 
     pub fn reading(&self) -> bool {
         self.open_in_reading_view.unwrap_or(self.vault.reading)
+    }
+
+    pub fn title(&self) -> bool {
+        self.title.unwrap_or(self.vault.title)
     }
 
     pub fn vim(&self) -> bool {

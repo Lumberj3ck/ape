@@ -597,7 +597,7 @@ impl App {
         // The toolkit leaves the edges to the app.
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(screen));
         let bar = |id: &'static str, top: bool| (if top { egui::Panel::top(id) } else { egui::Panel::bottom(id) }).exact_size(50.0).resizable(false).frame(egui::Frame::new().fill(c.side).inner_margin(egui::Margin::symmetric(4, 0)));
-        bar("phone top", true).show(ui, |ui| self.top_bar(ui, actions));
+        bar("phone top", true).show(ui, |ui| self.top_bar(ui, look, actions));
         let typing = self.phone.as_ref().unwrap().keyboard.0;
         let editing = self.workspace.as_ref().and_then(|w| w.tab()).is_some_and(|t| ctx.memory(|m| m.has_focus(editor_id(&t.path))) || self.focus_editor && !t.reading);
         if editing && !covered && !graph {
@@ -626,7 +626,7 @@ impl App {
         self.sheet(&ctx, screen, look, actions);
     }
 
-    fn top_bar(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+    fn top_bar(&mut self, ui: &mut Ui, look: &Look, actions: &mut Vec<Action>) {
         let c = kit::colors(ui);
         let w = self.workspace.as_ref().unwrap();
         ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
@@ -653,6 +653,15 @@ impl App {
                     if button.clicked() {
                         actions.push(Action::Run(Command::Sync));
                     }
+                }
+                let tab = w.tab().filter(|_| self.graph.is_none());
+                if let Some(tab) = tab.filter(|t| !t.is_plain() && (look.title || t.says_name())) {
+                    // The note says its name itself.
+                    if tab.dirty {
+                        let (rect, _) = ui.allocate_exact_size(vec2(16.0, 42.0), Sense::hover());
+                        ui.painter().circle_filled(rect.center(), 3.0, c.dim);
+                    }
+                    return;
                 }
                 let title = if self.graph.is_some() { "Graph" } else { w.tab().map_or("", |t| t.title()) };
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());

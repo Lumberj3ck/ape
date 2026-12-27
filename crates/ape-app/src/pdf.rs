@@ -79,8 +79,7 @@ pub fn make(job: &Job) -> Result<Vec<u8>, String> {
     let pages = pages(drawn.end, &drawn.solid);
     let mut fonts = Fonts { all: theme::fonts(), known: HashMap::new(), faces: HashMap::new() };
     let mut document = krilla::Document::new();
-    let title = job.note.rsplit('/').next().unwrap_or(&job.note);
-    document.set_metadata(Metadata::new().title(title.strip_suffix(".md").unwrap_or(title).to_owned()).creator("Ape".to_owned()));
+    document.set_metadata(Metadata::new().title(name(&job.note).to_owned()).creator("Ape".to_owned()));
     let place = |at: Pos2, top: f32| pos2(MARGIN + at.x * SCALE, MARGIN + (at.y - top) * SCALE);
     for &(top, end) in &pages {
         let mut page = document.start_page_with(PageSettings::from_wh(PAGE.0, PAGE.1).ok_or("The size of the page is wrong")?);
@@ -115,6 +114,15 @@ pub fn make(job: &Job) -> Result<Vec<u8>, String> {
     document.finish().map_err(|e| format!("{e:?}"))
 }
 
+fn name(note: &str) -> &str {
+    let file = note.rsplit('/').next().unwrap_or(note);
+    file.strip_suffix(".md").unwrap_or(file)
+}
+
+fn plain(text: &[Inline]) -> String {
+    text.iter().filter_map(|t| if let Inline::Text { text, .. } = t { Some(text.as_str()) } else { None }).collect()
+}
+
 /// Draws a note below each other, as long as it is.
 fn draw(job: &Job) -> Drawn {
     let ctx = egui::Context::default();
@@ -127,6 +135,11 @@ fn draw(job: &Job) -> Drawn {
     ctx.data_mut(|d| d.insert_temp(paper, Links::new()));
     let mut blocks = reader::joined(document_with(&job.text, settings.vault.strict));
     blocks.retain(|b| !matches!(b, Block::Properties(_)));
+    let name = name(&job.note);
+    if settings.title() && !matches!(blocks.first(), Some(Block::Heading { level: 1, text, .. }) if plain(text).trim().to_lowercase() == name.trim().to_lowercase()) {
+        let text = Inline::Text { text: name.to_owned(), look: Default::default(), link: None };
+        blocks.insert(0, Block::Heading { level: 1, text: vec![text], offset: 0 });
+    }
     let mut addons = Addons::find(&job.root, &job.addons);
     let mut memory = Memory::default();
     let from = job.index.find(&job.note);
@@ -173,7 +186,7 @@ fn draw(job: &Job) -> Drawn {
             for (block, place) in blocks[first..last].iter().zip(&places) {
                 if let Block::Heading { level, text, .. } = block {
                     drawn.solid.push((top + place.top(), top + place.bottom() + 40.0));
-                    let text = text.iter().filter_map(|t| if let Inline::Text { text, .. } = t { Some(text.as_str()) } else { None }).collect();
+                    let text = plain(text);
                     // Without the space above it.
                     drawn.headings.push(Heading { level: *level, text, at: top + place.bottom() - Look::new(&ctx, &settings).heading(*level) * theme::LINE });
                 }

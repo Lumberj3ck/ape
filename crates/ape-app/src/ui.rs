@@ -817,6 +817,7 @@ impl App {
                 Click::At(path, at) => return self.apply(ctx, Action::Open(path, Some(at))),
                 // Only the reading view has a place to go to, and it does that itself.
                 Click::Notes => {}
+                Click::Title => return self.apply(ctx, Action::Run(Command::Rename)),
                 Click::Task(at) => {
                     if let Some(tab) = w.tabs.get_mut(w.active) {
                         tab.toggle_task(at);
@@ -2165,6 +2166,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
             Page::Editor => {
                 kit::setting(ui, "Live preview", "Hide Markdown punctuation except where the cursor is.", |ui| kit::own(ui, &mut new.live_preview, new.vault.live, "Live preview"));
                 kit::setting(ui, "Open notes for reading", "New tabs start in the reading view.", |ui| kit::own(ui, &mut new.open_in_reading_view, new.vault.reading, "Open notes for reading"));
+                kit::setting(ui, "Name above the note", "As a title, unless the note starts with a heading that says the same.", |ui| kit::own(ui, &mut new.title, new.vault.title, "Name above the note"));
                 kit::setting(ui, "Pictures from the web", "Show them in notes. The sites they are on can see when you do.", |ui| kit::toggle(ui, &mut new.web_pictures, "Pictures from the web"));
                 if phone {
                     return;
@@ -3637,6 +3639,32 @@ mod tests {
     }
 
     #[test]
+    fn notes_have_their_name_above_them() {
+        let d = vault();
+        let mut h = start(d.path());
+        for reading in [false, true] {
+            app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
+            let w = app(&mut h).workspace.as_mut().unwrap();
+            w.tabs[w.active].reading = reading;
+            h.run_steps(3);
+            h.get_by_label("Rename Garden").click();
+            h.run_steps(3);
+            assert!(matches!(&app(&mut h).dialog, Some(Dialog::Rename { from, .. }) if from == "Projects/Garden.md"));
+            press(&mut h, Modifiers::NONE, Key::Escape);
+            // This one starts with a heading that is the same.
+            app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
+            let w = app(&mut h).workspace.as_mut().unwrap();
+            w.tabs[w.active].reading = reading;
+            h.run_steps(3);
+            assert!(h.query_by_label("Rename Welcome").is_none());
+        }
+        app(&mut h).settings.title = Some(false);
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
+        h.run_steps(3);
+        assert!(h.query_by_label("Rename Garden").is_none());
+    }
+
+    #[test]
     fn keys_can_be_changed_in_the_settings() {
         let d = vault();
         let file = d.path().join("settings.json");
@@ -4117,6 +4145,38 @@ mod tests {
             let slow = all.iter().filter(|t| t.as_millis() >= 16).count();
             all.sort();
             println!("{kilobytes} KB{}: middle {:.1?}, 90% {:.1?}, slowest {:.1?}, too slow {slow} of 120", if reading { " reading" } else { "" }, all[60], all[108], all[119]);
+        }
+    }
+
+    /// Names above notes that start in different ways, in the folder `APE_SHOTS`.
+    #[test]
+    #[ignore = "writes pictures to APE_SHOTS"]
+    fn screenshots_of_names() {
+        let out = PathBuf::from(std::env::var_os("APE_SHOTS").expect("set APE_SHOTS"));
+        let d = vault();
+        let all = [("Shopping", "Milk, bread and **coffee**.\n\n- [ ] Oranges\n- [x] Rice\n"), ("Trip to the mountains in spring", "---\ntags: [travel]\n---\n## Packing\n\nWarm clothes.\n"), ("Empty", "")];
+        for (name, text) in all {
+            fs::write(d.path().join(format!("{name}.md")), text).unwrap();
+        }
+        let mut h = start_at(d.path(), [900.0, 480.0], 1.0);
+        let mut p = Handset::new(Some(d.path()), 1.0);
+        p.say(Message::Edges { left: 0.0, right: 0.0, top: 0.0, bottom: 0.0, keyboard: false });
+        p.say(Message::Dark(false));
+        p.loaded();
+        for (n, (name, _)) in all.iter().enumerate() {
+            let path = format!("{name}.md");
+            for reading in [false, true] {
+                let w = app(&mut h).workspace.as_mut().unwrap();
+                w.open(&path, None);
+                w.tabs[w.active].reading = reading;
+                h.run_steps(6);
+                h.render().unwrap().save(out.join(format!("name-{n}-{reading}.png"))).unwrap();
+                let w = app(&mut p.h).workspace.as_mut().unwrap();
+                w.open(&path, None);
+                w.tabs[w.active].reading = reading;
+                p.frames(10);
+                p.h.render().unwrap().save(out.join(format!("name-phone-{n}-{reading}.png"))).unwrap();
+            }
         }
     }
 
@@ -4735,6 +4795,21 @@ mod tests {
         p.finger(&[(100.0, 500.0), (125.0, 500.0), (150.0, 500.0), (110.0, 500.0), (110.0, 500.0)]);
         p.frames(30);
         assert!(p.h.query_by_label("Close sidebar").is_none());
+    }
+
+    #[test]
+    fn the_bar_of_a_phone_only_says_what_the_page_does_not() {
+        let v = vault();
+        fs::write(v.path().join("Shelf.base"), "views:\n  - type: table\n    name: All\n").unwrap();
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        for (path, bar, page) in [("Projects/Garden.md", false, true), ("Welcome.md", false, false), ("Shelf.base", true, false)] {
+            app(&mut p.h).workspace.as_mut().unwrap().open(path, None);
+            p.frames(4);
+            let name = path.rsplit('/').next().unwrap().split('.').next().unwrap();
+            assert_eq!(p.h.query_by_label(&format!("Go to another note than {name}")).is_some(), bar, "{path}");
+            assert_eq!(p.h.query_by_label(&format!("Rename {name}")).is_some(), page, "{path}");
+        }
     }
 
     #[test]

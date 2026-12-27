@@ -114,6 +114,8 @@ pub struct Look {
     pub size: f32,
     pub width: f32,
     pub live: bool,
+    /// Whether notes have their name above them.
+    pub title: bool,
     /// Whether pictures from the web are loaded.
     pub web: bool,
     /// Whether lines only end where the text says so.
@@ -127,7 +129,7 @@ pub const INTER_BOLD: &[u8] = include_bytes!("../fonts/Inter-SemiBold.otf");
 impl Look {
     pub fn new(ctx: &egui::Context, settings: &Settings) -> Look {
         let width = if settings.vault.narrow { settings.line_width } else { f32::INFINITY };
-        Look { colors: now(ctx), size: settings.text_size, width, live: settings.live(), web: settings.web_pictures, strict: settings.vault.strict, font: settings.font }
+        Look { colors: now(ctx), size: settings.text_size, width, live: settings.live(), title: settings.title(), web: settings.web_pictures, strict: settings.vault.strict, font: settings.font }
     }
 
     pub fn heading(&self, level: u8) -> f32 {

@@ -15,6 +15,10 @@ Besides Markdown, notes can have typeset formulas (`$…$`, `$$…$$`), Mermaid 
 tags, such as `<details>`, `<kbd>`, `<sub>` and `<u>`. Pictures from the web are loaded, which tells
 the sites that you look at them; Settings, Editor turns that off.
 
+The name of a note is above it as a title, and clicking it renames the note. Notes that start with a
+heading that says the same do not get another one. Settings, Editor turns this off, and so does “Show
+inline title” in the settings of the vault.
+
 Selected text has buttons above it for bold, links and so on, and the mark next to a heading changes
 its level. A picture goes to a side with `![[a.png#left|300]]`, `#right` or `#center`, or with the
 same words as in `![[a.png|right|300]]`, and the text after it goes next to it.
@@ -41,7 +45,7 @@ never written there. What is chosen in Ape's own settings goes first.
 
 | | |
 |--|--|
-| Editor | Vim keys, line numbers, live preview or source, reading view first, readable line length, strict line breaks, tabs or spaces |
+| Editor | the name as a title, Vim keys, line numbers, live preview or source, reading view first, readable line length, strict line breaks, tabs or spaces |
 | Files and links | shortest, relative or whole paths, `[[ ]]` or Markdown links, where new notes go, excluded files, deleted files to `.trash` or the system's trash |
 | Others | accent colour, hotkeys of commands that exist here, types of properties |
 

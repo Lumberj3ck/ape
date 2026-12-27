@@ -16,6 +16,7 @@ pub struct Obsidian {
     pub narrow: bool,
     pub live: bool,
     pub reading: bool,
+    pub title: bool,
     pub links: Links,
     pub new_notes: NewNotes,
     /// What a step to the right is written as in a list.
@@ -49,6 +50,7 @@ impl Default for Obsidian {
             narrow: true,
             live: true,
             reading: false,
+            title: true,
             links: Links::default(),
             new_notes: NewNotes::Root,
             indent: "\t".into(),
@@ -118,7 +120,8 @@ impl Obsidian {
             _ => NewNotes::Root,
         };
         let spaces = app["tabSize"].as_u64().unwrap_or(4).clamp(1, 16) as usize;
-        let accent = file("appearance.json")["accentColor"].as_str().and_then(|c| c.strip_prefix('#')).map(str::to_owned);
+        let look = file("appearance.json");
+        let accent = look["accentColor"].as_str().and_then(|c| c.strip_prefix('#')).map(str::to_owned);
         Obsidian {
             vim: on("vimMode", false),
             line_numbers: on("showLineNumber", false),
@@ -126,6 +129,7 @@ impl Obsidian {
             narrow: on("readableLineLength", true),
             live: on("livePreview", true),
             reading: text("defaultViewMode") == "preview",
+            title: app["showInlineTitle"].as_bool().or(look["showInlineTitle"].as_bool()).unwrap_or(true),
             links: Links { path, markdown: on("useMarkdownLinks", false) },
             new_notes,
             indent: if on("useTab", true) { usual.indent } else { " ".repeat(spaces) },
@@ -231,12 +235,13 @@ mod tests {
         assert_eq!(Obsidian::read(d.path()), Obsidian::default());
         std::fs::create_dir(d.path().join(".obsidian")).unwrap();
         let write = |name: &str, text: &str| std::fs::write(d.path().join(".obsidian").join(name), text).unwrap();
-        write("app.json", r#"{"newFileLocation":"folder","newFileFolderPath":"/In/","newLinkFormat":"relative","useMarkdownLinks":true,"useTab":false,"tabSize":2,"userIgnoreFilters":["Old/","/\\.excalidraw/","/(/"],"trashOption":"local","strictLineBreaks":true,"defaultViewMode":"preview"}"#);
+        write("app.json", r#"{"newFileLocation":"folder","newFileFolderPath":"/In/","newLinkFormat":"relative","useMarkdownLinks":true,"useTab":false,"tabSize":2,"userIgnoreFilters":["Old/","/\\.excalidraw/","/(/"],"trashOption":"local","strictLineBreaks":true,"showInlineTitle":false,"defaultViewMode":"preview"}"#);
         write("appearance.json", r##"{"accentColor":"#8a5cf5"}"##);
         write("hotkeys.json", r#"{"graph:open":[{"modifiers":["Shift","Mod"],"key":"g"}],"editor:toggle-bold":[],"app:go-back":[{"modifiers":["Alt"],"key":"ArrowLeft"}],"some-plugin:x":[{"modifiers":[],"key":"F3"}],"editor:toggle-code":[{"modifiers":[],"key":"x"}]}"#);
         write("types.json", r#"{"types":{"due":"date"}}"#);
         let o = Obsidian::read(d.path());
         assert_eq!((o.new_notes, o.links, o.indent.as_str()), (NewNotes::Folder("In".into()), Links { path: LinkPath::Relative, markdown: true }, "  "));
+        assert!(!o.title && Obsidian::default().title);
         assert!(o.strict && o.reading && o.own_trash && o.narrow && o.live);
         assert!(o.ignored.has("Old/a.md") && o.ignored.has("b/x.excalidraw.md") && !o.ignored.has("Older.md"));
         assert_eq!(o.accent.as_deref(), Some("8a5cf5"));

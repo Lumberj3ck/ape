@@ -52,6 +52,14 @@ impl Tab {
         file.rsplit_once('.').map_or(file, |(name, _)| name)
     }
 
+    /// Whether the note starts with a heading that says its name.
+    pub fn says_name(&self) -> bool {
+        self.note.headings.first().is_some_and(|h| {
+            let before = self.text.get(ape_core::body_start(&self.text)..h.offset as usize);
+            h.level == 1 && h.text.trim().to_lowercase() == self.title().trim().to_lowercase() && before.is_some_and(|b| b.trim().is_empty())
+        })
+    }
+
     /// Whether it is a drawing in JSON rather than Markdown.
     pub fn is_canvas(&self) -> bool {
         is_canvas(&self.path)
