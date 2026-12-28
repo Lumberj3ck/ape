@@ -18,10 +18,16 @@ final class ApeTest: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
     }
 
-    /// Taps the keys on the screen.
+    /// Taps the keys on the screen. It takes less than a second for each of them, but the keyboard of a
+    /// virtual phone can stop for a minute. What was typed then comes long after the test went on.
     private func press(_ text: String) {
         let keyboard = app.keyboards.firstMatch
         for letter in text {
+            let start = Date()
+            defer {
+                let seconds = Date().timeIntervalSince(start)
+                if seconds > 6 { XCTFail("the keyboard was too slow: \(Int(seconds)) seconds for a letter") }
+            }
             switch letter {
             case " ": keyboard.keys["space"].tap()
             case "\n": keyboard.buttons["Return"].tap()
@@ -58,8 +64,15 @@ final class ApeTest: XCTestCase {
         app.keyboards.keys["delete"].tap()
         picture("5-typed")
         XCUIDevice.shared.press(.home)
+        // On a slow computer it takes a while to leave, and what opens the app before that is lost.
+        let left = NSPredicate { [app] _, _ in app.state != .runningForeground }
+        wait(for: [expectation(for: left, evaluatedWith: nil)], timeout: 60)
         Thread.sleep(forTimeInterval: 3)
-        app.activate()
+        for _ in 1...3 {
+            app.activate()
+            Thread.sleep(forTimeInterval: 5)
+            if app.state == .runningForeground { break }
+        }
         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 60))
         picture("6-back", after: 3)
         XCUIDevice.shared.orientation = .landscapeLeft
