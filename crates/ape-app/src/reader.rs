@@ -226,7 +226,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
                     {
                         // Without the space above it.
                         let line = Rect::from_min_max(pos2(rect.left(), rect.bottom() - look.heading(level) * 1.5), rect.max);
-                        if fold::arrow(ui, line, folded, ui.id().with(("fold", at)), look) {
+                        if fold::arrow(ui, line, folded, false, ui.id().with(("fold", at)), look) {
                             toggle = Some(at);
                         }
                     }

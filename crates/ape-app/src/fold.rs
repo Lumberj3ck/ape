@@ -58,12 +58,13 @@ pub fn shift(folds: &mut Vec<usize>, old: &str, new: &str) {
     });
 }
 
-/// The arrow left of a heading, which shows when the mouse is near or the section is folded.
-/// Returns whether it was clicked.
-pub fn arrow(ui: &Ui, line: egui::Rect, folded: bool, id: egui::Id, look: &Look) -> bool {
-    let area = egui::Rect::from_center_size(pos2(line.left() - 10.0, line.center().y), vec2(16.0, line.height().min(28.0)));
+/// The arrow left of a heading, which shows when the mouse is near or the section is folded, or
+/// with `always`. Returns whether it was clicked.
+pub fn arrow(ui: &Ui, line: egui::Rect, folded: bool, always: bool, id: egui::Id, look: &Look) -> bool {
+    let size = if kit::phone(ui) { vec2(24.0, line.height().max(40.0)) } else { vec2(16.0, line.height().min(28.0)) };
+    let area = egui::Rect::from_center_size(pos2(line.left() - size.x / 2.0 - 2.0, line.center().y), size);
     let near = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| line.y_range().contains(p.y) && (area.left() - 8.0..line.right()).contains(&p.x));
-    let near = near && ui.ui_contains_pointer();
+    let near = near && ui.ui_contains_pointer() || always;
     if !folded && !near {
         return false;
     }

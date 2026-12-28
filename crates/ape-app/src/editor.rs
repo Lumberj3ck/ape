@@ -24,6 +24,8 @@ use ape_core::Links;
 
 #[derive(Default)]
 pub struct Editor {
+    /// The note and version of the last frame.
+    typed: Option<(egui::Id, u64)>,
     styled: Option<Styled>,
     /// The parts of a version of a note that live preview can draw.
     parts: Option<(Version, Rc<Vec<Part>>)>,
@@ -46,6 +48,13 @@ pub struct Editor {
     lit: Option<(Version, String, Vec<Range<usize>>)>,
     /// Where the buttons for the selected text were in the last frame.
     bar: Option<egui::Rect>,
+}
+
+#[cfg(test)]
+impl Editor {
+    pub fn laid(&self) -> Option<std::sync::Arc<egui::Galley>> {
+        Some(self.styled.as_ref()?.galley.as_ref()?.galley.clone())
+    }
 }
 
 /// The styled text from the last frame, so that an unchanged note is not styled again.
@@ -121,7 +130,7 @@ pub enum Outcome {
 }
 
 pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, active: bool, focus: bool, mut vim: Option<&mut Vim>) -> Option<Outcome> {
-    let Editor { styled, parts, heights, memory, suggestions, found, current, reveal, numbers, view, effects, lit, bar } = state;
+    let Editor { typed, styled, parts, heights, memory, suggestions, found, current, reveal, numbers, view, effects, lit, bar } = state;
     let look = env.look;
     let id = egui::Id::new(("editor", &tab.path));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -353,7 +362,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 }
             }
             let pointer = Pointer { at: output.response.hover_pos(), clicked: output.response.clicked() };
-            arrows(ui, tab, &output, width, look);
+            arrows(ui, tab, focused, &output, width, look);
             if active && numbers.is_none() && !kit::phone(ui) {
                 level(ui, tab, focused, &output, look);
             }
@@ -361,20 +370,44 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             if chosen.is_some() {
                 return chosen.map(Outcome::Run);
             }
-            let click = draw(ui, tab, styled, heights, memory, env, &output, width, pointer);
+            let (mut click, land) = draw(ui, tab, styled, heights, memory, env, &output, width, pointer);
+            if let Some(at) = land.filter(|_| click.is_none() && !output.response.double_clicked()) {
+                tab.select = Some(at..at);
+                ui.ctx().request_repaint();
+            }
+            let phone = kit::phone(ui);
+            if phone && live && click.is_none() && output.response.clicked() && let Some(p) = output.response.interact_pointer_pos() {
+                // There is no key to hold, so links that look like some are followed, and those in
+                // the lines being written are not.
+                let cursor = output.galley.cursor_from_pos(p - output.galley_pos);
+                let near = output.galley.pos_from_cursor(cursor).translate(output.galley_pos.to_vec2());
+                let at = byte_offset(&tab.text, cursor.index.0);
+                if (near.center().x - p.x).abs() < 14.0 && near.y_range().expand(4.0).contains(p.y) && !(shown.start..=shown.end).contains(&at) {
+                    click = leads_to(tab, at);
+                }
+            }
             if let Some(click) = click {
+                if phone && !focused {
+                    // Nor does it open the keyboard.
+                    output.response.surrender_focus();
+                }
                 // The cursor went to what was clicked, which was not to edit it.
                 if !matches!(click, Click::Task(_)) {
                     tab.select = Some(before);
                 }
                 return Some(Outcome::Click(click));
             }
-            if output.response.has_focus() && writing {
-                update(suggestions, tab, env.index, env.vault);
+            // Pressing a suggestion takes the focus away before it is known what was pressed.
+            let now = (id, tab.version);
+            let changed = typed.replace(now).is_some_and(|last| last.0 == id && last != now);
+            if (output.response.has_focus() || focused) && writing {
+                update(suggestions, tab, env.index, env.vault, changed);
                 let at = CCursor::new(tab.text[..tab.cursor].chars().count());
                 let line = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
                 crate::ui::keep_in_sight(ui, id, line);
-                popup(ui, tab, suggestions, line);
+                if popup(ui, tab, suggestions, line) {
+                    output.response.request_focus();
+                }
             }
             (output.response.clicked() && ui.input(|i| i.modifiers.command)).then_some(Outcome::Follow)
         })
@@ -453,7 +486,7 @@ fn with_folds(mut drawn: Vec<(Part, f32)>, folded: &[Range<usize>]) -> Vec<(Part
 }
 
 /// Lets sections be folded with an arrow next to their heading.
-fn arrows(ui: &Ui, tab: &mut Tab, output: &egui::text_edit::TextEditOutput, width: f32, look: &Look) {
+fn arrows(ui: &Ui, tab: &mut Tab, focused: bool, output: &egui::text_edit::TextEditOutput, width: f32, look: &Look) {
     let mut headings = tab.note.headings.iter().map(|h| h.offset as usize).peekable();
     let (mut start, mut toggle) = (0, None);
     for row in &output.galley.rows {
@@ -467,7 +500,9 @@ fn arrows(ui: &Ui, tab: &mut Tab, output: &egui::text_edit::TextEditOutput, widt
             let line = egui::Rect::from_x_y_ranges(output.galley_pos.x..=output.galley_pos.x + width, rect.y_range());
             if rect.height() > 0.0 && ui.is_rect_visible(line) && fold::section(&tab.text, &tab.note.headings, at).is_some() {
                 let folded = tab.folds.contains(&at);
-                if fold::arrow(ui, line, folded, output.response.id.with(("fold", at)), look) {
+                // Nothing is near to a finger, so there it is the heading that is being written.
+                let here = focused && kit::phone(ui) && (start..end).contains(&tab.cursor);
+                if fold::arrow(ui, line, folded, here, output.response.id.with(("fold", at)), look) {
                     toggle = Some(at);
                 }
                 if folded {
@@ -611,10 +646,11 @@ impl Styled {
 fn draw(
     ui: &mut Ui, tab: &Tab, styled: &mut Styled, heights: &mut HashMap<u64, f32>, memory: &mut Memory, env: &mut Env, output: &egui::text_edit::TextEditOutput, width: f32,
     pointer: Pointer,
-) -> Option<Click> {
+) -> (Option<Click>, Option<usize>) {
     let (look, origin) = (env.look, output.galley_pos.to_vec2());
     let from = env.index.find(&tab.path);
-    let mut click = None;
+    // What was clicked, and otherwise where in the text a click on a block belongs.
+    let (mut click, mut land) = (None, None);
     let (mut drawn, mut marks) = (styled.drawn.iter().enumerate().peekable(), styled.marks.iter().peekable());
     let mut formulas = styled.formulas.iter().peekable();
     // Letters sit a little above the middle of their line.
@@ -639,6 +675,11 @@ fn draw(
             child.add_space(3.0);
             let clicked = reader::blocks(&mut child, &part.blocks, env, memory, from, pointer);
             click = click.or(clicked);
+            let shown = child.min_rect();
+            if let Some(p) = pointer.at.filter(|p| pointer.clicked && shown.contains(*p)) {
+                let part_of = (p - shown.min) / shown.size();
+                land = Some(part.range.start + tables::place(&tab.text[part.range.clone()], part_of.x, part_of.y));
+            }
             let height = (child.min_rect().height() + 3.0).ceil();
             other |= heights.insert(part.key, height) != Some(height) && height != styled.drawn[i].1;
         }
@@ -659,7 +700,9 @@ fn draw(
                 Some((done, offset)) => {
                     let square = egui::Rect::from_center_size(egui::pos2(x(mark.at) + look.size * 0.56, rect.center().y) - lift, egui::Vec2::splat(look.size * 0.95));
                     reader::task_box(ui.painter(), square, done, &look.colors);
-                    let response = ui.interact(square.expand(2.0), output.response.id.with(offset), Sense::click());
+                    // Fingers get the whole height of the line, and the margin.
+                    let area = if kit::phone(ui) { egui::Rect::from_x_y_ranges(square.left() - 20.0..=square.right() + 5.0, rect.y_range()) } else { square.expand(2.0) };
+                    let response = ui.interact(area, output.response.id.with(offset), Sense::click());
                     if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                         click = Some(Click::Task(offset));
                     }
@@ -680,7 +723,7 @@ fn draw(
         styled.make_room(heights, &rows);
         ui.ctx().request_discard("a block has another height than expected");
     }
-    click
+    (click, land)
 }
 
 fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> {
@@ -789,12 +832,32 @@ fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, indent: &str) {
     }
 }
 
-fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index, vault: &Obsidian) {
+/// What the text at a place leads to.
+fn leads_to(tab: &Tab, at: usize) -> Option<Click> {
+    static WEB: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"\[[^\]\n]*\]\(<?([a-zA-Z][a-zA-Z0-9+.-]*:[^)\s>]+)[^)\n]*\)|(https?://[^\s<>"]*[^\s<>".,;:!?)'])"#).unwrap());
+    if let Some(link) = tab.note.links.iter().find(|l| (l.offset as usize..l.end as usize).contains(&at)) {
+        return Some(Click::Vault(format!("{}{}", link.target, link.subpath.as_ref().map_or(String::new(), |s| format!("#{s}")))));
+    }
+    let here = |wanted: fn(&ape_core::Style) -> bool| tab.spans.iter().find(|s| s.range.contains(&at) && wanted(&s.style));
+    if here(|s| s.code || s.math).is_some() {
+        return None;
+    }
+    if let Some(tag) = here(|s| s.tag) {
+        return Some(Click::Tag(tab.text[tag.range.clone()].trim_start_matches('#').to_owned()));
+    }
+    let line = tab.line(at);
+    let found = WEB.captures_iter(&tab.text[line.clone()]).find(|c| c.get(0).unwrap().range().contains(&(at - line.start)))?;
+    Some(Click::Web(found.get(1).or(found.get(2))?.as_str().to_owned()))
+}
+
+/// `typed` is whether the text changed. Going into a link that is there suggests nothing.
+fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index, vault: &Obsidian, typed: bool) {
     let before = &tab.text[tab.line(tab.cursor).start..tab.cursor];
     let after = |n: usize| (tab.cursor - n, &before[before.len() - n..]);
     let link = before.rfind("[[").map(|i| &before[i + 2..]).filter(|q| !q.contains([']', '|']));
     let word = before.len() - before.rfind(char::is_whitespace).map_or(0, |i| i + 1);
-    let tag = after(word).1.strip_prefix('#').filter(|q| !q.is_empty() && q.chars().all(|c| c.is_alphanumeric() || "_-/".contains(c)));
+    // One at the start of a line may become a heading.
+    let tag = after(word).1.strip_prefix('#').filter(|q| (!q.is_empty() || before.len() > word) && q.chars().all(|c| c.is_alphanumeric() || "_-/".contains(c)));
     let in_code = || tab.spans.iter().any(|s| s.style.code && s.range.contains(&(tab.cursor - 1)));
     let (start, query) = match (link, tag) {
         _ if !tab.selection.is_empty() => return *state = None,
@@ -805,6 +868,9 @@ fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index, vault: &Obs
     let old = state.as_ref().filter(|s| s.start == start);
     if old.is_some_and(|s| s.query == query) {
         return;
+    }
+    if old.is_none() && !typed {
+        return *state = None;
     }
     let dismissed = old.is_some_and(|s| s.dismissed);
     let items = match link {
@@ -869,16 +935,18 @@ fn complete(tab: &mut Tab, state: &mut Option<Suggestions>, chosen: usize) {
     tab.replace(start..end, &text, start + text.len()..start + text.len());
 }
 
-fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Rect) {
-    let Some(s) = state.as_ref().filter(|s| !s.dismissed && !s.items.is_empty()) else { return };
+/// Shows what could be written here. Returns whether one was chosen.
+fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Rect) -> bool {
+    let Some(s) = state.as_ref().filter(|s| !s.dismissed && !s.items.is_empty()) else { return false };
     let mut chosen = None;
     // On a phone, they are next to the keyboard, where the fingers are, unless that is where one
     // is writing.
     let (phone, space) = (kit::phone(ui), ui.clip_rect());
-    let most = if phone { 3 } else { usize::MAX };
+    // Half of the last one shows that there are more below it.
+    let rows = |n: usize| (kit::row(ui) + 1.0) * if n > 4 { 3.5 } else { n as f32 };
     let mut area = egui::Area::new(egui::Id::new("suggestions")).order(egui::Order::Foreground);
     if phone {
-        let high = kit::row(ui) * s.items.len().min(most) as f32 + 14.0;
+        let high = rows(s.items.len()) + 12.0;
         let below = line.bottom() + 8.0 < space.bottom() - high;
         area = area.constrain(false).fixed_pos(if below { egui::pos2(space.left(), space.bottom() - high) } else { space.left_top() });
     } else {
@@ -889,17 +957,22 @@ fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Re
         frame.show(ui, |ui| {
             ui.set_width(if phone { space.width() - 12.0 } else { 340.0 });
             ui.spacing_mut().item_spacing.y = 1.0;
-            for (i, (name, folder)) in s.items.iter().enumerate().take(most) {
-                let row = kit::Row { title: name, right: folder, selected: i == s.selected, ..Default::default() };
-                if row.show(ui).clicked() {
-                    chosen = Some(i);
+            let high = if phone { rows(s.items.len()) } else { f32::INFINITY };
+            // It starts at the top for every letter that is typed.
+            egui::ScrollArea::vertical().id_salt((s.start, &s.query)).max_height(high).show(ui, |ui| {
+                for (i, (name, folder)) in s.items.iter().enumerate() {
+                    let row = kit::Row { title: name, right: folder, selected: i == s.selected, ..Default::default() };
+                    if row.show(ui).clicked() {
+                        chosen = Some(i);
+                    }
                 }
-            }
+            });
         });
     });
     if let Some(i) = chosen {
         complete(tab, state, i);
     }
+    chosen.is_some()
 }
 
 /// How far the text of a list item is from its bullet's left side, in parts of the text size.

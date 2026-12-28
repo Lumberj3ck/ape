@@ -52,6 +52,31 @@ fn divides(line: &str) -> bool {
     line.contains('-') && line.contains('|') && line.chars().all(|c| "|-: \t".contains(c))
 }
 
+/// Where in the text of a table or another block something is that is this far to the right and
+/// down in how it is drawn, from 0 to 1. The widths of columns are not known here.
+pub fn place(text: &str, right: f32, down: f32) -> usize {
+    let mut lines: Vec<&str> = text.trim_end_matches('\n').split('\n').collect();
+    let table = lines.len() > 1 && divides(lines[1]);
+    if table {
+        lines.remove(1);
+    }
+    let nth = |part: f32, count: usize| ((part.clamp(0.0, 1.0) * count as f32) as usize).min(count - 1);
+    let line = lines[nth(down, lines.len())];
+    let start = line.as_ptr() as usize - text.as_ptr() as usize;
+    if !table {
+        return start + line.len();
+    }
+    // To the end of what is in the cell.
+    let count = cells(line, 0).0.len();
+    if count == 0 {
+        return start + line.len();
+    }
+    let column = nth(right, count);
+    let ends = line.char_indices().filter(|(_, c)| *c == '|').map(|(i, _)| i).chain([line.len()]);
+    let end = ends.filter(|i| !line[..*i].trim().is_empty()).find(|i| cells(line, *i).1 == column).unwrap_or(line.len());
+    start + line[..end].trim_end().len()
+}
+
 impl Table {
     /// The table that the cursor is in.
     pub fn at(tab: &Tab) -> Option<Table> {
@@ -217,4 +242,25 @@ pub fn insert(tab: &mut Tab) {
     let at = if empty { line } else { line.end..line.end };
     let start = at.start + before.len() + 2;
     tab.replace(at, &format!("{before}|     |     |\n| --- | --- |\n|     |     |\n"), start..start);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place;
+
+    #[test]
+    fn a_click_finds_its_cell() {
+        let text = "| Bed | Plant |\n|---|---|\n| 1 | Tomato |\n| 2 | Bäan |\n";
+        let before = |x: f32, y: f32| &text[..place(text, x, y)];
+        assert!(before(0.2, 0.1).ends_with("| Bed") && before(0.9, 0.1).ends_with("Plant"));
+        assert!(before(0.2, 0.5).ends_with("| 1") && before(0.9, 0.5).ends_with("Tomato"));
+        assert!(before(0.9, 1.0).ends_with("Bäan"));
+        // Whatever else is there gives a line.
+        assert_eq!(place("```\na\n```", 0.5, 0.5), 5);
+        for odd in ["", "|", "|\n|-|", "||\n|-|-|\n||", "a|b\n-|-\nc"] {
+            for y in [0.0, 0.5, 1.0] {
+                assert!(odd.is_char_boundary(place(odd, 0.7, y)), "{odd}");
+            }
+        }
+    }
 }
