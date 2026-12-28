@@ -11,6 +11,7 @@ import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Process;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.HapticFeedbackConstants;
@@ -81,6 +82,7 @@ public final class Main extends NativeActivity {
 
     @Override
     protected void onPause() {
+        // Comes back once everything is saved.
         say("pause", "");
         super.onPause();
     }
@@ -93,6 +95,16 @@ public final class Main extends NativeActivity {
             asking = false;
             say("access", "", Environment.isExternalStorageManager() ? 1 : 0, 0, 0, 0, 0);
         }
+    }
+
+    /**
+     * Ends the process along with the window. The part of the app that draws cannot start a second time in
+     * the same process, nor does it end by itself. Android would wait for it, and show nothing but the logo.
+     */
+    @Override
+    protected void onDestroy() {
+        Process.killProcess(Process.myPid());
+        super.onDestroy();
     }
 
     /** Links, and what other apps share. */

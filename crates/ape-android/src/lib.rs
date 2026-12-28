@@ -3,19 +3,35 @@
 #![cfg(target_os = "android")]
 
 use eframe::egui::{self, TouchPhase, pos2};
+use eframe::{EframeWinitApplication, UserEvent};
 use jni::objects::{Global, JClass, JObject, JString, JValue};
 use jni::sys::jint;
 use jni::{EnvUnowned, JavaVM, jni_sig, jni_str};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 use ape_app::touch::Touch;
 use ape_app::ui::{App, Ask, Message, Phone};
+use winit::application::ApplicationHandler;
+use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::platform::android::EventLoopBuilderExtAndroid;
 use winit::platform::android::activity::AndroidApp;
+use winit::window::WindowId;
 
 /// What Java says goes in here, also before the app runs and while it starts anew.
 static SAY: Mutex<Option<(Sender<Message>, egui::Context, AndroidApp)>> = Mutex::new(None);
 static EARLY: Mutex<Vec<Said>> = Mutex::new(Vec::new());
+
+/// Whether the app is in the background, where nothing is drawn.
+static AWAY: AtomicBool = AtomicBool::new(false);
+/// How often the app was left, and up to which of these times it has saved everything.
+static LEFT: Mutex<(u64, u64)> = Mutex::new((0, 0));
+static SAVED: Condvar = Condvar::new();
+/// How long Android waits for that. It says that an app does not answer after five seconds.
+const PATIENCE: Duration = Duration::from_millis(1500);
 
 struct Said {
     what: String,
@@ -28,11 +44,113 @@ struct Said {
 pub extern "system" fn Java_io_github_lumberj3ck_ape_Main_say<'a>(mut env: EnvUnowned<'a>, _: JClass<'a>, what: JString<'a>, text: JString<'a>, a: jint, b: jint, c: jint, d: jint, e: jint) {
     let said = env.with_env(|env| -> jni::errors::Result<Said> { Ok(Said { what: what.try_to_string(env)?, text: text.try_to_string(env)?, n: [a, b, c, d, e] }) });
     if let jni::Outcome::Ok(said) = said.into_outcome() {
-        let state = SAY.lock().unwrap();
-        match &*state {
-            Some(s) => pass(s, said),
-            None => EARLY.lock().unwrap().push(said),
+        let leaves = said.what == "pause";
+        if said.what == "resume" {
+            AWAY.store(false, Ordering::Relaxed);
         }
+        let ctx = {
+            let state = SAY.lock().unwrap();
+            match &*state {
+                Some(s) => {
+                    pass(s, said);
+                    leaves.then(|| s.1.clone())
+                }
+                None => {
+                    EARLY.lock().unwrap().push(said);
+                    None
+                }
+            }
+        };
+        if let Some(ctx) = ctx {
+            wait_until_saved(&ctx);
+        }
+        if leaves {
+            AWAY.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Messages are handled while drawing, and that ends as soon as Android has left the app. It may
+/// end the whole process after that, so it has to wait for the app to save first.
+fn wait_until_saved(ctx: &egui::Context) {
+    let mut left = LEFT.lock().unwrap();
+    left.0 += 1;
+    let this = left.0;
+    ctx.request_repaint();
+    let (_left, late) = SAVED.wait_timeout_while(left, PATIENCE, |l| l.1 < this).unwrap();
+    if late.timed_out() {
+        eprintln!("ape: left before everything was saved");
+    }
+}
+
+/// The app, which also tells when it has handled everything that was said before a frame.
+struct Watched {
+    app: App,
+    left: u64,
+}
+
+impl eframe::App for Watched {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.app.ui(ui, frame);
+        let mut left = LEFT.lock().unwrap();
+        if left.1 < self.left {
+            left.1 = self.left;
+            SAVED.notify_all();
+        }
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.left = LEFT.lock().unwrap().0;
+        self.app.raw_input_hook(ctx, raw);
+    }
+
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        self.app.clear_color(visuals)
+    }
+}
+
+/// Lets the thread sleep in the background. A frame that is due then is never drawn, and the
+/// toolkit would ask for it over and over again, without a pause.
+struct Restful<'a>(EframeWinitApplication<'a>);
+
+impl ApplicationHandler<UserEvent> for Restful<'_> {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.about_to_wait(event_loop);
+        if AWAY.load(Ordering::Relaxed) {
+            event_loop.set_control_flow(ControlFlow::Wait);
+        }
+    }
+
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.resumed(event_loop);
+    }
+
+    fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.suspended(event_loop);
+    }
+
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+        self.0.new_events(event_loop, cause);
+    }
+
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+        self.0.user_event(event_loop, event);
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, window: WindowId, event: WindowEvent) {
+        self.0.window_event(event_loop, window, event);
+    }
+
+    fn device_event(&mut self, event_loop: &ActiveEventLoop, device: DeviceId, event: DeviceEvent) {
+        self.0.device_event(event_loop, device, event);
+    }
+
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.memory_warning(event_loop);
+    }
+
+    fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+        self.0.exiting(event_loop);
     }
 }
 
@@ -89,10 +207,13 @@ fn android_main(android: AndroidApp) {
     });
     let Ok(activity) = activity else { return };
     let (say, inbox): (Sender<Message>, Receiver<Message>) = channel();
-    let options = eframe::NativeOptions { android_app: Some(android.clone()), ..Default::default() };
-    let result = eframe::run_native(
+    let event_loop = match EventLoop::<UserEvent>::with_user_event().with_android_app(android.clone()).build() {
+        Ok(event_loop) => event_loop,
+        Err(e) => return eprintln!("ape: could not start: {e}"),
+    };
+    let app = eframe::create_native(
         "ape",
-        options,
+        eframe::NativeOptions::default(),
         Box::new(move |cc| {
             let settings = ape_app::settings::folder();
             // The vault used last, if it is still there.
@@ -103,9 +224,11 @@ fn android_main(android: AndroidApp) {
             let mut place = SAY.lock().unwrap();
             EARLY.lock().unwrap().drain(..).for_each(|said| pass(&state, said));
             *place = Some(state);
-            Ok(Box::new(app))
+            Ok(Box::new(Watched { app, left: 0 }))
         }),
+        &event_loop,
     );
+    let result = event_loop.run_app(&mut Restful(app));
     *SAY.lock().unwrap() = None;
     if let Err(e) = result {
         eprintln!("ape: could not start: {e}");
