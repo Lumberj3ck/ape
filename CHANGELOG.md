@@ -18,7 +18,7 @@
 - The back button closes an open menu first.
 - On Android, the app starts right away when it was closed shortly before. It could show nothing but
   its logo until Android ended what was left of it.
-- What was typed right before leaving the app is saved on Android, even if the app is closed at once.
+- What was typed right before leaving the app is saved on phones, even if the app is closed at once.
 - On Android, the app no longer keeps the processor busy in the background, which used up the battery.
 
 ## 0.1.3

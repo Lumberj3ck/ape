@@ -83,7 +83,7 @@ fn wait_until_saved(ctx: &egui::Context) {
     }
 }
 
-/// The app, which also tells when it has handled everything that was said before a frame.
+/// The app, which also tells when it has saved everything after it was left.
 struct Watched {
     app: App,
     left: u64,
@@ -93,7 +93,7 @@ impl eframe::App for Watched {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.app.ui(ui, frame);
         let mut left = LEFT.lock().unwrap();
-        if left.1 < self.left {
+        if left.1 < self.left && !self.app.is_leaving() {
             left.1 = self.left;
             SAVED.notify_all();
         }

@@ -328,6 +328,8 @@ pub struct Phone {
     news: Vec<Message>,
     touches: Touches,
     typing: Typing,
+    /// The app is being left, but what was typed is not all in the text yet.
+    pub(super) leaving: bool,
     /// Keys to press in the next frame.
     keys: Vec<Event>,
     pub(super) drawer: Option<Drawer>,
@@ -359,6 +361,7 @@ impl Phone {
             news: Vec::new(),
             touches: Touches::default(),
             typing: Typing::default(),
+            leaving: false,
             keys: Vec::new(),
             drawer: None,
             drawn: (Drawer::Left, 0.0),
@@ -575,14 +578,8 @@ impl App {
                     }
                 }
                 Message::Back => self.back(ctx, actions),
-                Message::Pause => {
-                    self.keep_session();
-                    if self.place.as_ref().is_some_and(|p| !p.by_hand) {
-                        self.start_sync(false, false);
-                    } else if let Some(w) = &mut self.workspace {
-                        w.save_all();
-                    }
-                }
+                // Saves at the end of the frame, which can have something typed in it.
+                Message::Pause => self.phone.as_mut().unwrap().leaving = true,
                 Message::Resume => {
                     if let Some(w) = &mut self.workspace {
                         w.scan();
@@ -624,6 +621,23 @@ impl App {
             if was == (w.active, w.tab().map(|t| t.path.clone())) {
                 phone.ask(Ask::Leave);
             }
+        }
+    }
+
+    /// Saves everything when the app is left. What was typed goes into the text one by one, so that can
+    /// take a few frames more, and there is no time to wait for it later.
+    pub(super) fn leave(&mut self, ctx: &egui::Context) {
+        let Some(phone) = self.phone.as_mut().filter(|p| p.leaving) else { return };
+        // Without a field, the rest is never typed.
+        let field = ctx.memory(|m| m.focused()).is_some_and(|id| selection(ctx, id).is_some());
+        phone.leaving = field && (phone.typing.is_busy() || !phone.keys.is_empty());
+        if phone.leaving {
+            ctx.request_repaint();
+        } else if self.place.as_ref().is_some_and(|p| !p.by_hand) {
+            return self.start_sync(false, false);
+        }
+        if let Some(w) = &mut self.workspace {
+            w.save_all();
         }
     }
 

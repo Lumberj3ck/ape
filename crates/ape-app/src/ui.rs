@@ -271,6 +271,11 @@ impl App {
     }
 
     /// Takes over what was changed in Obsidian's settings.
+    /// Whether the app is being left, and has not saved everything yet.
+    pub fn is_leaving(&self) -> bool {
+        self.phone.as_ref().is_some_and(|p| p.leaving)
+    }
+
     fn read_obsidian(&mut self, ctx: &egui::Context) {
         let Some(w) = &mut self.workspace else { return };
         let new = Obsidian::read(&w.root);
@@ -581,6 +586,7 @@ impl App {
                 self.apply(&ctx, action);
             }
         }
+        self.leave(&ctx);
         self.keep_session();
         self.end_phone(&ctx);
         let Some(w) = &mut self.workspace else { return };
@@ -4977,6 +4983,35 @@ mod tests {
         // It is saved when the app is left.
         p.say(Message::Pause);
         assert!(fs::read_to_string(v.path().join("Long.md")).unwrap().contains("Hello "));
+    }
+
+    /// Android can end the app right after that, and draws nothing anymore.
+    #[test]
+    fn the_last_letters_are_saved_when_the_app_is_left() {
+        let (mut p, v) = Handset::with(&[("Now.md", "")], "Now.md");
+        let saved = || fs::read_to_string(v.path().join("Now.md")).unwrap();
+        p.at(200.0, 300.0);
+        for letter in ["z", "e", "b", "r", "a"] {
+            p.say.send(Message::Edit(Edit { text: letter.into(), ..Default::default() })).unwrap();
+        }
+        p.say.send(Message::Pause).unwrap();
+        p.frames(1);
+        assert!(app(&mut p.h).is_leaving(), "{:?}", p.text());
+        for _ in 0..20 {
+            if !app(&mut p.h).is_leaving() {
+                break;
+            }
+            p.frames(1);
+        }
+        assert!(!app(&mut p.h).is_leaving());
+        assert_eq!((p.text().as_str(), saved().as_str()), ("zebra", "zebra"));
+
+        // With nothing to write into, there is nothing to wait for.
+        p.h.ctx.memory_mut(|m| m.stop_text_input());
+        p.say.send(Message::Edit(Edit { text: "x".into(), ..Default::default() })).unwrap();
+        p.say.send(Message::Pause).unwrap();
+        p.frames(2);
+        assert!(!app(&mut p.h).is_leaving());
     }
 
     /// As on an old phone that is busy with something else.
