@@ -2153,7 +2153,7 @@ pub(crate) const FIELD: egui::Margin = egui::Margin::symmetric(10, 7);
 fn keep_focus(field: &egui::Response, what: impl std::hash::Hash + std::fmt::Debug) {
     let (ctx, id) = (&field.ctx, field.id.with(("kept", what)));
     let now = ctx.cumulative_frame_nr();
-    let last: Option<u64> = ctx.data_mut(|d| d.get_temp_mut_or_default(id).replace(now));
+    let last: Option<u64> = ctx.data_mut(|d| d.get_temp_mut_or_default::<Option<u64>>(id).replace(now));
     if !kit::phone_style(&ctx.global_style()) || last.is_none_or(|l| l + 1 < now) {
         field.request_focus();
     }
