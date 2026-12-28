@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 0.1.4
 
 - What is suggested after `[[` and `#` can be tapped and clicked. The list only comes up while
   typing, and shows up to eight.
