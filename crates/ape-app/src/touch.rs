@@ -23,6 +23,8 @@ pub struct Touch {
 struct Zones {
     /// Moved as with a mouse, such as sliders and the graph.
     direct: Vec<Rect>,
+    /// The same, but holding them opens a menu.
+    held: Vec<Rect>,
     /// Scrolled sideways.
     wide: Vec<Rect>,
     /// Text in which words can be selected.
@@ -42,6 +44,11 @@ pub fn begin(ctx: &Context, swipe: Option<Rect>) {
 
 pub fn direct(ui: &Ui, rect: Rect) {
     zones(ui.ctx(), |z| z.direct.push(rect.intersect(ui.clip_rect())));
+}
+
+/// Like `direct`, for what has menus.
+pub fn held(ui: &Ui, rect: Rect) {
+    zones(ui.ctx(), |z| z.held.push(rect.intersect(ui.clip_rect())));
 }
 
 pub fn wide(ui: &Ui, rect: Rect) {
@@ -219,10 +226,11 @@ impl Touches {
         match &mut self.state {
             State::Down { .. } if way.length() > SLOP => {
                 let inside = |r: &Rect| r.contains(at);
-                self.state = if way.x.abs() <= way.y.abs() || zones.wide.iter().any(inside) {
+                let held = zones.held.iter().any(inside);
+                self.state = if !held && (way.x.abs() <= way.y.abs() || zones.wide.iter().any(inside)) {
                     out.extend(wheel(way, Modifiers::NONE));
                     State::Scroll { last: to, time: now, speed: Vec2::ZERO }
-                } else if zones.swipe.as_ref().is_some_and(inside) {
+                } else if !held && zones.swipe.as_ref().is_some_and(inside) {
                     State::Swipe { last: to, time: now, speed: 0.0 }
                 } else {
                     out.extend([button(at, PointerButton::Primary, true, Modifiers::NONE), Event::PointerMoved(to)]);

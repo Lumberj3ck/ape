@@ -290,6 +290,9 @@ impl Typing {
     }
 }
 
+/// How high the line with the button that pastes is.
+pub(super) const PASTE: f32 = 46.0;
+
 fn editor_id(path: &str) -> Id {
     Id::new(("editor", path))
 }
@@ -571,7 +574,7 @@ impl App {
                         self.attach_shared(&file);
                     }
                 }
-                Message::Back => self.back(actions),
+                Message::Back => self.back(ctx, actions),
                 Message::Pause => {
                     self.keep_session();
                     if self.place.as_ref().is_some_and(|p| !p.by_hand) {
@@ -602,9 +605,11 @@ impl App {
     }
 
     /// The system's back button: closes what is on top, then goes back through the notes.
-    fn back(&mut self, actions: &mut Vec<Action>) {
+    fn back(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
         let phone = self.phone.as_mut().unwrap();
-        if self.overlay.is_some() || self.dialog.is_some() {
+        if egui::Popup::is_any_open(ctx) {
+            egui::Popup::close_all(ctx);
+        } else if self.overlay.is_some() || self.dialog.is_some() {
             actions.push(Action::Dismiss);
         } else if phone.sheets.open.take().is_some() || phone.drawer.take().is_some() {
             // That was it.
@@ -655,12 +660,23 @@ impl App {
             bar("phone keys", false).show(ui, |ui| self.toolbar(ui, actions));
         } else if !typing && !covered {
             bar("phone bottom", false).show(ui, |ui| self.bottom_bar(ui, actions));
+        } else if typing && !covered {
+            // The line with the button that pastes goes here.
+            egui::Panel::bottom("phone paste").exact_size(PASTE).resizable(false).frame(egui::Frame::new()).show(ui, |_| {});
+        }
+        // The edges at the sides go on with the note.
+        let beside = Rect::from_x_y_ranges(ctx.viewport_rect().x_range(), ui.available_rect_before_wrap().y_range());
+        if beside.width() > screen.width() && !page {
+            ui.painter().with_clip_rect(beside).rect_filled(beside, 0.0, c.panel);
+            ui.painter().with_clip_rect(beside).rect_filled(beside, 0.0, egui::Color32::from_black_alpha(shade as u8));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(c.panel)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             if !covered && !sheet && drawer.is_none() {
-                if graph || canvas {
+                if graph {
                     touch::direct(ui, ui.max_rect());
+                } else if canvas {
+                    touch::held(ui, ui.max_rect());
                 } else {
                     touch::edit(&ctx, ui.max_rect());
                 }
@@ -849,11 +865,14 @@ impl App {
     fn paste_button(&mut self, ctx: &egui::Context) {
         let focused = ctx.memory(|m| m.focused());
         let screen = ctx.content_rect();
-        egui::Area::new("paste".into()).fixed_pos(pos2(screen.left(), screen.bottom() - 46.0)).constrain(false).order(egui::Order::Tooltip).show(ctx, |ui| {
+        egui::Area::new("paste".into()).fixed_pos(pos2(screen.left(), screen.bottom() - PASTE)).constrain(false).order(egui::Order::Tooltip).show(ctx, |ui| {
             let c = kit::colors(ui);
-            let (rect, _) = ui.allocate_exact_size(vec2(screen.width(), 46.0), Sense::hover());
-            ui.painter().rect_filled(rect, 0.0, c.side);
-            ui.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, c.line));
+            let (rect, _) = ui.allocate_exact_size(vec2(screen.width(), PASTE), Sense::hover());
+            // Behind the edges at the sides as well.
+            let wide = Rect::from_x_y_ranges(ctx.viewport_rect().x_range(), rect.y_range());
+            ui.set_clip_rect(wide);
+            ui.painter().rect_filled(wide, 0.0, c.side);
+            ui.painter().hline(wide.x_range(), rect.top(), egui::Stroke::new(1.0, c.line));
             let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(6.0, 2.0))).layout(egui::Layout::left_to_right(Align::Center)));
             let text = |ui: &mut Ui, name: &str, color| ui.add(egui::Button::new(RichText::new(name).size(15.0).color(color)).frame(false).min_size(vec2(72.0, 40.0))).clicked();
             if text(&mut ui, "Paste", c.text) {
@@ -903,7 +922,8 @@ impl App {
             if behind.inner {
                 self.phone.as_mut().unwrap().drawer = None;
             }
-            let rect = Rect::from_min_size(pos2(left, screen.top()), vec2(wide, screen.height()));
+            let below = if self.phone.as_ref().unwrap().keyboard.0 { PASTE } else { 0.0 };
+            let rect = Rect::from_min_size(pos2(left, screen.top()), vec2(wide, screen.height() - below));
             let shown = area("drawer").fixed_pos(rect.min).show(ctx, |ui| {
                 ui.set_clip_rect(whole);
                 ui.set_min_size(rect.size());

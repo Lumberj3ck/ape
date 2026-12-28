@@ -34,6 +34,8 @@ pub struct Canvas {
     texts: HashMap<String, (String, Rc<Vec<Block>>)>,
     scroll: HashMap<String, (f32, f32)>,
     memory: Memory,
+    /// How much room there was, which a keyboard on the screen takes from.
+    high: f32,
 }
 
 /// What the mouse button holds.
@@ -246,7 +248,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, canvas: &mut Canvas, env: &mut Env, acti
         ui.colored_label(ui.visuals().error_fg_color, format!("This canvas cannot be read: {problem}"));
         return None;
     }
-    let mut screen = Screen { canvas, tab, env, rect: Rect::NOTHING, click: None };
+    let mut screen = Screen { canvas, tab, env, rect: Rect::NOTHING, click: None, remove: false };
     screen.show(ui, active);
     screen.click
 }
@@ -257,6 +259,8 @@ struct Screen<'a, 'b> {
     env: &'a mut Env<'b>,
     rect: Rect,
     click: Option<Click>,
+    /// Whether what is selected goes away once everything is drawn.
+    remove: bool,
 }
 
 impl Screen<'_, '_> {
@@ -328,6 +332,15 @@ impl Screen<'_, '_> {
         if self.canvas.zoom == 0.0 {
             self.fit();
         }
+        if std::mem::replace(&mut self.canvas.high, rect.height()) > rect.height() + 1.0
+            && let Some(i) = self.canvas.editing.as_ref().and_then(|e| self.canvas.model.node(&e.id))
+        {
+            // The card being written goes where it can still be seen, at least its beginning.
+            let card = self.out_rect(self.canvas.model.nodes[i].rect).expand(16.0);
+            let under = (card.bottom() - rect.bottom()).max(0.0).min((card.top() - rect.top()).max(0.0));
+            let above = (rect.top() - card.top()).max(0.0);
+            self.canvas.middle.y += (under - above) / self.canvas.zoom;
+        }
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(rect));
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         self.navigate(ui, &ground);
@@ -349,6 +362,9 @@ impl Screen<'_, '_> {
         self.buttons(ui);
         if active {
             self.keys(ui);
+        }
+        if self.remove {
+            self.delete();
         }
     }
 
@@ -491,7 +507,7 @@ impl Screen<'_, '_> {
             // What lies inside a group moves with it.
             let moves = |n: &Item| self.canvas.selected.contains(&n.id) || picked.iter().any(|g| g.contains_rect(n.rect));
             let cards = model.nodes.iter().enumerate().filter(|(_, n)| moves(n)).map(|(i, n)| (i, n.rect)).collect();
-            self.canvas.held = Some(Held::Cards(cards, Vec2::ZERO));
+            self.canvas.held = Some(Held::Cards(cards, self.gone(ui)));
         }
         if response.double_clicked() {
             let node = &self.canvas.model.nodes[i];
@@ -514,8 +530,10 @@ impl Screen<'_, '_> {
         let mut color = None;
         ui.horizontal(|ui| {
             for (i, (name, rgb)) in COLORS.iter().enumerate() {
-                let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                ui.painter().circle_filled(rect.center(), 7.0, hex(*rgb));
+                let size = if crate::kit::phone(ui) { 38.0 } else { 18.0 };
+                let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+                ui.painter().circle_filled(rect.center(), size * 0.33 + 1.0, hex(*rgb));
+                response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, *name));
                 if response.on_hover_text(*name).clicked() {
                     color = Some(Some((i + 1).to_string()));
                 }
@@ -536,7 +554,7 @@ impl Screen<'_, '_> {
             ui.close();
         }
         if ui.button("Delete").clicked() {
-            self.delete();
+            self.remove = true;
         }
     }
 
@@ -663,14 +681,16 @@ impl Screen<'_, '_> {
         let (Some(id), None) = (selected.next().cloned(), selected.next()) else { return };
         let Some(i) = self.canvas.model.node(&id) else { return };
         let rect = self.out_rect(self.canvas.model.nodes[i].rect);
-        let corner = ui.interact(Rect::from_center_size(rect.max, Vec2::splat(16.0)), ui.id().with("corner"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeNwSe);
+        // More room for fingers, on the outside, since the inside is for holding the card.
+        let more = if crate::kit::phone(ui) { (rect.size().min_elem() * 0.4).clamp(0.0, 20.0) } else { 0.0 };
+        let corner = ui.interact(Rect::from_center_size(rect.max + Vec2::splat(more / 2.0), Vec2::splat(16.0 + more)), ui.id().with("corner"), Sense::drag()).on_hover_cursor(CursorIcon::ResizeNwSe);
         ui.painter().circle(rect.max, 4.5, c.panel, Stroke::new(1.5, c.accent));
         if corner.drag_started() {
-            self.canvas.held = Some(Held::Corner(i, self.canvas.model.nodes[i].rect, Vec2::ZERO));
+            self.canvas.held = Some(Held::Corner(i, self.canvas.model.nodes[i].rect, self.gone(ui)));
         }
         for (side, (name, _)) in SIDES.iter().enumerate() {
             let at = side_of(rect, side);
-            let dot = ui.interact(Rect::from_center_size(at, Vec2::splat(14.0)), ui.id().with(name), Sense::drag()).on_hover_cursor(CursorIcon::Crosshair);
+            let dot = ui.interact(Rect::from_center_size(at + SIDES[side].1 * more / 2.0, Vec2::splat(14.0 + more)), ui.id().with(name), Sense::drag()).on_hover_cursor(CursorIcon::Crosshair);
             ui.painter().circle(at, if dot.hovered() { 6.0 } else { 4.0 }, c.accent, Stroke::new(1.0, c.panel));
             if dot.drag_started() {
                 self.canvas.held = Some(Held::Arrow(i, side));
@@ -709,8 +729,18 @@ impl Screen<'_, '_> {
                 self.changed();
                 self.edit(&id);
             }
-            ui.weak("Drag a note here from the list to add it");
+            if !crate::kit::phone(ui) {
+                ui.weak("Drag a note here from the list to add it");
+            }
         });
+    }
+
+    /// How far the pointer went before that counted as dragging, without what it goes in this frame.
+    fn gone(&self, ui: &Ui) -> Vec2 {
+        ui.input(|i| match (i.pointer.interact_pos(), i.pointer.press_origin()) {
+            (Some(now), Some(from)) => (now - from - i.pointer.delta()) / self.canvas.zoom,
+            _ => Vec2::ZERO,
+        })
     }
 
     /// Follows the mouse until the button is released.
@@ -777,7 +807,8 @@ impl Screen<'_, '_> {
     }
 
     fn buttons(&mut self, ui: &mut Ui) {
-        let place = Rect::from_min_size(self.rect.right_top() + vec2(-118.0, 8.0), vec2(110.0, 24.0));
+        let size = if crate::kit::phone(ui) { vec2(142.0, 42.0) } else { vec2(110.0, 24.0) };
+        let place = Rect::from_min_size(self.rect.right_top() + vec2(-size.x - 8.0, 8.0), size);
         let bar = &mut ui.new_child(egui::UiBuilder::new().max_rect(place).layout(egui::Layout::right_to_left(egui::Align::Center)));
         if crate::kit::button(bar, crate::icon::PLUS, "Zoom in", false).clicked() {
             self.canvas.zoom = (self.canvas.zoom * 1.25).min(4.0);
@@ -789,7 +820,7 @@ impl Screen<'_, '_> {
             self.canvas.zoom = (self.canvas.zoom * 0.8).max(0.05);
         }
         if self.canvas.model.nodes.is_empty() {
-            ui.painter().text(self.rect.center(), Align2::CENTER_CENTER, "Double-click to add a card", FontId::proportional(15.0), self.env.look.colors.dim);
+            ui.painter().text(self.rect.center(), Align2::CENTER_CENTER, if crate::kit::phone(ui) { "Tap twice to add a card" } else { "Double-click to add a card" }, FontId::proportional(15.0), self.env.look.colors.dim);
         }
     }
 
