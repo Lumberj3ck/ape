@@ -16,8 +16,11 @@ adb() { timeout 120 "$sdk/platform-tools/adb" "$@"; }
 "$sdk/emulator/emulator" -avd ape-test -no-window -no-audio -no-boot-anim -no-snapshot \
     -gpu swiftshader_indirect -memory 3072 -cores 4 -skin 540x1200 > "$out/emulator.log" 2>&1 &
 trap 'kill %1 2>/dev/null || true' EXIT
-timeout 300 bash -c "until [ \"\$('$sdk/platform-tools/adb' shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 2; done"
-sleep 5
+started() {
+    timeout 300 bash -c "until [ \"\$('$sdk/platform-tools/adb' shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')\" = 1 ]; do sleep 2; done"
+    sleep 5
+}
+started
 adb install "$apk"
 adb logcat -c
 adb shell am start -W -n "$app/.Main"
@@ -37,5 +40,24 @@ picture keyboard 5
 for x in 120 270 420; do adb shell input tap $x 960; sleep 0.3; done
 picture typed 3
 adb logcat -d > "$out/log.txt"
+# From now on, Android closes every app that is left, but keeps its process, as it does when it
+# needs memory or when an app is swiped away. The app has to save in time, and to start again.
+adb shell settings put global always_finish_activities 1
+adb reboot
+sleep 10
+adb wait-for-device
+started
+adb root
+sleep 3
+adb wait-for-device
+adb shell am start -W -a android.intent.action.VIEW -d ape://new -n "$app/.Main"
+picture new 6
+adb shell "input tap 200 500; sleep 1; input text zebra; input keyevent KEYCODE_HOME"
+sleep 2
+adb shell "grep -rl zebra /data/data/$app/files/vaults"
+adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$app/.Main" | tee "$out/again.txt"
+picture again 3
+grep -q "Status: ok" "$out/again.txt"
+adb logcat -d >> "$out/log.txt"
 grep -E "FATAL EXCEPTION|Fatal signal|ANR in $app|panicked" "$out/log.txt" && exit 1
 adb shell pidof "$app"
