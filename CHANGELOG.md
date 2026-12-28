@@ -1,5 +1,22 @@
 # Changes
 
+## Next
+
+- What is suggested after `[[` and `#` can be tapped and clicked. The list only comes up while
+  typing, and shows up to eight.
+- On phones, a tap on a link, a tag or an address in a note follows it instead of starting to write.
+  Next to it, it writes, and in the lines being written they are text like the rest.
+- Boxes of tasks react to the whole height of their line, and a tap on a table goes to its row.
+- The keyboard can be closed in lists and dialogs. Lists that are mostly looked through, such as
+  themes and the notes with a tag, no longer open it.
+- Nothing is hidden behind the keyboard anymore: the buttons to find and replace, the line that
+  creates a note in the switcher, properties, cells of bases and cards of a canvas.
+- Holding a card or the ground of a canvas opens its menu on phones, to add, edit, color or delete.
+- Deleting a card from its menu no longer ends the app, and cards no longer lag behind what drags them.
+- On phones, properties are larger, only the cross removes a tag from them, and a tap on the name of
+  one offers to remove it. Headings show the arrow that folds them while the cursor is in them.
+- The back button closes an open menu first.
+
 ## 0.1.3
 
 - A first app for iPhones, so far only tried on virtual ones. It has to be signed with your own Apple

@@ -7,6 +7,20 @@ use eframe::egui::{self, Key, Modifiers, Ui};
 use std::ops::Range;
 use ape_core::find_all;
 
+/// One line of the bar.
+fn line(ui: &mut Ui, inside: impl FnOnce(&mut Ui)) {
+    if kit::phone(ui) {
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 42.0), egui::Layout::right_to_left(egui::Align::Center), inside);
+    } else {
+        ui.horizontal(inside);
+    }
+}
+
+fn field<'a>(ui: &Ui, text: &'a mut String, id: &str, hint: &str) -> egui::TextEdit<'a> {
+    let (wide, high) = if kit::phone(ui) { (ui.available_width(), 9) } else { (260.0, 5) };
+    egui::TextEdit::singleline(text).id_salt(id).hint_text(hint).desired_width(wide).margin(egui::Margin::symmetric(9, high))
+}
+
 #[derive(Default)]
 pub struct Find {
     pub shown: bool,
@@ -37,7 +51,38 @@ impl Find {
         let mut close = false;
         let mut change = None;
         let mut bar = |ui: &mut Ui, this: &mut Find| {
-            let input = ui.add(egui::TextEdit::singleline(&mut this.query).id_salt("find").hint_text("Find in this note").desired_width(260.0).margin(egui::Margin::symmetric(9, 5)));
+            let phone = kit::phone(ui);
+            // On a phone, the field gets what the buttons leave, which come first and from the right.
+            let mut buttons = |ui: &mut Ui, this: &mut Find| {
+                let count = this.found.len();
+                let count = if this.query.is_empty() { String::new() } else if count == 0 { if phone { "None".into() } else { "No matches".into() } } else if phone { format!("{}/{count}", this.at + 1) } else { format!("{} of {count}", this.at + 1) };
+                if !phone {
+                    ui.weak(&count);
+                }
+                let mut all = [(icon::CHEVRON_UP, "Previous (Shift+Enter)", "Previous", 0), (icon::CHEVRON_DOWN, "Next (Enter)", "Next", 1), (icon::X, "Close (Escape)", "Close", 2)];
+                if phone {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    all.reverse();
+                }
+                for (icon, name, short, what) in all {
+                    if kit::button(ui, icon, if phone { short } else { name }, false).clicked() {
+                        match what {
+                            0 => step = -1,
+                            1 => step = 1,
+                            _ => close = true,
+                        }
+                    }
+                }
+                if phone && !count.is_empty() {
+                    ui.add_space(4.0);
+                    ui.weak(&count);
+                    ui.add_space(8.0);
+                }
+            };
+            if phone {
+                buttons(ui, this);
+            }
+            let input = ui.add(field(ui, &mut this.query, "find", "Find in this note"));
             if std::mem::take(&mut this.focus) {
                 input.request_focus();
                 let end = egui::text::CCursor::new(this.query.chars().count());
@@ -46,31 +91,35 @@ impl Find {
                     state.store(ui.ctx(), input.id);
                 }
             }
+            if !phone {
+                buttons(ui, this);
+            }
             if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 step = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
                 input.request_focus();
             }
-            let count = this.found.len();
-            ui.weak(if this.query.is_empty() { String::new() } else if count == 0 { "No matches".into() } else { format!("{} of {count}", this.at + 1) });
-            if kit::button(ui, icon::CHEVRON_UP, "Previous (Shift+Enter)", false).clicked() {
-                step = -1;
-            }
-            if kit::button(ui, icon::CHEVRON_DOWN, "Next (Enter)", false).clicked() {
-                step = 1;
-            }
-            if kit::button(ui, icon::X, "Close (Escape)", false).clicked() || ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
+            if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 close = true;
             }
         };
-        ui.horizontal(|ui| bar(ui, self));
+        line(ui, |ui| bar(ui, self));
         if self.replace {
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.with).id_salt("replace").hint_text("Replace with").desired_width(260.0).margin(egui::Margin::symmetric(9, 5)));
-                if ui.button("Replace").clicked() {
-                    change = Some(false);
+            line(ui, |ui| {
+                let phone = kit::phone(ui);
+                let mut buttons = |ui: &mut Ui| {
+                    let all = [("Replace", false), (if phone { "All" } else { "Replace all" }, true)];
+                    for (name, every) in if phone { [all[1], all[0]] } else { all } {
+                        if ui.button(name).clicked() {
+                            change = Some(every);
+                        }
+                    }
+                };
+                if phone {
+                    buttons(ui);
                 }
-                if ui.button("Replace all").clicked() {
-                    change = Some(true);
+                ui.add(field(ui, &mut self.with, "replace", "Replace with"));
+                if !phone {
+                    buttons(ui);
                 }
             });
         }

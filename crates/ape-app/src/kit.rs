@@ -143,10 +143,26 @@ pub fn section(ui: &mut Ui, title: &str, count: Option<usize>) {
 
 /// Something to say where a list would be.
 pub fn empty(ui: &mut Ui, text: &str) {
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(8.0);
-        ui.label(egui::RichText::new(text).size(12.5).color(colors(ui).dim));
+    egui::Frame::new().inner_margin(egui::Margin { left: 8, right: 8, top: if phone(ui) { 6 } else { 2 }, bottom: 4 }).show(ui, |ui| {
+        let size = if phone(ui) { 14.0 } else { 12.5 };
+        ui.add(egui::Label::new(egui::RichText::new(text).size(size).color(colors(ui).dim)).wrap());
     });
+}
+
+/// A box to tick, with what it is for next to it.
+pub fn check(ui: &mut Ui, on: &mut bool, name: &str) -> Response {
+    let c = colors(ui);
+    let (high, box_, size) = if phone(ui) { (42.0, 20.0, 15.0) } else { (24.0, 15.0, 13.5) };
+    let text = galley(ui, name, FontId::proportional(size), c.text, ui.available_width() - box_ - 10.0);
+    let (rect, mut response) = ui.allocate_exact_size(vec2(box_ + 10.0 + text.size().x, high), Sense::click());
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *on, name));
+    crate::reader::checkbox(ui.painter(), Rect::from_center_size(pos2(rect.left() + box_ / 2.0, rect.center().y), vec2(box_, box_)), *on, &c);
+    ui.painter().galley(pos2(rect.left() + box_ + 10.0, rect.center().y - text.size().y / 2.0), text, c.text);
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 pub fn toggle(ui: &mut Ui, on: &mut bool, name: &str) -> Response {

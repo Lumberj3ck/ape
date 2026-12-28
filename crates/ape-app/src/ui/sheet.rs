@@ -12,6 +12,7 @@ pub(super) enum Sheet {
     Tabs,
     /// What can be done with a file or folder, by its path.
     File { path: String, folder: bool },
+    Tag(String),
 }
 
 /// One of them, and how far it is up.
@@ -174,6 +175,19 @@ fn file(ui: &mut Ui, path: &str, folder: bool, actions: &mut Vec<Action>) {
     });
 }
 
+fn tag(ui: &mut Ui, tag: &str, actions: &mut Vec<Action>) {
+    let c = kit::colors(ui);
+    title(ui, &format!("#{tag}"), "");
+    group(ui, |ui| {
+        if row(ui, icon::SEARCH, "Show its notes", c.text) {
+            actions.push(Action::Overlay(OverlayKind::Tag(tag.to_owned())));
+        }
+        if row(ui, icon::SQUARE_PEN, "Rename tag…", c.text) {
+            actions.push(Action::Dialog(Dialog::Tag { from: tag.to_owned(), to: tag.to_owned(), started: false }));
+        }
+    });
+}
+
 /// Every open note as a small page. Returns whether to stay.
 fn tabs(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) -> bool {
     let c = kit::colors(ui);
@@ -293,6 +307,7 @@ impl App {
                         Sheet::Note => note(ui, w, actions),
                         Sheet::Tabs => stay = tabs(ui, w, actions),
                         Sheet::File { path, folder } => file(ui, path, *folder, actions),
+                        Sheet::Tag(name) => tag(ui, name, actions),
                     }
                 }).content_size.y
             });

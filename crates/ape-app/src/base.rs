@@ -93,6 +93,7 @@ pub fn show(ui: &mut Ui, source: &str, state: &mut State, place: &mut Place) -> 
     };
     let (index, look) = (place.index, place.look);
     if !place.plain {
+    let phone = kit::phone(ui);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 4.0);
         for (i, v) in base.views.iter().enumerate() {
@@ -100,22 +101,36 @@ pub fn show(ui: &mut Ui, source: &str, state: &mut State, place: &mut Place) -> 
                 (*view, *sort) = (Some(i), None);
             }
         }
-        ui.weak(if table.total == 1 { "1 result".to_owned() } else { format!("{} results", table.total) });
-        ui.add(egui::TextEdit::singleline(only).hint_text("Filter").desired_width(130.0).margin(egui::Margin::symmetric(8, 5)));
-        ui.menu_button("Copy", |ui| {
+        if phone {
+            // Another line for what does not fit next to the views.
+            ui.end_row();
+        }
+        let copy = |ui: &mut Ui| {
             for (name, csv) in [("As Markdown table", false), ("As CSV", true)] {
-                if ui.button(name).clicked() {
+                if ui.button(if phone { format!("Copy {}{}", name[..1].to_lowercase(), &name[1..]) } else { name.to_owned() }).clicked() {
                     ui.ctx().copy_text(export(table, index, csv));
                     ui.close();
                 }
             }
-        });
+        };
+        if phone {
+            let wide = ui.available_width() - 170.0;
+            ui.add(egui::TextEdit::singleline(only).hint_text("Filter").desired_width(wide).margin(egui::Margin::symmetric(10, 9)));
+        }
+        ui.weak(if table.total == 1 { "1 result".to_owned() } else { format!("{} results", table.total) });
+        if phone {
+            let button = kit::button(ui, icon::COPIES, "Copy", false);
+            egui::Popup::menu(&button).show(copy);
+        } else {
+            ui.add(egui::TextEdit::singleline(only).hint_text("Filter").desired_width(130.0).margin(egui::Margin::symmetric(8, 5)));
+            ui.menu_button("Copy", copy);
+        }
     });
     ui.add_space(6.0);
     }
     let kind = base.views[*current].kind.as_str();
     let mut draw = Draw { place, table, widths, sort, base, view: *current, editing, click: None };
-    let line = (look.size * 1.9).round();
+    let line = if kit::phone(ui) { (look.size * 1.9).round().max(42.0) } else { (look.size * 1.9).round() };
     match kind {
         "cards" => draw.cards(ui, closed),
         "kanban" => draw.board(ui),
@@ -308,9 +323,11 @@ impl Draw<'_, '_> {
         let own = property.strip_prefix("note.").unwrap_or(property);
         let editable = entry.note.is_some() && (property.starts_with("note.") || !property.starts_with("file.") && !property.starts_with("formula."));
         if let Some(e) = self.editing.as_mut().filter(|e| e.entry == entry.path && e.property == own) {
-            let edit = ui.put(cell.shrink(1.0), egui::TextEdit::singleline(&mut e.text).font(FontId::proportional(look.size - 1.0)));
+            let edit = ui.put(cell.shrink(1.0), egui::TextEdit::singleline(&mut e.text).font(FontId::proportional(look.size - 1.0)).vertical_align(egui::Align::Center));
             if !std::mem::replace(&mut e.started, true) {
                 edit.request_focus();
+            } else if edit.has_focus() {
+                crate::ui::keep_in_sight(ui, edit.id, cell);
             } else if edit.lost_focus() {
                 if !ui.input(|i| i.key_pressed(Key::Escape)) && e.text != e.old.text() {
                     self.click = Some(Click::Set(e.entry.clone(), e.property.clone(), Some(Value::typed(&e.text, &e.old))));
@@ -339,7 +356,7 @@ impl Draw<'_, '_> {
             Ok(Val::Bool(done)) => {
                 let square = Rect::from_center_size(cell.left_center() + vec2(17.0, 0.0), vec2(1.0, 1.0) * look.size * 0.95);
                 checkbox(ui.painter(), square, *done, &look.colors);
-                if editable && ui.interact(square.expand(3.0), ui.id().with("check"), Sense::click()).clicked() {
+                if editable && ui.interact(square.expand(if kit::phone(ui) { 12.0 } else { 3.0 }), ui.id().with("check"), Sense::click()).clicked() {
                     self.click = Some(Click::Set(entry.path.clone(), own.to_owned(), Some(Value::Bool(!done))));
                 }
             }

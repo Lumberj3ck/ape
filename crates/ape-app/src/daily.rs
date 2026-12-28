@@ -184,6 +184,11 @@ fn field(ui: &mut Ui, name: &str, about: &str, hint: &str, text: &mut String, al
             }
         }
     }
+    if edit.has_focus() {
+        // With what is suggested, if there is room for it.
+        let all = egui::Rect::from_min_max(edit.rect.min, egui::pos2(edit.rect.right(), ui.cursor().top().max(edit.rect.bottom())));
+        crate::ui::keep_in_sight(ui, id, all);
+    }
     ui.add_space(if phone { 6.0 } else { 4.0 });
 }
 

@@ -1526,7 +1526,7 @@ fn files(ui: &mut Ui, w: &Workspace, actions: &mut Vec<Action>) {
         return;
     }
     if w.rows.is_empty() {
-        kit::empty(ui, "No notes yet. Ctrl+N makes one.");
+        kit::empty(ui, if kit::phone(ui) { "No notes yet. The button above makes one." } else { "No notes yet. Ctrl+N makes one." });
         return;
     }
     let open_path = w.tab().map(|t| t.path.as_str());
@@ -1599,6 +1599,12 @@ fn tags(ui: &mut Ui, lists: &Lists, actions: &mut Vec<Action>) {
             let response = (Row { title: tag, icon: Some(icon::HASH), right: &count.to_string(), ..Row::default() }).show(ui);
             if response.clicked() {
                 actions.push(Action::Overlay(OverlayKind::Tag(tag.clone())));
+            }
+            if kit::phone(ui) {
+                if response.secondary_clicked() {
+                    actions.push(Action::Sheet(Sheet::Tag(tag.clone())));
+                }
+                continue;
             }
             response.context_menu(|ui| {
                 if ui.button("Rename tag…").clicked() {
@@ -2035,6 +2041,8 @@ impl Dialog {
             let area = egui::Modal::default_area(egui::Id::new("dialog")).anchor(egui::Align2::CENTER_TOP, [0.0, 0.0]);
             let frame = egui::Frame::new().fill(theme::now(ctx).panel).inner_margin(egui::Margin { left: 18, right: 18, top: 12, bottom: 4 });
             modal = modal.area(area).frame(frame).backdrop_color(egui::Color32::TRANSPARENT);
+        } else if kit::phone_style(&ctx.global_style()) {
+            modal = modal.frame(egui::Frame::popup(&ctx.global_style()).corner_radius(14).inner_margin(egui::Margin::symmetric(18, 16)));
         }
         let modal = modal.show(ctx, |ui| {
             let mut answer = |ui: &mut Ui, name: &str, action: Action| {
@@ -2048,7 +2056,7 @@ impl Dialog {
                 });
             };
             let title = |ui: &mut Ui, text: &str| {
-                ui.set_width(440.0f32.min(ui.ctx().content_rect().width() - 48.0));
+                ui.set_width(440.0f32.min(ui.ctx().content_rect().width() - if kit::phone(ui) { 72.0 } else { 48.0 }));
                 ui.label(RichText::new(text).font(theme::bold(17.0)).color(kit::colors(ui).bright));
                 ui.add_space(6.0);
             };
@@ -2082,9 +2090,12 @@ impl Dialog {
                 }
                 Dialog::Capture { text, task } => {
                     title(ui, "Add to today's note");
-                    ui.add(egui::TextEdit::singleline(text).hint_text("What is on your mind?").desired_width(f32::INFINITY).margin(FIELD)).request_focus();
+                    let field = ui.add(egui::TextEdit::singleline(text).hint_text("What is on your mind?").desired_width(f32::INFINITY).margin(FIELD));
+                    keep_focus(&field, ());
                     ui.add_space(4.0);
-                    ui.checkbox(task, "As a task");
+                    if kit::check(ui, task, "As a task").clicked() {
+                        field.request_focus();
+                    }
                     let line = format!("- {}{}", if *task { "[ ] " } else { "" }, text.trim());
                     answer(ui, "Add", if text.trim().is_empty() { Action::Dismiss } else { Action::Capture(line) });
                 }
@@ -2100,19 +2111,19 @@ impl Dialog {
                     title(ui, &format!("Move “{path}” to the trash?"));
                     let links = w.index.find(path).map_or(0, |i| w.index.backlinks(i).len());
                     if links > 0 {
-                        ui.weak(format!("{links} links lead to it."));
+                        ui.weak(if links == 1 { "1 link leads to it.".to_owned() } else { format!("{links} links lead to it.") });
                     }
                     answer(ui, "Move to trash", Action::Trash(path.clone()));
                 }
                 Dialog::Pdf { note, to } => {
                     title(ui, "Export as PDF");
-                    ui.add(egui::TextEdit::singleline(to).desired_width(f32::INFINITY).margin(FIELD)).request_focus();
+                    keep_focus(&ui.add(egui::TextEdit::singleline(to).desired_width(f32::INFINITY).margin(FIELD)), ());
                     ui.weak("On A4 pages, as in the reading view.");
                     answer(ui, "Export", Action::Pdf(note.clone(), PathBuf::from(to.trim())));
                 }
                 Dialog::Vault => {
                     title(ui, "Open another vault");
-                    ui.add(egui::TextEdit::singleline(vault).desired_width(f32::INFINITY).margin(FIELD)).request_focus();
+                    keep_focus(&ui.add(egui::TextEdit::singleline(vault).desired_width(f32::INFINITY).margin(FIELD)), ());
                     answer(ui, "Open", Action::Vault(PathBuf::from(vault.trim())));
                 }
                 Dialog::Settings { page, filter, capture } => settings_page(ui, w, around, form, page, filter, capture, actions),
@@ -2137,11 +2148,23 @@ impl Dialog {
 /// The space around the text in the fields of dialogs.
 pub(crate) const FIELD: egui::Margin = egui::Margin::symmetric(10, 7);
 
+/// Keeps the keyboard in the only field there is. On a phone it only starts there, since closing the
+/// keyboard shows more of the rest. `what` differs for what replaces each other in the same place.
+fn keep_focus(field: &egui::Response, what: impl std::hash::Hash + std::fmt::Debug) {
+    let (ctx, id) = (&field.ctx, field.id.with(("kept", what)));
+    let now = ctx.cumulative_frame_nr();
+    let last: Option<u64> = ctx.data_mut(|d| d.get_temp_mut_or_default(id).replace(now));
+    if !kit::phone_style(&ctx.global_style()) || last.is_none_or(|l| l + 1 < now) {
+        field.request_focus();
+    }
+}
+
 /// A text field that starts with part of its text selected.
 fn input(ui: &mut Ui, text: &mut String, started: &mut bool, select: std::ops::Range<usize>) {
     let mut output = egui::TextEdit::singleline(text).desired_width(f32::INFINITY).margin(FIELD).show(ui);
-    output.response.request_focus();
+    keep_focus(&output.response, ());
     if !std::mem::replace(started, true) {
+        output.response.request_focus();
         let cursor = |at: usize| egui::text::CCursor::new(text[..at].chars().count());
         output.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(cursor(select.start), cursor(select.end))));
         output.state.store(ui.ctx(), output.response.id);
@@ -2164,7 +2187,7 @@ fn settings_page(ui: &mut Ui, w: &Workspace, around: &Around, form: &mut bucket:
     let phone = kit::phone(ui);
     let window = ui.ctx().content_rect().size();
     // Below it is the button that pastes.
-    let below = if phone && ui.memory(|m| m.focused().is_some()) { 46.0 } else { 0.0 };
+    let below = if phone && ui.memory(|m| m.focused().is_some()) { phone::PASTE } else { 0.0 };
     let size = if phone { window - egui::vec2(36.0, 16.0 + below) } else { egui::vec2((window.x - 80.0).clamp(420.0, 860.0), (window.y - 100.0).clamp(200.0, 620.0)) };
     let (all, _) = ui.allocate_exact_size(size, Sense::hover());
     let body = if phone {
@@ -2563,7 +2586,10 @@ impl Overlay {
         let screen = ctx.content_rect().size();
         let phone = kit::phone_style(&ctx.global_style());
         let typing = phone && ctx.memory(|m| m.focused().is_some());
-        let (top, height) = if phone { (0.0, screen.y - 76.0 - if typing { 46.0 } else { 0.0 }) } else { (72.0, 380.0) };
+        // What makes a new note has a line of its own below the list, where fingers can reach it.
+        let make = phone && self.kind == OverlayKind::Switcher && !self.query.trim().is_empty();
+        let below = if typing { phone::PASTE } else { 0.0 } + if make { 53.0 } else { 0.0 };
+        let (top, height) = if phone { (0.0, screen.y - 73.0 - below) } else { (72.0, 380.0) };
         let width = if phone { screen.x } else { (screen.x - 40.0).min(640.0) };
         let c = theme::now(ctx);
         // On a phone, it is a page of its own.
@@ -2574,7 +2600,7 @@ impl Overlay {
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, [0.0, top])
             .frame(frame)
-            .fixed_size([width, height + if phone { 76.0 } else { 80.0 }])
+            .fixed_size([width, height + if phone { 73.0 + below } else { 80.0 }])
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let hint = match &self.kind {
@@ -2600,7 +2626,10 @@ impl Overlay {
                     ui.add(field.frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(18, 14))))
                 };
                 kit::line(ui);
-                input.request_focus();
+                // Some are only looked through on a phone, where the keyboard would cover half of them.
+                if !phone || matches!(self.kind, OverlayKind::Palette | OverlayKind::Switcher | OverlayKind::Search | OverlayKind::Workspaces(_)) {
+                    keep_focus(&input, std::mem::discriminant(&self.kind));
+                }
                 if input.changed() {
                     self.selected = 0;
                     if self.kind == OverlayKind::Search {
@@ -2641,7 +2670,7 @@ impl Overlay {
                             note(ui, "There is no earlier version of this note yet. One is kept every few minutes while a note changes, for two weeks.");
                         } else if items.is_empty() && !name.is_empty() {
                             note(ui, match self.kind {
-                                OverlayKind::Switcher => "No match. Enter creates this note.",
+                                OverlayKind::Switcher => if phone { "No note is called that yet." } else { "No match. Enter creates this note." },
                                 OverlayKind::Search if w.found.as_ref().is_none_or(|f| f.query != self.query) => "Searching…",
                                 _ => "No results",
                             });
@@ -2652,8 +2681,9 @@ impl Overlay {
                 if phone && can_create {
                     // There is no Shift+Enter.
                     kit::line(ui);
-                    let r = (Row { title: &format!("Create “{name}”"), icon: Some(icon::PLUS), ..Row::default() }).show(ui);
-                    make = r.clicked();
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+                        make = (Row { title: &format!("Create “{name}”"), icon: Some(icon::PLUS), ..Row::default() }).show(ui).clicked();
+                    });
                 }
                 if !phone {
                     kit::line(ui);
@@ -4562,6 +4592,214 @@ mod tests {
         }
     }
 
+    const TYPING: Message = Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 330.0, keyboard: true };
+    const PLAN: &str = "---\ntags: [garden, spring]\ndue: 2026-12-30\n---\n\nSee [[Projects/Garden]], #garden and [web](https://example.com/a).\n\n- [ ] Order seeds\n\n| Bed | Plant |\n|---|---|\n| 1 | Tomato |\n| 2 | Bean |\n";
+
+    impl Handset {
+        fn with(files: &[(&str, &str)], open: &str) -> (Handset, tempfile::TempDir) {
+            let v = vault();
+            for (name, text) in files {
+                fs::write(v.path().join(name), text).unwrap();
+            }
+            let mut p = Handset::new(Some(v.path()), 1.0);
+            p.loaded();
+            app(&mut p.h).workspace.as_mut().unwrap().open(open, None);
+            p.frames(20);
+            (p, v)
+        }
+
+        fn at(&mut self, x: f32, y: f32) {
+            self.finger(&[(x, y), (x, y)]);
+            self.frames(20);
+        }
+
+        fn hold(&mut self, x: f32, y: f32) {
+            let touch = |phase| Message::Touch(crate::touch::Touch { id: 1, phase, at: egui::pos2(x, y) });
+            self.say.send(touch(egui::TouchPhase::Start)).unwrap();
+            self.frames(40);
+            self.say.send(touch(egui::TouchPhase::End)).unwrap();
+            self.frames(20);
+        }
+
+        fn run(&mut self, action: Action) {
+            let ctx = self.h.ctx.clone();
+            app(&mut self.h).apply(&ctx, action);
+            self.frames(20);
+        }
+
+        /// Where a place in the open note is on the screen, if it is a line of text.
+        fn place(&mut self, find: &str) -> egui::Pos2 {
+            let (at, path) = { let t = workspace(&self.h).tab().unwrap(); (t.text.find(find).unwrap() + 1, t.path.clone()) };
+            let app = app(&mut self.h);
+            let (galley, id) = (app.editors[0].laid().unwrap(), egui::Id::new(("editor", &path)));
+            let text = workspace(&self.h).tab().unwrap().text[..at].chars().count();
+            let origin = self.h.ctx.read_response(id).unwrap().rect.min.to_vec2();
+            galley.pos_from_cursor(egui::text::CCursor::new(text)).translate(origin).center()
+        }
+    }
+
+    #[test]
+    fn a_tap_follows_what_looks_like_a_link() {
+        let new = || Handset::with(&[("Plan.md", PLAN)], "Plan.md");
+        let (mut p, _v) = new();
+        let at = p.place("Garden]]");
+        p.at(at.x, at.y);
+        assert_eq!((workspace(&p.h).tab().unwrap().path.as_str(), p.keyboard()), ("Projects/Garden.md", None));
+
+        let (mut p, _v) = new();
+        let at = p.place("web](");
+        p.at(at.x, at.y);
+        assert_eq!((p.asked.borrow().iter().filter(|a| **a == Ask::Open("https://example.com/a".into())).count(), p.keyboard()), (1, None));
+
+        let (mut p, _v) = new();
+        let at = p.place("garden and");
+        p.at(at.x, at.y);
+        assert!(app(&mut p.h).overlay.as_ref().is_some_and(|o| o.kind == OverlayKind::Tag("garden".into())));
+        // Its notes are there to choose from, not to be searched.
+        assert_eq!(p.keyboard(), None);
+
+        // Next to them, it writes, and then they are text like the rest.
+        let (mut p, _v) = new();
+        let at = p.place("See");
+        p.at(at.x, at.y);
+        p.say(TYPING);
+        assert_eq!(p.keyboard(), Some(true));
+        let at = p.place("arden]]");
+        p.at(at.x, at.y);
+        assert_eq!(workspace(&p.h).tab().unwrap().path, "Plan.md");
+        // Being in a link is no reason to suggest others, but writing in it is.
+        assert!(p.h.query_by_label("Garden").is_none());
+        p.edit(0, 0, "a");
+        p.edit(-1, 0, "");
+        assert!(p.h.query_by_label("Garden").is_some());
+    }
+
+    #[test]
+    fn boxes_and_tables_are_easy_to_hit() {
+        for (x, y) in [(-14.0, 0.0), (0.0, -10.0), (0.0, 10.0), (4.0, 0.0)] {
+            let (mut p, _v) = Handset::with(&[("Plan.md", PLAN)], "Plan.md");
+            let at = p.place("- [ ] Order");
+            p.at(30.0 + x, at.y + y);
+            assert!(p.text().contains("- [x] Order") && p.keyboard().is_none(), "{x} {y}");
+        }
+        let (mut p, _v) = Handset::with(&[("Plan.md", PLAN)], "Plan.md");
+        // It takes the room of its first line, and this is the row in the middle.
+        let at = p.place("| Bed") + egui::vec2(230.0, 0.0);
+        p.at(at.x, at.y);
+        let tab = workspace(&p.h).tab().unwrap();
+        assert!(tab.text[..tab.cursor].ends_with("Tomato"), "{:?}", &tab.text[..tab.cursor]);
+    }
+
+    #[test]
+    fn the_keyboard_can_be_closed_and_stays_closed() {
+        for n in 0..3 {
+            let (mut p, _v) = Handset::with(&[], "Welcome.md");
+            p.run(match n {
+                0 => Action::Overlay(OverlayKind::Switcher),
+                1 => Action::Dialog(Dialog::Rename { from: "Welcome.md".into(), to: "Welcome.md".into(), started: false }),
+                _ => Action::Dialog(Dialog::Capture { text: "x".into(), task: false }),
+            });
+            p.say(TYPING);
+            assert_eq!(p.keyboard(), Some(true));
+            if n == 2 {
+                // That is no reason to close it.
+                p.tap("As a task");
+                p.frames(40);
+                assert_eq!(p.keyboard(), Some(true));
+            }
+            p.tap("Done");
+            p.frames(60);
+            assert_eq!(p.keyboard(), Some(false), "{n}");
+            p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 20.0, keyboard: false });
+            p.frames(60);
+            assert_eq!(p.keyboard(), Some(false), "{n}");
+        }
+        // A list that leads to another one writes there as well.
+        let (mut p, _v) = Handset::with(&[], "Welcome.md");
+        p.run(Action::Overlay(OverlayKind::Palette));
+        p.say(TYPING);
+        p.tap("Open quick switcher ");
+        p.frames(40);
+        p.edit(0, 0, "Gard");
+        assert!(app(&mut p.h).overlay.as_ref().is_some_and(|o| o.kind == OverlayKind::Switcher && o.query == "Gard"));
+    }
+
+    #[test]
+    fn everything_fits_next_to_the_keyboard() {
+        let many: Vec<(String, String)> = (0..20).map(|i| (format!("Number {i}.md"), "x\n".into())).collect();
+        let many: Vec<(&str, &str)> = many.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        let (mut p, _v) = Handset::with(&many, "Welcome.md");
+        let seen = |p: &Handset, name: &str| {
+            let all = egui::Rect::from_min_max(egui::pos2(0.0, 28.0), egui::pos2(412.0, 892.0 - 330.0 - phone::PASTE));
+            let rect = p.h.get_all_by_label(name).next().unwrap_or_else(|| panic!("no {name}")).rect();
+            assert!(all.contains_rect(rect), "{name}: {rect:?}");
+        };
+        p.run(Action::Run(Command::Replace));
+        p.say(TYPING);
+        p.edit(0, 0, "e");
+        for name in ["Previous", "Next", "Close", "Replace", "All"] {
+            seen(&p, name);
+        }
+        p.tap("Close");
+        assert!(!app(&mut p.h).find.shown);
+        // A name that others contain can be used too.
+        p.run(Action::Overlay(OverlayKind::Switcher));
+        p.say(TYPING);
+        p.edit(0, 0, "Number");
+        seen(&p, "Create “Number”");
+        p.tap("Create “Number”");
+        assert_eq!(workspace(&p.h).tab().unwrap().path, "Number.md");
+    }
+
+    #[test]
+    fn cards_can_be_changed_with_a_finger() {
+        let board = r#"{"nodes":[{"id":"a","type":"text","text":"Hello","x":0,"y":0,"width":240,"height":160}],"edges":[]}"#;
+        let (mut p, _v) = Handset::with(&[("Board.canvas", board)], "Board.canvas");
+        let nodes = |p: &Handset| serde_json::from_str::<serde_json::Value>(&p.text()).unwrap()["nodes"].as_array().unwrap().clone();
+        let middle = egui::pos2(206.0, 460.0);
+        // Dragging moves it.
+        p.finger(&[(middle.x, middle.y), (middle.x, middle.y + 20.0), (middle.x, middle.y + 60.0), (middle.x, middle.y + 60.0)]);
+        assert_eq!((nodes(&p)[0]["x"].as_f64(), nodes(&p)[0]["y"].as_f64()), (Some(0.0), Some(60.0)));
+        p.hold(middle.x, middle.y + 60.0);
+        assert!(p.h.query_by_label("Red").is_some());
+        // Going back closes only the menu.
+        p.say(Message::Back);
+        assert!(p.h.query_by_label("Red").is_none() && !p.asked.borrow().contains(&Ask::Leave));
+        p.hold(middle.x, middle.y + 60.0);
+        p.tap("Red");
+        assert_eq!(nodes(&p)[0]["color"], "1");
+        p.hold(middle.x, middle.y + 60.0);
+        p.tap("Delete");
+        assert!(nodes(&p).is_empty());
+        // A new one is written where the keyboard does not cover it.
+        p.hold(200.0, 700.0);
+        p.tap("Add card");
+        p.say(TYPING);
+        p.edit(0, 0, "New");
+        assert_eq!(nodes(&p)[0]["text"], "New");
+        let field = p.h.ctx.memory(|m| m.focused()).unwrap();
+        assert!(p.h.ctx.read_response(field).unwrap().rect.bottom() < 892.0 - 330.0 - phone::PASTE);
+    }
+
+    #[test]
+    fn properties_can_be_changed_with_a_finger() {
+        let (mut p, _v) = Handset::with(&[("Plan.md", PLAN)], "Plan.md");
+        app(&mut p.h).phone.as_mut().unwrap().drawer = Some(phone::Drawer::Right);
+        p.frames(20);
+        p.tap("Remove garden");
+        p.tap("Property due");
+        p.tap("Remove “due”");
+        assert!(p.text().starts_with("---\ntags:\n  - spring\n---\n"), "{}", p.text());
+        p.tap("Add property");
+        p.say(TYPING);
+        p.edit(0, 0, "owner");
+        p.say(Message::Key(Key::Enter, Modifiers::NONE));
+        p.edit(0, 0, "me");
+        p.tap("Done");
+        p.frames(30);
+        assert!(p.text().contains("\nowner: me\n---\n"), "{}", p.text());
+    }
+
     #[test]
     fn a_keyboard_can_correct_a_word_when_something_is_pressed() {
         // iPhones do that at the first touch, or when the keyboard goes away.
@@ -4601,6 +4839,52 @@ mod tests {
             assert!(p.h.query_by_label("Close sidebar").is_some(), "{variant}");
             assert_eq!(p.keyboard(), Some(false));
             assert_eq!(p.text(), if variant == 4 { "Third" } else { "third" });
+        }
+    }
+
+    #[test]
+    fn suggestions_can_be_pressed() {
+        let v = vault();
+        fs::write(v.path().join("Tagged.md"), "#garden/herbs\n\n# Basil\n\n# Mint\n").unwrap();
+        let start = "[[Tagged#Basil]]\n";
+        fs::write(v.path().join("Write.md"), start).unwrap();
+        // With a mouse.
+        let mut h = super::tests::start(v.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Write.md", None);
+        app(&mut h).focus_editor = true;
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].jump = Some(start.len());
+        h.run_steps(3);
+        type_text(&mut h, "[[Gard");
+        h.run_steps(3);
+        h.get_by_label("Garden").click();
+        h.run_steps(3);
+        assert_eq!(workspace(&h).tab().unwrap().text, format!("{start}[[Garden]]"));
+        type_text(&mut h, "!");
+        h.run_steps(3);
+        assert_eq!(workspace(&h).tab().unwrap().text, format!("{start}[[Garden]]!"), "it goes on");
+        app(&mut h).workspace.as_mut().unwrap().save_all();
+
+        // With a finger.
+        for (typed, name, whole) in [("[[Gard", "Garden", "[[Garden]]"), ("#gar", "garden/herbs", "#garden/herbs"), ("[[Tagged#Mi", "Mint", "[[Tagged#Mint]]")] {
+            fs::write(v.path().join("Write.md"), start).unwrap();
+            let mut p = Handset::new(Some(v.path()), 1.0);
+            p.loaded();
+            app(&mut p.h).workspace.as_mut().unwrap().open("Write.md", None);
+            p.frames(5);
+            p.finger(&[(200.0, 400.0), (200.0, 400.0)]);
+            p.frames(5);
+            p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 335.0, keyboard: true });
+            for letter in typed.chars() {
+                p.edit(0, 0, &letter.to_string());
+            }
+            p.frames(5);
+            p.tap(name);
+            p.frames(40);
+            assert_eq!(p.text(), format!("{start}{whole}"));
+            assert_eq!(p.keyboard(), Some(true), "the keyboard stays");
+            p.edit(0, 0, "!");
+            p.frames(4);
+            assert_eq!(p.text(), format!("{start}{whole}!"));
         }
     }
 
