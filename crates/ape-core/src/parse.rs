@@ -49,6 +49,30 @@ pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_MATH)
     .union(Options::ENABLE_WIKILINKS);
 
+/// What a parser finds. A line with no more than `-` or `=` is the start of a list or a highlight that
+/// is being written, and does not make a heading of the line above it. Nor is `#` one before there is
+/// a space, as it may become a tag.
+pub(crate) fn events(body: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {
+    let begun = |range: &Range<usize>| {
+        let text = &body[range.clone()];
+        let level = text.bytes().take_while(|b| *b == b'#').count();
+        if level > 0 && text.trim_end().len() == level {
+            return !body[range.start + level..].starts_with([' ', '\t']);
+        }
+        let line = text.trim_end().rsplit('\n').next().unwrap_or("");
+        !text.trim_start().starts_with('#') && matches!(line.trim_start_matches(['>', ' ', '\t']), "-" | "=" | "==")
+    };
+    let mut open = false;
+    Parser::new_ext(body, OPTIONS).into_offset_iter().map(move |(event, range)| match event {
+        Event::Start(Tag::Heading { .. }) if begun(&range) => {
+            open = true;
+            (Event::Start(Tag::Paragraph), range)
+        }
+        Event::End(TagEnd::Heading(_)) if std::mem::take(&mut open) => (Event::End(TagEnd::Paragraph), range),
+        other => (other, range),
+    })
+}
+
 pub fn parse(src: &str) -> Note {
     let mut note = Note::default();
     let body_start = match frontmatter(src) {
@@ -69,7 +93,7 @@ pub fn parse(src: &str) -> Note {
     // while an escape such as `\#` leaves a gap and splits them.
     let mut run: Option<Range<usize>> = None;
 
-    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+    for (event, range) in events(body) {
         if let Event::Text(text) = &event {
             if let Some(h) = &mut heading {
                 h.text.push_str(text);
@@ -342,6 +366,17 @@ fn add_property(note: &mut Note, key: &str, value: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_that_is_begun_makes_no_heading() {
+        for text in ["Agenda:\n-", "Agenda:\n- \n", "> said\n> -", "text\n=", "text\n==", "#", "a\n\n##\n\nb"] {
+            assert!(parse(text).headings.is_empty(), "{text:?}");
+            assert!(crate::spans(text).iter().all(|s| s.style.heading == 0), "{text:?}");
+        }
+        for text in ["Title\n---", "Title\n===", "# -", "Title\n--", "# ", "## \n"] {
+            assert_eq!(parse(text).headings.len(), 1, "{text:?}");
+        }
+    }
 
     fn targets(src: &str) -> Vec<String> {
         parse(src).links.into_iter().map(|l| l.target).collect()

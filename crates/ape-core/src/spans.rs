@@ -1,7 +1,7 @@
 use crate::document::Look;
 use crate::html;
-use crate::parse::{OPTIONS, frontmatter, tag_ranges, task_state};
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use crate::parse::{frontmatter, tag_ranges, task_state};
+use pulldown_cmark::{Event, Tag, TagEnd};
 use std::ops::Range;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -69,7 +69,7 @@ pub fn spans(src: &str) -> Vec<Span> {
     // HTML tags that are open, with how it was before.
     let mut tags: Vec<(String, Style)> = Vec::new();
     out.push(base, markup(style));
-    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+    for (event, range) in crate::parse::events(body) {
         let (start, end) = (base + range.start, base + range.end);
         match event {
             Event::Start(tag) => {

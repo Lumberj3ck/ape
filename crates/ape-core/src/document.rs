@@ -2,9 +2,9 @@
 
 use crate::html;
 use crate::props::fields;
-use crate::parse::{Note, OPTIONS, frontmatter, parse, tag_ranges, task_state};
+use crate::parse::{Note, frontmatter, parse, tag_ranges, task_state};
 use crate::spans::{Span, spans};
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Tag, TagEnd};
 use std::ops::Range;
 
 pub use pulldown_cmark::Alignment as Align;
@@ -138,7 +138,7 @@ fn read(src: &str, strict: bool) -> (Vec<Section>, Vec<String>) {
     // Where a `<details>` began that goes on in the next sections.
     let mut open = None;
     let body = &src[base..];
-    for (event, range) in Parser::new_ext(body, OPTIONS).into_offset_iter() {
+    for (event, range) in crate::parse::events(body) {
         match event {
             Event::Start(_) => depth += 1,
             Event::End(_) => depth -= 1,
