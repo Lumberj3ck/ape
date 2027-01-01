@@ -34,8 +34,8 @@ sleep 2
 # Text that another app shares becomes a line in today's note.
 adb shell "am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'Shared line' -n $app/.Main"
 picture shared 6
-# The note, and some keys of the keyboard.
-adb shell input tap 200 400
+# The field, and some keys of the keyboard.
+adb shell input tap 200 370
 picture keyboard 5
 for x in 120 270 420; do adb shell input tap $x 960; sleep 0.3; done
 picture typed 3
@@ -47,7 +47,8 @@ adb reboot
 sleep 10
 adb wait-for-device
 started
-adb root
+# The connection can still break right after a start.
+for _ in 1 2 3 4 5; do adb root && break; sleep 3; adb wait-for-device; done
 sleep 3
 adb wait-for-device
 adb shell am start -W -a android.intent.action.VIEW -d ape://new -n "$app/.Main"
