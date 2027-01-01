@@ -164,6 +164,15 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         state.set_undoer(egui::util::undoer::Undoer::with_settings(egui::util::undoer::Settings { max_undos: 0, ..Default::default() }));
         state.store(ui.ctx(), id);
     }
+    // A command moved the cursor after the last frame was drawn, and the next letters go there.
+    let placed = tab.select.clone().filter(|_| focused && writing && tab.jump.is_none());
+    if let Some(range) = &placed {
+        let cursor = |at: usize| CCursor::new(tab.text[..tab.text.floor_char_boundary(at)].chars().count());
+        let range = CCursorRange::two(cursor(range.start), cursor(range.end));
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.cursor.set_char_range(Some(range));
+        state.store(ui.ctx(), id);
+    }
     let go = if focused && writing { keys(ui, tab, suggestions, copied, &env.vault.indent) } else { Go::default() };
     // The lines being edited show their Markdown.
     let shown = if focused || !look.live {
@@ -316,6 +325,10 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                     }
                     None => tab.edited(),
                 }
+            }
+            if placed.is_some() && placed == tab.select && output.response.changed() {
+                // It was there, and what was typed has moved it on.
+                tab.select = None;
             }
             if let Some(mut range) = output.cursor_range {
                 let place = |c: CCursor| byte_offset(&tab.text, c.index.0);

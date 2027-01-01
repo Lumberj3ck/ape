@@ -22,6 +22,7 @@ mod palettes;
 mod pdf;
 mod props;
 mod query;
+mod queue;
 mod reader;
 pub mod settings;
 mod sync;

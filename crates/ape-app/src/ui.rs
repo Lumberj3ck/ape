@@ -73,6 +73,7 @@ pub struct App {
     /// The notes at the last sync, and when a change since then was noticed.
     synced: (Option<Arc<Index>>, Option<Instant>),
     focus_editor: bool,
+    queue: crate::queue::Queue,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     pasted: crate::images::Pasted,
     was_focused: bool,
@@ -257,6 +258,7 @@ impl App {
             synced: Default::default(),
             toast: Default::default(),
             focus_editor: false,
+            queue: Default::default(),
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             pasted: Default::default(),
             was_focused: true,
@@ -1422,6 +1424,9 @@ impl eframe::App for App {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.queue.take(&mut raw.events) {
+            ctx.request_repaint();
+        }
         self.wheel.apply(ctx, raw, self.settings.scroll_speed.clamp(0.1, 10.0));
         if let Some(phone) = &mut self.phone {
             phone.input(ctx, raw);
@@ -3079,6 +3084,34 @@ mod tests {
             type_text(&mut h, text);
         }
         assert_eq!(workspace(&h).tab().unwrap().text, "9. [ ] a\n10. [ ] b\nend");
+    }
+
+    /// What is typed during a slow frame arrives all at once, and has to end as if it had not.
+    #[test]
+    fn a_burst_of_keys_goes_where_it_was_meant_to() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["A.md", "B.md"] {
+            std::fs::write(dir.path().join(name), "").unwrap();
+        }
+        let mut h = start(dir.path());
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let text = |t: &str| t.chars().map(|c| egui::Event::Text(c.into())).collect::<Vec<_>>();
+        let bold = || vec![key(Key::B, Modifiers::COMMAND)];
+        let enter = || vec![key(Key::Enter, Modifiers::NONE)];
+        let bolds = [text("the fox"), vec![key(Key::Space, Modifiers::NONE)], text(" "), bold(), text("jumps"), bold(), text(" over "), bold(), text("it"), vec![key(Key::S, Modifiers::COMMAND)]];
+        let lists = [text("- one"), enter(), text("two"), enter(), vec![key(Key::Tab, Modifiers::NONE)], text("three"), vec![key(Key::S, Modifiers::COMMAND)]];
+        for (name, all, want) in [("A.md", bolds.concat(), "the fox **jumps** over **it**"), ("B.md", lists.concat(), "- one\n- two\n\t- three")] {
+            app(&mut h).workspace.as_mut().unwrap().open(name, Some(0));
+            h.run_steps(3);
+            h.input_mut().events.extend(all);
+            for _ in 0..40 {
+                let (ctx, mut raw) = (h.ctx.clone(), std::mem::take(h.input_mut()));
+                eframe::App::raw_input_hook(app(&mut h), &ctx, &mut raw);
+                *h.input_mut() = raw;
+                h.step();
+            }
+            assert_eq!(workspace(&h).tab().unwrap().text, want);
+        }
     }
 
     #[test]
