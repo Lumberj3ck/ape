@@ -50,6 +50,10 @@ impl Find {
         let mut step = 0isize;
         let mut close = false;
         let mut change = None;
+        // From one field to the other.
+        let (mut down, mut up, mut self_id) = (false, false, egui::Id::NULL);
+        let replaces = self.replace;
+        let mut again = false;
         let mut bar = |ui: &mut Ui, this: &mut Find| {
             let phone = kit::phone(ui);
             // On a phone, the field gets what the buttons leave, which come first and from the right.
@@ -98,6 +102,8 @@ impl Find {
                 step = if ui.input(|i| i.modifiers.shift) { -1 } else { 1 };
                 input.request_focus();
             }
+            down = replaces && input.lost_focus() && ui.input(|i| i.key_pressed(Key::Tab) && !i.modifiers.shift);
+            self_id = input.id;
             if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
                 close = true;
             }
@@ -117,11 +123,26 @@ impl Find {
                 if phone {
                     buttons(ui);
                 }
-                ui.add(field(ui, &mut self.with, "replace", "Replace with"));
+                let input = ui.add(field(ui, &mut self.with, "replace", "Replace with"));
+                if down {
+                    input.request_focus();
+                }
+                let pressed = |k| ui.input(|i| i.key_pressed(k));
+                up = input.lost_focus() && pressed(Key::Tab) && ui.input(|i| i.modifiers.shift);
+                if input.lost_focus() && pressed(Key::Enter) {
+                    again = true;
+                    input.request_focus();
+                }
                 if !phone {
                     buttons(ui);
                 }
             });
+        }
+        if again {
+            change = Some(false);
+        }
+        if up {
+            ui.memory_mut(|m| m.request_focus(self_id));
         }
         self.search(tab, editor);
         match change {
