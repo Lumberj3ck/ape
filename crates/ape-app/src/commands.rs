@@ -72,6 +72,7 @@ pub enum Command {
     Tidy,
     Bullets,
     Numbers,
+    Reopen,
 }
 
 impl Command {
@@ -117,6 +118,7 @@ commands! {
     NewBase "new-base" "Create new base" "" false;
     Save "save" "Save current note" "Ctrl+S" true;
     Close "close-tab" "Close current tab" "Ctrl+W" true;
+    Reopen "reopen-tab" "Reopen closed tab" "Ctrl+Shift+T" false;
     Back "back" "Go back" "Ctrl+Alt+Left" false;
     Forward "forward" "Go forward" "Ctrl+Alt+Right" false;
     NextTab "next-tab" "Go to next tab" "Ctrl+Tab" true;
@@ -229,6 +231,7 @@ pub fn of_obsidian(id: &str) -> Option<Command> {
         "editor:toggle-checklist-status" => ToggleTask,
         "editor:toggle-bullet-list" => Bullets,
         "editor:toggle-numbered-list" => Numbers,
+        "workspace:undo-close-pane" => Reopen,
         "editor:toggle-fold" => Fold,
         "editor:fold-all" => FoldAll,
         "editor:unfold-all" => UnfoldAll,

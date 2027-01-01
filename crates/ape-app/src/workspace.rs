@@ -566,6 +566,8 @@ pub struct Workspace {
     place: usize,
     /// What was looked at last, the latest first.
     pub recent: Vec<String>,
+    /// Tabs that were closed, and where the cursor was.
+    closed: Vec<(String, usize)>,
     /// Counts renames and similar changes, which make a running scan out of date.
     changes: u64,
     tree: Folder,
@@ -603,6 +605,7 @@ impl Workspace {
             history: Vec::new(),
             place: 0,
             recent: Vec::new(),
+            closed: Vec::new(),
             changes: 0,
             tree: Folder::default(),
             open_folders: HashSet::new(),
@@ -928,6 +931,7 @@ impl Workspace {
         }
         self.history.iter_mut().for_each(change);
         self.recent.iter_mut().for_each(change);
+        self.closed.iter_mut().for_each(|c| change(&mut c.0));
         self.empty_folders.iter_mut().for_each(change);
         self.open_folders = self.open_folders.drain().map(|p| moved(&p).unwrap_or(p)).collect();
         if let Err(e) = self.change_bookmarks(&mut |b| {
@@ -1559,9 +1563,27 @@ impl Workspace {
         self.discard(i);
     }
 
+    /// Opens what was closed last.
+    pub fn reopen(&mut self) {
+        while let Some((path, at)) = self.closed.pop() {
+            if self.root.join(&path).is_file() {
+                let open = self.tabs.iter().any(|t| t.path == path);
+                self.open(&path, None);
+                if let Some(tab) = self.tabs.get_mut(self.active).filter(|t| !open && t.path == path) {
+                    let at = tab.text.floor_char_boundary(at);
+                    (tab.cursor, tab.selection, tab.select) = (at, at..at, Some(at..at));
+                }
+                return;
+            }
+        }
+        self.notice = Some("No tab was closed".into());
+    }
+
     /// Closes a tab without saving it.
     pub fn discard(&mut self, i: usize) {
-        self.tabs.remove(i);
+        let tab = self.tabs.remove(i);
+        self.closed.retain(|c| c.0 != tab.path);
+        self.closed.push((tab.path, tab.cursor));
         if self.active > i || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }

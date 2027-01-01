@@ -1139,6 +1139,10 @@ impl App {
                 self.graph = None;
                 return w.create_untitled("", "base");
             }
+            Command::Reopen => {
+                self.graph = None;
+                return w.reopen();
+            }
             Command::Close => Action::Close(active),
             Command::NextTab => Action::Activate((active + 1) % count),
             Command::PreviousTab => Action::Activate((active + count - 1) % count),
@@ -3860,6 +3864,22 @@ mod tests {
         click(&mut h, tea);
         let tab = workspace(&h).tab().unwrap();
         assert!(tab.text[..tab.cursor].ends_with("| Tea"), "{:?}", &tab.text[..tab.cursor]);
+    }
+
+    #[test]
+    fn closed_tabs_come_back() {
+        let d = vault();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
+        h.run_steps(3);
+        press(&mut h, Modifiers::COMMAND, Key::End);
+        let at = workspace(&h).tab().unwrap().cursor;
+        press(&mut h, Modifiers::COMMAND, Key::W);
+        assert!(workspace(&h).tab().is_none_or(|t| t.path != "Projects/Garden.md"));
+        press(&mut h, Modifiers::COMMAND | Modifiers::SHIFT, Key::T);
+        h.run_steps(2);
+        let tab = workspace(&h).tab().unwrap();
+        assert_eq!((tab.path.as_str(), tab.cursor), ("Projects/Garden.md", at));
     }
 
     #[test]
