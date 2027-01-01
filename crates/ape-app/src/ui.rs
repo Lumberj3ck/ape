@@ -199,6 +199,8 @@ enum Action {
     Folder(String),
     RenameTag(String, String),
     Capture(String),
+    /// Goes on in the text of the open note.
+    Write,
     Daily(Daily, Option<Then>),
     Place(Option<Place>),
     SyncAnyway,
@@ -597,6 +599,7 @@ impl App {
                 self.apply(&ctx, action);
             }
         }
+        self.name_notes(&ctx);
         self.leave(&ctx);
         self.keep_session();
         self.end_phone(&ctx);
@@ -606,6 +609,29 @@ impl App {
         }
         if ctx.input(|i| i.viewport().close_requested()) && !w.save_all() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+    }
+
+    /// Gives notes the names that were written above them, once one is done with that.
+    fn name_notes(&mut self, ctx: &egui::Context) {
+        let Some(w) = &mut self.workspace else { return };
+        let all = ctx.input(|i| i.viewport().close_requested()) || self.phone.as_ref().is_some_and(|p| p.leaving);
+        let focused = ctx.memory(|m| m.focused());
+        for i in 0..w.tabs.len() {
+            let path = w.tabs[i].path.clone();
+            if !all && (w.tabs[i].name_now || focused == Some(reader::title_id(&path))) {
+                continue;
+            }
+            let Some(name) = w.tabs[i].naming.take() else { continue };
+            let name = name.trim().trim_start_matches('.').trim_end_matches(['.', ' ']);
+            if name.is_empty() || name == w.tabs[i].title() {
+                continue;
+            }
+            let (folder, file) = path.rsplit_once('/').map_or(("", path.as_str()), |(d, f)| (d, f));
+            let extension = file.rsplit_once('.').map_or("md", |f| f.1);
+            let to = format!("{folder}{}{name}.{extension}", if folder.is_empty() { "" } else { "/" });
+            rename(ctx, w, &path, &to);
+            self.lists.index = None;
         }
     }
 
@@ -764,6 +790,7 @@ impl App {
                             Outcome::Follow => Action::Run(Command::Follow),
                             Outcome::Click(click) => Action::Click(click),
                             Outcome::Run(command) => Action::Run(command),
+                            Outcome::Write => Action::Write,
                         })
                     };
                     if let Some(action) = outcome {
@@ -802,6 +829,12 @@ impl App {
             Action::NewIn(folder) => {
                 self.graph = None;
                 w.create_untitled(&folder, "md");
+                // It gets its name first, if that can be seen.
+                if self.settings.title() && let Some(tab) = w.tabs.get_mut(w.active) {
+                    tab.name_now = true;
+                    (self.lists.index, self.overlay, self.dialog, self.focus_editor) = (None, None, None, false);
+                    return;
+                }
             }
             Action::Toggle(path) => return w.toggle_folder(&path),
             Action::Activate(i) => {
@@ -854,7 +887,6 @@ impl App {
                 Click::At(path, at) => return self.apply(ctx, Action::Open(path, Some(at))),
                 // Only the reading view has a place to go to, and it does that itself.
                 Click::Notes => {}
-                Click::Title => return self.apply(ctx, Action::Run(Command::Rename)),
                 Click::Task(at) => {
                     if let Some(tab) = w.tabs.get_mut(w.active) {
                         tab.toggle_task(at);
@@ -878,7 +910,7 @@ impl App {
                 }
                 return;
             }
-            Action::Rename(from, to) => w.rename(&from, &to),
+            Action::Rename(from, to) => rename(ctx, w, &from, &to),
             Action::Trash(path) => w.trash(&path),
             Action::Folder(name) => w.create_folder(&name),
             // The page stays open and shows how it goes.
@@ -944,6 +976,7 @@ impl App {
                 return self.change_settings(ctx, settings);
             }
             Action::Dismiss => {}
+            Action::Write => return self.focus_editor = true,
         }
         self.lists.index = None;
         (self.overlay, self.dialog) = (None, None);
@@ -2025,6 +2058,24 @@ fn tabs(ui: &mut Ui, w: &Workspace, graph: bool, last: bool, actions: &mut Vec<A
             actions.push(Action::Run(Command::NewNote));
         }
     });
+}
+
+/// Renames something. Open notes keep their place.
+fn rename(ctx: &egui::Context, w: &mut Workspace, from: &str, to: &str) {
+    let editor = |path: &str| egui::Id::new(("editor", path));
+    let was: Vec<(String, _)> = w.tabs.iter().map(|t| (t.path.clone(), egui::TextEdit::load_state(ctx, editor(&t.path)))).collect();
+    w.rename(from, to);
+    for (tab, (path, state)) in w.tabs.iter_mut().zip(was).filter(|(t, old)| t.path != old.0) {
+        if let Some(state) = state {
+            state.store(ctx, editor(&tab.path));
+        }
+        if ctx.memory(|m| m.has_focus(editor(&path))) {
+            ctx.memory_mut(|m| m.request_focus(editor(&tab.path)));
+        }
+        if !tab.reading {
+            tab.select = Some(tab.selection.clone());
+        }
+    }
 }
 
 /// What to do about a note that could not be saved.
@@ -3406,6 +3457,8 @@ mod tests {
         let mut h = start(d.path());
         assert_ne!(theme::now(&h.ctx).accent, theme::DARK.colors.accent);
         press(&mut h, Modifiers::COMMAND, Key::N);
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.run_steps(3);
         assert_eq!(workspace(&h).tab().unwrap().path, "In/Untitled.md");
         // A link is written as the vault wants it.
         type_text(&mut h, "[[engine r");
@@ -3797,21 +3850,62 @@ mod tests {
             let w = app(&mut h).workspace.as_mut().unwrap();
             w.tabs[w.active].reading = reading;
             h.run_steps(3);
-            h.get_by_label("Rename Garden").click();
+            h.get_by_label("Name of Garden").click();
             h.run_steps(3);
-            assert!(matches!(&app(&mut h).dialog, Some(Dialog::Rename { from, .. }) if from == "Projects/Garden.md"));
-            press(&mut h, Modifiers::NONE, Key::Escape);
+            press(&mut h, Modifiers::NONE, Key::End);
+            h.event(egui::Event::Text("/: bed?".into()));
+            h.run_steps(2);
+            press(&mut h, Modifiers::NONE, if reading { Key::Escape } else { Key::Enter });
+            h.run_steps(3);
+            // Escape leaves the name as it was, and what files cannot be called is not written.
+            let name = workspace(&h).tab().unwrap().path.clone();
+            assert_eq!(name, if reading { "Projects/Garden.md" } else { "Projects/Garden bed.md" });
+            app(&mut h).workspace.as_mut().unwrap().rename(&name, "Projects/Garden.md");
             // This one starts with a heading that is the same.
             app(&mut h).workspace.as_mut().unwrap().open("Welcome.md", None);
             let w = app(&mut h).workspace.as_mut().unwrap();
             w.tabs[w.active].reading = reading;
             h.run_steps(3);
-            assert!(h.query_by_label("Rename Welcome").is_none());
+            assert!(h.query_by_label("Name of Welcome").is_none());
         }
         app(&mut h).settings.title = Some(false);
         app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
         h.run_steps(3);
-        assert!(h.query_by_label("Rename Garden").is_none());
+        assert!(h.query_by_label("Name of Garden").is_none());
+    }
+
+    #[test]
+    fn a_new_note_gets_its_name_first() {
+        let d = vault();
+        let mut h = start(d.path());
+        press(&mut h, Modifiers::COMMAND, Key::N);
+        h.run_steps(3);
+        type_text(&mut h, "Trip");
+        press(&mut h, Modifiers::NONE, Key::Enter);
+        h.run_steps(3);
+        type_text(&mut h, "first line");
+        let tab = workspace(&h).tab().unwrap();
+        assert_eq!((tab.path.as_str(), tab.text.as_str()), ("Trip.md", "first line"));
+        // Renaming keeps the cursor and what can be undone.
+        press(&mut h, Modifiers::NONE, Key::Home);
+        app(&mut h).workspace.as_mut().unwrap().tabs[0].name_now = true;
+        h.run_steps(3);
+        type_text(&mut h, "Journey");
+        press(&mut h, Modifiers::COMMAND, Key::P);
+        h.run_steps(3);
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert_eq!(workspace(&h).tab().unwrap().path, "Journey.md");
+        type_text(&mut h, "the ");
+        assert_eq!(workspace(&h).tab().unwrap().text, "the first line");
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(workspace(&h).tab().unwrap().text, "");
+        // Without names above notes, one starts in the text.
+        app(&mut h).settings.title = Some(false);
+        press(&mut h, Modifiers::COMMAND, Key::N);
+        h.run_steps(3);
+        type_text(&mut h, "text");
+        assert_eq!(workspace(&h).tab().unwrap().text, "text");
     }
 
     #[test]
@@ -4920,6 +5014,8 @@ mod tests {
             p.frames(30);
             assert_eq!(p.keyboard(), Some(true));
             p.say(Message::Edges { left: 0.0, right: 0.0, top: 28.0, bottom: 335.0, keyboard: true });
+            p.edit(0, 0, "\n");
+            p.frames(5);
             p.edit(0, 0, "Third");
             p.frames(60);
             let at = p.h.get_by_label("Files and more").rect().center();
@@ -5125,6 +5221,8 @@ mod tests {
         p.loaded();
         p.tap("New note");
         p.frames(20);
+        p.edit(0, 0, "\n");
+        p.frames(5);
         p.pace = 0.4;
         p.edit(0, 0, "Hello");
         for letter in ["\n", "a", "b"] {
@@ -5140,6 +5238,34 @@ mod tests {
         let now = p.text();
         p.edit(0, 0, "z");
         assert_eq!(p.text().len(), now.len() + 1);
+    }
+
+    #[test]
+    fn nothing_is_lost_while_a_note_gets_its_name() {
+        let v = vault();
+        for pace in [1.0 / 60.0, 0.4] {
+            let mut p = Handset::new(Some(v.path()), 1.0);
+            p.loaded();
+            p.tap("New note");
+            p.frames(20);
+            p.pace = pace;
+            let name = if pace < 0.1 { "Trip" } else { "Tour" };
+            for t in [name, "\n", "a", "b", "\n", "c"] {
+                p.say.send(Message::Edit(Edit { before: 0, after: 0, text: t.into(), select: (0, 0) })).unwrap();
+            }
+            p.frames(30);
+            assert_eq!((workspace(&p.h).tab().unwrap().path.clone(), p.text().as_str()), (format!("{name}.md"), "ab\nc"));
+            assert!(!p.asked.borrow().contains(&Ask::Keyboard(false)));
+        }
+        // Leaving the app counts as being done as well.
+        let mut p = Handset::new(Some(v.path()), 1.0);
+        p.loaded();
+        p.tap("New note");
+        p.frames(20);
+        p.edit(0, 0, "Left");
+        p.say(Message::Pause);
+        p.frames(10);
+        assert!(v.path().join("Left.md").exists());
     }
 
     #[test]
@@ -5182,6 +5308,8 @@ mod tests {
         p.loaded();
         p.tap("New note");
         p.frames(20);
+        p.edit(0, 0, "\n");
+        p.frames(5);
         assert_eq!((p.keyboard(), p.text().as_str()), (Some(true), ""));
         p.edit(0, 0, "- [ ] milk");
         p.edit(0, 0, "\n");
@@ -5510,7 +5638,7 @@ mod tests {
             p.frames(4);
             let name = path.rsplit('/').next().unwrap().split('.').next().unwrap();
             assert_eq!(p.h.query_by_label(&format!("Go to another note than {name}")).is_some(), bar, "{path}");
-            assert_eq!(p.h.query_by_label(&format!("Rename {name}")).is_some(), page, "{path}");
+            assert_eq!(p.h.query_by_label(&format!("Name of {name}")).is_some(), page, "{path}");
         }
     }
 

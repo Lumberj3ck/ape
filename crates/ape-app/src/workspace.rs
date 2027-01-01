@@ -45,6 +45,10 @@ pub struct Tab {
     pub reading: bool,
     /// Headings, by their offset, whose sections are folded away.
     pub folds: Vec<usize>,
+    /// What is being typed as its new name.
+    pub naming: Option<String>,
+    /// Set to start with naming it.
+    pub name_now: bool,
     history: History,
     stamp: Stamp,
     edited_at: Instant,
@@ -834,6 +838,8 @@ impl Workspace {
                     // What a base shows is of more use than how it is written.
                     reading: self.open_reading || path.ends_with(".base"),
                     folds: Vec::new(),
+                    naming: None,
+                    name_now: false,
                     history: History::default(),
                     stamp,
                     edited_at: Instant::now(),

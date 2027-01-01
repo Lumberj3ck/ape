@@ -146,6 +146,8 @@ struct Typing {
     field: Option<Id>,
     /// The last field that had it, which is what the keyboard writes for.
     last: Option<Id>,
+    /// Whether that is the name of a note, after which its text comes.
+    naming: bool,
     cut: (usize, usize),
     sent: Option<Field>,
 }
@@ -244,8 +246,14 @@ impl Typing {
             self.text.clear();
         }
         let id = id?;
+        let named = std::mem::replace(&mut self.naming, tab.is_some_and(|t| crate::reader::title_id(&t.path) == id));
         if self.last.replace(id) != Some(id) {
-            self.give_up();
+            // What was typed right after the name belongs to the text, if that does not depend on
+            // what was there.
+            let goes_on = named && tab.is_some_and(|t| editor_id(&t.path) == id);
+            if !goes_on || self.waiting.iter().any(|t| !matches!(t, Typed::Edit(Edit { before: 0, after: 0, .. }))) {
+                self.give_up();
+            }
         }
         let note = tab.filter(|t| editor_id(&t.path) == id);
         if note.is_none() {

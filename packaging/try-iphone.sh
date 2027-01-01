@@ -59,6 +59,7 @@ sleep 10
 xcrun simctl io "$phone" screenshot "$out/11-dark.png"
 tail -5 "$out/console-again.txt"
 grep -q "> Dark(true)" "$out/console-again.txt" || { echo "It did not notice that the phone became dark" >&2; exit 1; }
+[ -n "$(find "$home/Documents" -iname garden.md)" ] || { echo "The new note did not get its name" >&2; exit 1; }
 # The keyboard can correct the last one.
 for line in "Second line" "[Tt]hird"; do
     grep -rqx "$line" "$home/Documents" || { echo "This is not in a note: $line" >&2; exit 1; }

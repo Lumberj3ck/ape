@@ -131,6 +131,8 @@ pub enum Outcome {
     Follow,
     Click(Click),
     Run(Command),
+    /// Goes on in the text.
+    Write,
 }
 
 pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, active: bool, focus: bool, mut vim: Option<&mut Vim>) -> Option<Outcome> {
@@ -226,7 +228,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             let top = ui.cursor().top();
             if reader::titled(tab, look) {
                 if reader::title(ui, tab, look, width) {
-                    return Some(Outcome::Run(Command::Rename));
+                    return Some(Outcome::Write);
                 }
                 ui.add_space((look.size * 0.75).round());
             }
@@ -356,7 +358,7 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 ui.scroll_to_rect(line, centre.then_some(egui::Align::Center));
                 // The other note of a split may be drawn for the first time, and must not take over.
                 // On a phone, that would open the keyboard for someone who only reads.
-                if active && (focus || !kit::phone(ui)) {
+                if active && !tab.name_now && tab.naming.is_none() && (focus || !kit::phone(ui)) {
                     output.response.request_focus();
                 }
                 ui.ctx().request_repaint();

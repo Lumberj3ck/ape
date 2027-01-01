@@ -82,10 +82,11 @@ final class ApeTest: XCTestCase {
         at(25, 87).tap()
         picture("8-side", after: 1)
         at(380, 500).tap()
-        // The button for a new note, whose first letter is a large one.
+        // The button for a new note, which starts in its name. Return goes on to the text, whose first
+        // letter is a large one.
         at(201, 812).tap()
         Thread.sleep(forTimeInterval: 3)
-        press("third")
+        press("garden\nthird")
         picture("9-new")
         at(25, 87).tap()
         picture("9-side-first", after: 0.2)

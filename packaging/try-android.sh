@@ -52,12 +52,15 @@ sleep 3
 adb wait-for-device
 adb shell am start -W -a android.intent.action.VIEW -d ape://new -n "$app/.Main"
 picture new 6
+# A new note starts in its name, and Enter goes on to the text.
+adb shell "input text garden; sleep 1; input keyevent KEYCODE_ENTER"
+picture named 2
 # The letters go through the keyboard and the home button does not, so it could overtake them.
-adb shell "input tap 200 500; sleep 1; input text zebra; sleep 0.3; input keyevent KEYCODE_HOME"
+adb shell "input text zebra; sleep 0.3; input keyevent KEYCODE_HOME"
 picture left 2
 adb shell "grep -r . /data/data/$app/files/vaults" | tee "$out/notes.txt"
 adb logcat -d >> "$out/log.txt"
-grep -q zebra "$out/notes.txt"
+grep -qi "/garden.md:zebra" "$out/notes.txt"
 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n "$app/.Main" | tee "$out/again.txt"
 picture again 3
 grep -q "Status: ok" "$out/again.txt"

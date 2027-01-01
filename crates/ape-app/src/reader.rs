@@ -123,8 +123,6 @@ pub enum Click {
     File(String, String),
     /// The footnotes at the end.
     Notes,
-    /// The name above the note.
-    Title,
     /// The byte offset of a checkbox.
     Task(usize),
     /// A task in any note: its path, where it is, and what it says.
@@ -140,20 +138,64 @@ pub fn titled(tab: &Tab, look: &Look) -> bool {
     look.title && !tab.is_plain() && !tab.says_name()
 }
 
-/// Shows the name of a note above it, and returns whether it was clicked.
-pub fn title(ui: &mut Ui, tab: &Tab, look: &Look, width: f32) -> bool {
+pub fn title_id(path: &str) -> egui::Id {
+    egui::Id::new(("title", path))
+}
+
+/// The name of a note above it, which is changed by writing there. Returns whether to go on in the
+/// text.
+pub fn title(ui: &mut Ui, tab: &mut Tab, look: &Look, width: f32) -> bool {
+    let id = title_id(&tab.path);
     let c = look.colors;
     let size = look.heading(1);
-    let mut job = LayoutJob::simple(tab.title().to_owned(), look.text(size, true), c.heads[0], width);
-    job.sections[0].format.line_height = Some((size * 1.3).round());
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let (rect, response) = ui.allocate_exact_size(vec2(width, galley.size().y), Sense::click());
-    ui.painter().galley(rect.min, galley, c.bright);
+    let mut done = false;
+    if ui.memory(|m| m.has_focus(id)) {
+        ui.input_mut(|i| {
+            for event in &mut i.events {
+                // Neither files nor links can have these.
+                if let egui::Event::Text(t) | egui::Event::Paste(t) = event {
+                    t.retain(|c| !c.is_control() && !"\\/:*?\"<>|#^[]".contains(c));
+                }
+            }
+            i.events.retain(|e| !matches!(e, egui::Event::Text(t) | egui::Event::Paste(t) if t.is_empty()));
+            let mut key = |k| i.consume_key(egui::Modifiers::NONE, k);
+            done = key(egui::Key::Enter) || key(egui::Key::Tab) || key(egui::Key::ArrowDown);
+            if key(egui::Key::Escape) {
+                (tab.naming, done) = (None, true);
+            }
+        });
+    }
+    let mut name = tab.naming.clone().unwrap_or_else(|| tab.title().to_owned());
+    let mut layouter = |ui: &Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+        let mut job = LayoutJob::simple(text.as_str().to_owned(), look.text(size, true), c.heads[0], wrap);
+        if let Some(part) = job.sections.first_mut() {
+            part.format.line_height = Some((size * 1.3).round());
+        }
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let edit = egui::TextEdit::multiline(&mut name).id(id).frame(Frame::NONE).margin(0).desired_rows(1).desired_width(width);
+    let mut output = edit.hint_text(RichText::new("Name").font(look.text(size, true))).layouter(&mut layouter).show(ui);
     ui.add_space((look.size * 0.3).round());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Rename {}", tab.title())));
-    let clicked = response.clicked();
-    response.on_hover_cursor(egui::CursorIcon::Text).on_hover_text("Click to rename");
-    clicked
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(egui::accesskit::Role::TextInput);
+        node.set_label(format!("Name of {}", tab.title()));
+    });
+    if std::mem::take(&mut tab.name_now) {
+        output.response.request_focus();
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(name.chars().count()));
+        output.state.cursor.set_char_range(Some(all));
+        output.state.store(ui.ctx(), id);
+        tab.naming = Some(name);
+    } else if !done && output.response.has_focus() {
+        tab.naming = Some(name);
+    }
+    // Escape and Tab are handled here.
+    let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+    ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+    if done {
+        output.response.surrender_focus();
+    }
+    done
 }
 
 /// A `.base` file on its own.
@@ -196,8 +238,8 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, reader: &mut Reader, env: &mut Env) -> O
             ui.vertical(|ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 0.0;
-                if titled && title(ui, tab, look, width) {
-                    draw.click = Some(Click::Title);
+                if titled {
+                    title(ui, tab, look, width);
                 }
                 for (i, block) in blocks.iter().enumerate() {
                     let heading = match block {
