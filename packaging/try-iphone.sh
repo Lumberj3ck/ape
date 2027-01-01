@@ -30,7 +30,7 @@ for try in 1 2 3; do
     xcodebuild test-without-building "${test[@]}" -resultBundlePath "$work/result.xcresult" > "$out/test.log" 2>&1 || status=$?
     grep -E "error:|Test Case|\*\* " "$out/test.log" || true
     # Virtual phones on slow computers can take minutes for this, whatever the app does.
-    grep -qE "Timed out attempting to launch app|has not loaded accessibility|the keyboard was too slow" "$out/test.log" || break
+    grep -qE "Timed out attempting to launch app|Timed out waiting for confirmation of orientation change|has not loaded accessibility|the keyboard was too slow" "$out/test.log" || break
     echo "The phone was too slow, again"
 done
 xcrun xcresulttool export attachments --path "$work/result.xcresult" --output-path "$work/pictures"

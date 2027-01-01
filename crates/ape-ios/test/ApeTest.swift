@@ -30,7 +30,12 @@ final class ApeTest: XCTestCase {
             }
             switch letter {
             case " ": keyboard.keys["space"].tap()
-            case "\n": keyboard.buttons["Return"].tap()
+            case "\n":
+                // It is called after what it does, which for a name is to finish it.
+                let more = keyboard.buttons["Return"]
+                (more.exists ? more : keyboard.buttons["Done"]).tap()
+                // The keys change to large letters now, and must not do that between looking and tapping.
+                Thread.sleep(forTimeInterval: 1)
             default:
                 let small = keyboard.keys[String(letter)]
                 (small.exists ? small : keyboard.keys[letter.uppercased()]).tap()
