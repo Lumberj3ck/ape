@@ -205,7 +205,8 @@ impl Typing {
             if nothing {
                 choose(moved(from, edit.select.0), moved(from, edit.select.1));
             } else {
-                if (from..to) != old {
+                let one = edit.text.is_empty() && old.is_empty() && to == old.end && from + 1 == old.start;
+                if (from..to) != old && !one {
                     choose(from, to);
                 }
                 self.select = Some(edit.select).filter(|s| *s != (0, 0));
@@ -849,13 +850,14 @@ impl App {
                     };
                     run(ui, icon::BRACKETS, "Link", Command::InsertLink);
                     run(ui, icon::SQUARE_CHECK, "Checkbox", Command::ToggleTask);
-                    key(ui, icon::HASH, "Tag", Event::Text("#".into()));
+                    run(ui, icon::LIST, "Bullet list", Command::Bullets);
                     key(ui, icon::INDENT, "Indent", key_event(Key::Tab, Modifiers::NONE));
                     key(ui, icon::OUTDENT, "Unindent", key_event(Key::Tab, Modifiers::SHIFT));
                     run(ui, icon::BOLD, "Bold", Command::Bold);
                     run(ui, icon::ITALIC, "Italic", Command::Italic);
                     run(ui, icon::HIGHLIGHTER, "Highlight", Command::Highlight);
                     run(ui, icon::HEADING, "Heading", Command::Heading);
+                    key(ui, icon::HASH, "Tag", Event::Text("#".into()));
                     run(ui, icon::ARROW_UP, "Move line up", Command::LineUp);
                     run(ui, icon::ARROW_DOWN, "Move line down", Command::LineDown);
                     run(ui, icon::TABLE, "Table", Command::NewTable);

@@ -11,6 +11,7 @@ mod find;
 mod fold;
 mod formula;
 mod graph;
+mod history;
 mod icon;
 mod images;
 mod kit;
@@ -31,4 +32,5 @@ pub mod ui;
 mod vim;
 mod wheel;
 mod workspace;
+mod write;
 

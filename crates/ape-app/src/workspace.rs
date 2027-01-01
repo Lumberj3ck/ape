@@ -3,8 +3,10 @@
 use crate::fold;
 use crate::canvas;
 use crate::daily::Daily;
+use crate::history::History;
 use crate::obsidian::{NewNotes, Obsidian};
 use crate::settings::write as write_file;
+use crate::write::{self, content};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -43,6 +45,7 @@ pub struct Tab {
     pub reading: bool,
     /// Headings, by their offset, whose sections are folded away.
     pub folds: Vec<usize>,
+    history: History,
     stamp: Stamp,
     edited_at: Instant,
 }
@@ -82,27 +85,94 @@ impl Tab {
 
     /// As `edited`, with what `analyse` said about the new text if that is known already.
     pub fn edited_with(&mut self, known: Option<(Note, Vec<Span>)>) {
+        self.change(known, true);
+    }
+
+    fn change(&mut self, known: Option<(Note, Vec<Span>)>, typed: bool) {
         self.dirty = true;
         self.edited_at = Instant::now();
+        self.note_step(typed);
         self.refresh(known);
+    }
+
+    fn note_step(&mut self, typed: bool) {
+        // Canvases have their own.
+        if !self.is_canvas() {
+            self.history.saw(&self.text, self.selection.clone(), typed);
+        }
+    }
+
+    /// Undoes the last step, or does it again.
+    pub fn undo(&mut self, redo: bool) {
+        if let Some((text, select)) = self.history.step(redo) {
+            self.text = text;
+            (self.cursor, self.selection, self.select) = (select.end, select.clone(), Some(select));
+            self.change(None, false);
+        }
     }
 
     /// Replaces part of the text and moves the cursor or selection.
     pub fn replace(&mut self, range: Range<usize>, with: &str, select: Range<usize>) {
         self.text.replace_range(range, with);
+        self.change(None, false);
         self.cursor = select.end;
         self.selection = select.clone();
         self.select = Some(select);
-        self.edited();
     }
 
-    /// Puts marks such as `**` around the selection, or takes them away.
+    #[cfg(test)]
+    pub fn with(text: &str) -> Tab {
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("a.md"), text).unwrap();
+        let mut w = Workspace::open_vault(folder.path(), Arc::new(|| ())).unwrap();
+        w.open("a.md", None);
+        w.tabs.remove(0)
+    }
+
+    /// Puts marks such as `**` around the selection, or takes them away. In the middle of a word, that
+    /// is the word.
     pub fn toggle_mark(&mut self, mark: &str) {
-        let Range { start, end } = self.selection.clone();
+        let Range { mut start, mut end } = self.selection.clone();
+        if self.text[start..end].contains('\n') {
+            return self.mark_lines(mark);
+        }
         let n = mark.len();
-        let outside = self.text[..start].ends_with(mark) && self.text[end..].starts_with(mark);
         // `*` next to another `*` is part of `**`.
         let single = |c: Option<char>| n > 1 || c != mark.chars().next();
+        if start == end {
+            let line = self.line(start);
+            let (before, after) = (&self.text[line.start..start], &self.text[end..line.end]);
+            let opened = !before.ends_with(mark) && before.matches(mark).count() % 2 == 1;
+            if opened && after.starts_with(mark) && single(after[n..].chars().next()) {
+                // What follows is no longer part of it.
+                let at = end + n;
+                (self.cursor, self.selection, self.select) = (at, at..at, Some(at..at));
+                return;
+            }
+            let word = |c: &char| c.is_alphanumeric();
+            let (left, right) = (before.chars().rev().take_while(word), after.chars().take_while(word));
+            let (left, right) = (left.map(char::len_utf8).sum::<usize>(), right.map(char::len_utf8).sum::<usize>());
+            if left > 0 && right > 0 {
+                let at = start;
+                self.selection = start - left..end + right;
+                let long = self.text.len();
+                self.toggle_mark(mark);
+                let at = if self.text.len() > long { at + n } else { at - n };
+                (self.cursor, self.selection, self.select) = (at, at..at, Some(at..at));
+                return;
+            }
+        } else {
+            // Spaces at the ends would keep the marks from being some, and so would a bullet.
+            let line = self.line(start);
+            start = start.max((line.start + content(&self.text[line])).min(end));
+            let inner = &self.text[start..end];
+            if inner.trim().is_empty() {
+                return;
+            }
+            start += inner.len() - inner.trim_start().len();
+            end -= inner.len() - inner.trim_end().len();
+        }
+        let outside = self.text[..start].ends_with(mark) && self.text[end..].starts_with(mark);
         if outside && single(self.text[..start - n].chars().next_back()) && single(self.text[end + n..].chars().next()) {
             let inner = self.text[start..end].to_owned();
             return self.replace(start - n..end + n, &inner, start - n..end - n);
@@ -114,6 +184,34 @@ impl Tab {
         }
         let new = format!("{mark}{inner}{mark}");
         self.replace(start..end, &new, start + n..end + n);
+    }
+
+    /// The same for each of the selected lines, since marks end with their paragraph or item.
+    fn mark_lines(&mut self, mark: &str) {
+        let Range { start, end } = self.selection.clone();
+        let mut parts = Vec::new();
+        let mut at = start;
+        for piece in self.text[start..end].split('\n') {
+            let line = self.line(at);
+            let from = at.max(line.start + content(&self.text[line])).min(at + piece.len());
+            let inner = &self.text[from..at + piece.len()];
+            if !inner.trim().is_empty() {
+                let from = from + inner.len() - inner.trim_start().len();
+                parts.push(from..from + inner.trim().len());
+            }
+            at += piece.len() + 1;
+        }
+        let n = mark.len();
+        let is_marked = |p: &Range<usize>| p.len() > 2 * n && self.text[p.clone()].starts_with(mark) && self.text[p.clone()].ends_with(mark);
+        let off = parts.iter().all(is_marked);
+        let mut text = self.text[start..end].to_owned();
+        for p in parts.into_iter().rev() {
+            let inner = &self.text[p.clone()];
+            let new = if off { inner[n..inner.len() - n].to_owned() } else if is_marked(&p) { continue } else { format!("{mark}{inner}{mark}") };
+            text.replace_range(p.start - start..p.end - start, &new);
+        }
+        let to = start + text.len();
+        self.replace(start..end, &text, start..to);
     }
 
     /// Takes away every mark in the selection, and those right around it.
@@ -143,7 +241,9 @@ impl Tab {
         let line = self.line(self.cursor);
         let text = &self.text[line.clone()];
         let old = text.bytes().take_while(|b| *b == b'#').count();
-        let gone = if (1..=6).contains(&old) && text[old..].starts_with(' ') { old + 1 } else { 0 };
+        let item = !text.trim_start().starts_with('>') && !list_marker(text).is_empty();
+        // It takes the place of a bullet.
+        let gone = if (1..=6).contains(&old) && text[old..].starts_with(' ') { old + 1 } else if item && level > 0 { content(text) } else { 0 };
         let new = if level > 0 { "#".repeat(level) + " " } else { String::new() };
         let at = self.cursor.max(line.start + gone) + new.len() - gone;
         self.replace(line.start..line.start + gone, &new, at..at);
@@ -184,6 +284,41 @@ impl Tab {
         start..self.text[at..].find('\n').map_or(self.text.len(), |i| at + i)
     }
 
+    /// Checks or unchecks the selected tasks. Lines that are none become some first.
+    pub fn toggle_tasks(&mut self) {
+        let Range { start, end } = self.selection.clone();
+        if !self.text[start..end].contains('\n') {
+            return self.toggle_task(self.cursor);
+        }
+        let mut lines = Vec::new();
+        let mut at = self.line(start).start;
+        while at < end {
+            let line = self.line(at);
+            at = line.end + 1;
+            if !self.text[line.clone()].trim().is_empty() {
+                lines.push(line.start);
+            }
+        }
+        // `None` for what is no task yet.
+        let done = |at: &usize| {
+            let text = &self.text[self.line(*at)];
+            let after = text[list_marker(text).end..].strip_prefix('[').filter(|_| !list_marker(text).is_empty());
+            after.and_then(|a| a.chars().next().filter(|c| a[c.len_utf8()..].starts_with(']'))).map(|c| c != ' ')
+        };
+        let wanted = lines.iter().map(done).min().flatten();
+        lines.retain(|l| done(l) == wanted);
+        let (before, long) = (self.selection.clone(), self.text.len());
+        self.history.hold(true);
+        for at in lines.into_iter().rev() {
+            self.toggle_task(at);
+        }
+        self.history.hold(false);
+        let to = (before.end + self.text.len()).saturating_sub(long).max(before.start);
+        self.selection = before.clone();
+        self.note_step(false);
+        (self.cursor, self.selection, self.select) = (to, before.start..to, Some(before.start..to));
+    }
+
     /// Checks or unchecks the task on this line, or turns the line into a task.
     pub fn toggle_task(&mut self, at: usize) {
         let line = self.line(at);
@@ -216,7 +351,7 @@ impl Tab {
     }
 
     /// A list item with everything below it that is further in, and how far in it is itself.
-    fn item(&self, at: usize) -> Option<(Range<usize>, usize)> {
+    pub fn item(&self, at: usize) -> Option<(Range<usize>, usize)> {
         let line = self.line(at);
         let deep = |line: &str| line.chars().take_while(|c| [' ', '\t'].contains(c)).map(|c| if c == '\t' { 4 } else { 1 }).sum::<usize>();
         let text = &self.text[line.clone()];
@@ -264,7 +399,7 @@ impl Tab {
     /// with what belongs to them.
     pub fn move_lines(&mut self, up: bool) {
         if let Some((item, other)) = self.neighbors(up) {
-            return self.swap(item, other, up);
+            return write::swap(self, item, other, up);
         }
         let lines = self.line(self.selection.start).start..self.line(self.selection.end).end;
         let other = if up {
@@ -278,17 +413,7 @@ impl Tab {
             }
             self.line(lines.end + 1)
         };
-        self.swap(lines, other, up);
-    }
-
-    fn swap(&mut self, lines: Range<usize>, other: Range<usize>, up: bool) {
-        let whole = lines.start.min(other.start)..lines.end.max(other.end);
-        let (moved, passed) = (&self.text[lines.clone()], &self.text[other.clone()]);
-        let new = if up { format!("{moved}\n{passed}") } else { format!("{passed}\n{moved}") };
-        let by = if up { -(other.len() as isize + 1) } else { other.len() as isize + 1 };
-        let place = |at: usize| at.saturating_add_signed(by);
-        let select = place(self.selection.start)..place(self.selection.end);
-        self.replace(whole, &new, select);
+        write::swap(self, lines, other, up);
     }
 
     /// Makes the line a heading, or a smaller one, and plain text after the third level.
@@ -300,11 +425,7 @@ impl Tab {
     }
 
     pub fn delete_lines(&mut self) {
-        let lines = self.line(self.selection.start).start..self.line(self.selection.end).end;
-        // Together with one of the line breaks around it.
-        let whole = if lines.end < self.text.len() { lines.start..lines.end + 1 } else { lines.start.saturating_sub(1)..lines.end };
-        let at = whole.start;
-        self.replace(whole, "", at..at);
+        write::delete_lines(self);
     }
 
     fn refresh(&mut self, known: Option<(Note, Vec<Span>)>) {
@@ -692,6 +813,8 @@ impl Workspace {
         match load(&self.root.join(path)) {
             Ok((text, stamp)) => {
                 let start = body_start(&text);
+                // Typing before the first heading's `#` would make it none.
+                let start = start + content(text[start..].lines().next().unwrap_or(""));
                 let select = at.is_none().then_some(start..start);
                 let mut tab = Tab {
                     path: path.to_owned(),
@@ -708,9 +831,11 @@ impl Workspace {
                     // What a base shows is of more use than how it is written.
                     reading: self.open_reading || path.ends_with(".base"),
                     folds: Vec::new(),
+                    history: History::default(),
                     stamp,
                     edited_at: Instant::now(),
                 };
+                tab.note_step(false);
                 tab.refresh(None);
                 self.tabs.push(tab);
                 self.active = self.tabs.len() - 1;
@@ -1379,6 +1504,7 @@ impl Workspace {
             Ok((text, stamp)) => {
                 (tab.text, tab.stamp) = (text, stamp);
                 (tab.dirty, tab.problem) = (false, None);
+                tab.note_step(false);
                 tab.refresh(None);
             }
             Err(e) => tab.problem = Some(format!("Could not reload: {e}")),

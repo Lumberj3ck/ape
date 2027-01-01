@@ -12,8 +12,9 @@ use crate::tables::{self, Table};
 use crate::theme::{LINE, Look};
 use crate::vim::{Effect, Mode, Vim, view::View};
 use crate::workspace::{Tab, list_marker, plain_spans};
+use crate::write;
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
-use eframe::egui::{self, Color32, FontFamily, FontId, Key, Modifiers, Sense, Stroke, Ui};
+use eframe::egui::{self, Color32, FontFamily, FontId, Key, Sense, Stroke, Ui};
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -48,6 +49,8 @@ pub struct Editor {
     lit: Option<(Version, String, Vec<Range<usize>>)>,
     /// Where the buttons for the selected text were in the last frame.
     bar: Option<egui::Rect>,
+    /// A line that was copied without selecting it.
+    copied: Option<String>,
 }
 
 #[cfg(test)]
@@ -118,7 +121,8 @@ struct Suggestions {
     end: &'static str,
     /// Where the link begins, if it is to be written in Markdown's way in the end.
     link: Option<(usize, Links)>,
-    selected: usize,
+    /// None where what is written is complete already, so that Enter starts a new line.
+    selected: Option<usize>,
     dismissed: bool,
 }
 
@@ -130,7 +134,7 @@ pub enum Outcome {
 }
 
 pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, active: bool, focus: bool, mut vim: Option<&mut Vim>) -> Option<Outcome> {
-    let Editor { typed, styled, parts, heights, memory, suggestions, found, current, reveal, numbers, view, effects, lit, bar } = state;
+    let Editor { typed, styled, parts, heights, memory, suggestions, found, current, reveal, numbers, view, effects, lit, bar, copied } = state;
     let look = env.look;
     let id = egui::Id::new(("editor", &tab.path));
     let focused = ui.memory(|m| m.has_focus(id));
@@ -149,19 +153,16 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         }
     }
     let writing = vim.as_ref().is_none_or(|v| v.mode == Mode::Insert);
-    // What a command changed since the last frame can be undone on its own.
-    if let Some(old) = styled.as_ref().filter(|s| s.key.0 == id && s.key.1 != tab.version && s.job.text != tab.text)
-        && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id)
-    {
-        let mut undoer = state.undoer();
-        undoer.add_undo(&(state.cursor.char_range().unwrap_or_default(), old.job.text.clone()));
-        state.set_undoer(undoer);
-        state.store(ui.ctx(), id);
+    if let Some(old) = styled.as_ref().filter(|s| s.key.0 == id && s.key.1 != tab.version && s.job.text != tab.text) {
         fold::shift(&mut tab.folds, &old.job.text, &tab.text);
     }
-    if focused && writing {
-        keys(ui, tab, suggestions, &env.vault.indent);
+    if typed.is_none_or(|t| t.0 != id) {
+        // Notes have a better memory of what was changed.
+        let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+        state.set_undoer(egui::util::undoer::Undoer::with_settings(egui::util::undoer::Settings { max_undos: 0, ..Default::default() }));
+        state.store(ui.ctx(), id);
     }
+    let go = if focused && writing { keys(ui, tab, suggestions, copied, &env.vault.indent) } else { Go::default() };
     // The lines being edited show their Markdown.
     let shown = if focused || !look.live {
         tab.line(tab.selection.start.min(tab.text.len())).start..tab.line(tab.selection.end.min(tab.text.len())).end
@@ -177,6 +178,15 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
         focused && if writing { r.start < at && at < r.end } else { r.start <= at && at <= r.end }
     });
     let raw = raw.map(|_| line.start);
+    // Nothing moves under the mouse between pressing and letting go, which would then be elsewhere.
+    let held = styled.as_ref().filter(|s| s.key.0 == id && s.key.1 == tab.version && ui.input(|i| i.pointer.primary_down() || i.pointer.primary_released()));
+    let (shown, raw) = match held {
+        Some(s) => {
+            ui.ctx().request_repaint();
+            (s.key.2.clone(), s.key.3)
+        }
+        None => (shown, raw),
+    };
     // What is looked for must not stay hidden.
     if !tab.folds.is_empty() {
         let match_ = current.as_ref().filter(|_| *reveal).map(|m| m.start);
@@ -276,6 +286,18 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 .hint_text("Start writing…")
                 .layouter(&mut layouter)
                 .show(ui);
+            if go.page.is_some() || go.home {
+                travel(ui, tab, &go, &before, &mut output);
+            }
+            // A bullet or box that is drawn is no place to write in.
+            if output.response.clicked() && let Some(range) = output.cursor_range.filter(|r| r.is_empty()) {
+                let at = byte_offset(&tab.text, range.primary.index.0);
+                let line = tab.line(at);
+                let (marker, start) = (list_marker(&tab.text[line.clone()]), line.start + write::content(&tab.text[line.clone()]));
+                if live && !marker.is_empty() && raw != Some(line.start) && (line.start + marker.start..start).contains(&at) {
+                    tab.select = Some(start..start);
+                }
+            }
             // The toolkit leaves the cursor where it was when a finger is what gives it the focus.
             if !focused && let Some(p) = output.response.interact_pointer_pos().filter(|_| output.response.clicked() && !output.response.double_clicked()) {
                 let range = CCursorRange::one(output.galley.cursor_from_pos(p - output.galley_pos));
@@ -309,6 +331,12 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 }
                 let (a, b) = (place(range.primary), place(range.secondary));
                 if tab.select.is_none() {
+                    if a != tab.cursor && focused && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+                        // With some room, rather than at the very edge.
+                        let line = output.galley.pos_from_cursor(range.primary).translate(output.galley_pos.to_vec2());
+                        let room = (line.height() * 3.0).min(ui.clip_rect().height() * 0.15);
+                        ui.scroll_to_rect(line.expand2(egui::vec2(0.0, room)), None);
+                    }
                     tab.cursor = a;
                     tab.selection = a.min(b)..a.max(b);
                 }
@@ -335,10 +363,10 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
             } else if active && focus {
                 output.response.request_focus();
             }
+            // Escape closes things and ends modes, but writing goes on.
+            let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
             if let Some(vim) = &vim {
-                // Escape ends a mode, not the editing.
-                let filter = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: true };
-                ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
                 view.draw(ui, vim, tab, &output.galley, output.galley_pos, block, look, focused);
             }
             match lit.as_ref().filter(|l| found.is_empty() && vim.is_some() && l.0 == (id, tab.version)) {
@@ -406,6 +434,15 @@ pub fn show(ui: &mut Ui, tab: &mut Tab, state: &mut Editor, env: &mut Env, activ
                 let line = output.galley.pos_from_cursor(at).translate(output.galley_pos.to_vec2());
                 crate::ui::keep_in_sight(ui, id, line);
                 if popup(ui, tab, suggestions, line) {
+                    output.response.request_focus();
+                }
+            }
+            // The end of a long note does not stick to the end of the window.
+            let space = ui.clip_rect().height();
+            if output.galley.size().y + above > space - 48.0 {
+                let under = ui.allocate_response(egui::vec2(width, (space * 0.4).round()), Sense::click());
+                if under.on_hover_cursor(egui::CursorIcon::Text).clicked() {
+                    tab.select = Some(tab.text.len()..tab.text.len());
                     output.response.request_focus();
                 }
             }
@@ -754,82 +791,143 @@ fn find_parts(text: &str, sections: Vec<Section>, addons: &Addons) -> Vec<Part> 
     .collect()
 }
 
-/// Handles keys that do something else than usual in Markdown.
-fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, indent: &str) {
-    if let Some(s) = state.as_mut().filter(|s| !s.dismissed && !s.items.is_empty()) {
-        let last = s.items.len() - 1;
-        let (up, down, accept, escape) = ui.input_mut(|i| {
-            let mut key = |k| i.consume_key(Modifiers::NONE, k);
-            (key(Key::ArrowUp), key(Key::ArrowDown), key(Key::Enter) || key(Key::Tab), key(Key::Escape))
-        });
-        if up {
-            s.selected = s.selected.checked_sub(1).unwrap_or(last);
-        }
-        if down {
-            s.selected = if s.selected == last { 0 } else { s.selected + 1 };
-        }
-        s.dismissed |= escape;
-        if accept {
-            let chosen = s.selected;
-            complete(tab, state, chosen);
-            return;
-        }
-    }
+/// Where keys move the cursor that are about what is on the screen.
+#[derive(Default)]
+struct Go {
+    /// A screen down, or up.
+    page: Option<bool>,
+    home: bool,
+    shift: bool,
+}
+
+/// Handles keys that do something else than usual in Markdown. There is no more than one of these in
+/// a frame, see `queue`.
+fn keys(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, copied: &mut Option<String>, indent: &str) -> Go {
+    let mut go = Go::default();
     if tab.cursor > tab.text.len() {
-        return;
+        return go;
     }
-    let line = tab.line(tab.cursor);
-    let text = tab.text[line.clone()].to_owned();
-    if text.trim_start().starts_with('|') && !tab.is_plain() {
-        let pressed = ui.input(|i| {
-            let shift = i.modifiers == Modifiers::SHIFT;
-            if !shift && !i.modifiers.is_none() {
-                None
-            } else if i.key_pressed(Key::Tab) {
-                Some((Key::Tab, i.modifiers, if shift { tables::Move::Previous } else { tables::Move::Next }))
-            } else {
-                (i.key_pressed(Key::Enter) && !shift).then_some((Key::Enter, i.modifiers, tables::Move::Down))
+    let mut events = ui.input_mut(|i| std::mem::take(&mut i.events));
+    events.retain(|event| !key(ui, tab, state, copied, indent, event, &mut go));
+    ui.input_mut(|i| {
+        // What came in the meantime is after them.
+        events.append(&mut i.events);
+        i.events = events;
+    });
+    go
+}
+
+/// Returns whether that was all there is to do for a key.
+fn key(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, copied: &mut Option<String>, indent: &str, event: &egui::Event, go: &mut Go) -> bool {
+    use egui::Event;
+    let (key, modifiers) = match event {
+        Event::Key { key, modifiers, pressed: true, .. } => (*key, *modifiers),
+        Event::Text(text) => return !tab.is_plain() && (write::surround(tab, text) || write::pass(tab, text) || write::fence(tab, text)),
+        Event::Paste(text) => return write::paste(tab, text, copied.as_deref()),
+        Event::Copy | Event::Cut => {
+            *copied = None;
+            let line = tab.line(tab.cursor);
+            if !tab.selection.is_empty() || tab.text[line.clone()].trim().is_empty() {
+                return false;
             }
-        });
-        if let Some((key, modifiers, to)) = pressed && let Some(table) = Table::at(tab) {
-            ui.input_mut(|i| i.consume_key(modifiers, key));
-            return table.go(tab, to);
+            // Without a selection, it is about the line.
+            let text = format!("{}\n", &tab.text[line]);
+            ui.ctx().copy_text(text.clone());
+            *copied = Some(text);
+            if *event == Event::Cut {
+                write::delete_lines(tab);
+            }
+            return true;
+        }
+        _ => return false,
+    };
+    let (none, shift) = (modifiers.is_none(), modifiers.shift_only());
+    if modifiers.command && !modifiers.alt && (key == Key::Z || key == Key::Y && !modifiers.shift) {
+        tab.undo(key == Key::Y || modifiers.shift);
+        return true;
+    }
+    if none && let Some(s) = state.as_mut().filter(|s| !s.dismissed && !s.items.is_empty()) {
+        let last = s.items.len() - 1;
+        match key {
+            Key::ArrowUp => s.selected = Some(s.selected.and_then(|i| i.checked_sub(1)).unwrap_or(last)),
+            Key::ArrowDown => s.selected = Some(s.selected.map_or(0, |i| if i == last { 0 } else { i + 1 })),
+            Key::Escape => s.dismissed = true,
+            Key::Tab => {
+                let chosen = s.selected.unwrap_or(0);
+                complete(tab, state, chosen);
+            }
+            Key::Enter if s.selected.is_some() => {
+                let chosen = s.selected.unwrap();
+                complete(tab, state, chosen);
+            }
+            _ => {}
+        }
+        if matches!(key, Key::ArrowUp | Key::ArrowDown | Key::Escape | Key::Tab) || key == Key::Enter && state.is_none() {
+            return true;
         }
     }
-    if !tab.selection.is_empty() {
-        return;
+    if !none && !shift {
+        return false;
     }
-    let marker = list_marker(&text);
-    if marker.is_empty() || tab.cursor < line.start + marker.end {
-        if indent != "\t" && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
-            let at = tab.cursor;
-            tab.replace(at..at, indent, at + indent.len()..at + indent.len());
+    if matches!(key, Key::Enter | Key::Tab) && !(shift && key == Key::Enter) && !tab.is_plain() && tab.text[tab.line(tab.cursor)].trim_start().starts_with('|') {
+        let to = match key {
+            Key::Enter => tables::Move::Down,
+            _ if shift => tables::Move::Previous,
+            _ => tables::Move::Next,
+        };
+        if let Some(table) = Table::at(tab) {
+            table.go(tab, to);
+            return true;
         }
-        return;
     }
-    if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
-        let after = &text[marker.end..];
-        let task = after.starts_with('[') && after.get(2..4) == Some("] ");
-        let content = if task { &after[4..] } else { after };
-        if content.trim().is_empty() {
-            // Enter on an empty item ends the list.
-            tab.replace(line.start + marker.start..line.end, "", line.start + marker.start..line.start + marker.start);
+    match key {
+        Key::Enter => none && write::leave_link(tab) || write::enter(tab, shift, indent),
+        Key::Backspace if none => write::backspace(tab, indent),
+        Key::Tab => {
+            if !write::indent(tab, indent, shift) {
+                if indent == "\t" {
+                    return false;
+                }
+                let at = tab.cursor;
+                tab.replace(at..at, indent, at + indent.len()..at + indent.len());
+            }
+            true
+        }
+        Key::PageUp | Key::PageDown => {
+            (go.page, go.shift) = (Some(key == Key::PageDown), shift);
+            true
+        }
+        Key::Home => {
+            (go.home, go.shift) = (true, shift);
+            false
+        }
+        _ => false,
+    }
+}
+
+/// Moves the cursor by a screen, or to where the text of its line starts. `before` is where it was.
+fn travel(ui: &Ui, tab: &mut Tab, go: &Go, before: &Range<usize>, output: &mut egui::text_edit::TextEditOutput) {
+    let Some(range) = output.cursor_range else { return };
+    let to = if let Some(down) = go.page {
+        let row = output.galley.pos_from_cursor(range.primary);
+        let screen = (ui.clip_rect().height() - row.height() * 2.0).max(row.height());
+        let by = if down { screen } else { -screen };
+        ui.scroll_with_delta(egui::vec2(0.0, -by));
+        output.galley.cursor_from_pos(egui::vec2(row.left(), row.center().y + by))
+    } else {
+        let at = byte_offset(&tab.text, range.primary.index.0);
+        let line = tab.line(at);
+        let start = line.start + write::content(&tab.text[line.clone()]);
+        // Once more goes to the start of the line.
+        if at != line.start || tab.cursor == start && before.is_empty() || tab.is_plain() {
             return;
         }
-        let bullet = &text[marker.clone()];
-        let digits = bullet.bytes().take_while(u8::is_ascii_digit).count();
-        let next = bullet[..digits].parse::<u64>().map_or(bullet.to_owned(), |n| format!("{}{}", n + 1, &bullet[digits..]));
-        let new = format!("\n{}{next}{}", &text[..marker.start], if task { "[ ] " } else { "" });
-        let at = tab.cursor;
-        tab.replace(at..at, &new, at + new.len()..at + new.len());
-    } else if ui.input_mut(|i| i.consume_key(Modifiers::SHIFT, Key::Tab)) {
-        let less = if text.starts_with('\t') { 1 } else { text.bytes().take(if indent == "\t" { 4 } else { indent.len() }).take_while(|b| *b == b' ').count() };
-        let at = tab.cursor - less;
-        tab.replace(line.start..line.start + less, "", at..at);
-    } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab)) {
-        let at = tab.cursor + indent.len();
-        tab.replace(line.start..line.start, indent, at..at);
-    }
+        CCursor::new(tab.text[..start].chars().count())
+    };
+    let new = CCursorRange { primary: to, secondary: if go.shift { range.secondary } else { to }, h_pos: None };
+    output.state.cursor.set_char_range(Some(new));
+    output.state.clone().store(ui.ctx(), output.response.id);
+    output.cursor_range = Some(new);
 }
 
 /// What the text at a place leads to.
@@ -897,12 +995,24 @@ fn update(state: &mut Option<Suggestions>, tab: &Tab, index: &Index, vault: &Obs
                     None => (link, folder),
                 }
             });
-            names.collect()
+            let mut names: Vec<(String, String)> = names.collect();
+            let name = query.trim();
+            if !name.is_empty() && !name.starts_with('^') && index.resolve_at(name, &tab.path).is_none() && !names.iter().any(|n| n.0.eq_ignore_ascii_case(name)) {
+                // Links can lead to what is written later.
+                names.truncate(7);
+                names.push((name.to_owned(), "New note".into()));
+            }
+            names
         }
         None => tags(index, query),
     };
     let markdown = link.filter(|_| vault.links.markdown).map(|q| (tab.cursor - q.len() - 2, vault.links));
-    *state = Some(Suggestions { link: markdown, start, query: query.to_owned(), items, end: if link.is_some() { "]]" } else { "" }, selected: 0, dismissed });
+    *state = Some(Suggestions { link: markdown, start, query: query.to_owned(), items, end: if link.is_some() { "]]" } else { "" }, selected: (link.is_some() || !is_tag(index, query)).then_some(0), dismissed });
+}
+
+/// Whether notes have this tag.
+fn is_tag(index: &Index, tag: &str) -> bool {
+    index.entries.iter().filter_map(|e| e.note.as_ref()).flat_map(|n| &n.tags).any(|t| t.to_lowercase() == tag.to_lowercase())
 }
 
 /// Tags with this text in them: those that start with it first, then the ones used most.
@@ -961,7 +1071,7 @@ fn popup(ui: &Ui, tab: &mut Tab, state: &mut Option<Suggestions>, line: egui::Re
             // It starts at the top for every letter that is typed.
             egui::ScrollArea::vertical().id_salt((s.start, &s.query)).max_height(high).show(ui, |ui| {
                 for (i, (name, folder)) in s.items.iter().enumerate() {
-                    let row = kit::Row { title: name, right: folder, selected: i == s.selected, ..Default::default() };
+                    let row = kit::Row { title: name, right: folder, selected: Some(i) == s.selected, ..Default::default() };
                     if row.show(ui).clicked() {
                         chosen = Some(i);
                     }

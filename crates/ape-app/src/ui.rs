@@ -1178,7 +1178,7 @@ impl App {
                 self.graph = if self.graph.is_some() && around.is_none() { None } else { Some(Graph::new(w.index.clone(), around, w.vault.ignored.clone())) };
                 return;
             }
-            Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Plain | Command::Code | Command::InsertLink | Command::ToggleTask | Command::Heading => {
+            Command::Bold | Command::Italic | Command::Highlight | Command::Strike | Command::Plain | Command::Code | Command::InsertLink | Command::ToggleTask | Command::Bullets | Command::Numbers | Command::Heading => {
                 let tab = &mut w.tabs[active];
                 if tab.reading || tab.is_plain() || self.graph.is_some() {
                     return;
@@ -1191,7 +1191,8 @@ impl App {
                     Command::Plain => tab.clear_marks(),
                     Command::Code => tab.toggle_mark("`"),
                     Command::Heading => tab.next_heading(),
-                    Command::ToggleTask => tab.toggle_task(tab.cursor),
+                    Command::ToggleTask => tab.toggle_tasks(),
+                    Command::Bullets | Command::Numbers => crate::write::list(tab, command == Command::Numbers),
                     _ => {
                         let at = tab.selection.clone();
                         let text = format!("[[{}]]", &tab.text[at.clone()]);
@@ -1339,6 +1340,8 @@ impl App {
             Then::Open(day) => {
                 self.graph = None;
                 w.daily_note(&day);
+                // There is nothing to read in an empty one.
+                self.focus_editor |= w.tab().is_some_and(|t| t.text.trim().is_empty());
             }
             Then::Add(line) => {
                 w.capture(&line, &ZonedDateTime::now());
@@ -3708,7 +3711,7 @@ mod tests {
         h.run_steps(4);
         let two = text.find("# Two").unwrap();
         command(&mut h, "fold or unfold current");
-        assert_eq!((workspace(&h).tab().unwrap().folds.clone(), workspace(&h).tab().unwrap().cursor), (vec![0], 0));
+        assert_eq!((workspace(&h).tab().unwrap().folds.clone(), workspace(&h).tab().unwrap().cursor), (vec![0], 2));
         // Down goes to the next heading in sight, and up comes back.
         press(&mut h, Modifiers::NONE, Key::ArrowDown);
         assert_eq!(workspace(&h).tab().unwrap().cursor, two);
@@ -3791,6 +3794,72 @@ mod tests {
         app(&mut h).workspace.as_mut().unwrap().open("Projects/Garden.md", None);
         h.run_steps(3);
         assert!(h.query_by_label("Rename Garden").is_none());
+    }
+
+    #[test]
+    fn writing_goes_on_after_every_key() {
+        let d = vault();
+        let long: String = (0..80).map(|i| format!("Line {i}\n\n")).collect();
+        fs::write(d.path().join("Long.md"), &long).unwrap();
+        fs::write(d.path().join("Head.md"), "# Head\n\n- [ ] one\n").unwrap();
+        let mut h = start(d.path());
+        let open = |h: &mut Test, name: &str| {
+            app(h).workspace.as_mut().unwrap().open(name, None);
+            h.run_steps(4);
+        };
+        let text = |h: &Test| workspace(h).tab().unwrap().text.clone();
+        open(&mut h, "Head.md");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        type_text(&mut h, "My ");
+        assert!(text(&h).starts_with("# My Head\n"));
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        press(&mut h, Modifiers::NONE, Key::ArrowDown);
+        press(&mut h, Modifiers::NONE, Key::End);
+        press(&mut h, Modifiers::NONE, Key::Home);
+        type_text(&mut h, "no ");
+        assert!(text(&h).contains("- [ ] no one"));
+        press(&mut h, Modifiers::NONE, Key::Home);
+        press(&mut h, Modifiers::NONE, Key::Home);
+        assert!(workspace(&h).tab().unwrap().cursor == text(&h).find("- [ ]").unwrap());
+        open(&mut h, "Long.md");
+        let at = |h: &Test| workspace(h).tab().unwrap().cursor;
+        press(&mut h, Modifiers::NONE, Key::PageDown);
+        let once = at(&h);
+        press(&mut h, Modifiers::NONE, Key::PageDown);
+        assert!(once > 50 && at(&h) > once + 50, "{once} {}", at(&h));
+        press(&mut h, Modifiers::SHIFT, Key::PageUp);
+        assert_eq!(at(&h), once);
+        assert!(!workspace(&h).tab().unwrap().selection.is_empty());
+        // The end is not at the very end of the window.
+        press(&mut h, Modifiers::COMMAND | Modifiers::CTRL, Key::End);
+        h.run_steps(30);
+        let bottom = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect().bottom();
+        assert!(bottom < 800.0 - 60.0, "{bottom}");
+    }
+
+    #[test]
+    fn a_click_goes_where_it_was_pressed() {
+        let d = vault();
+        fs::write(d.path().join("T.md"), "before\n\n| Name | Price |\n|---|---|\n| Tea | 3 |\n| Coffee | 4 |\n\nafter **bold** text [there](https://example.com/a/long/address) end\n").unwrap();
+        let mut h = start(d.path());
+        app(&mut h).workspace.as_mut().unwrap().open("T.md", None);
+        h.run_steps(5);
+        let click = |h: &mut Test, at: egui::Pos2| {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerMoved(at));
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+                // A finger on a mouse takes longer than a frame.
+                h.run_steps(4);
+            }
+        };
+        // The table is drawn where its first letter makes room for it. This is its second of three rows.
+        let galley = app(&mut h).editors[0].laid().unwrap();
+        let origin = h.ctx.read_response(egui::Id::new(("editor", "T.md"))).unwrap().rect.min.to_vec2();
+        let (top, end) = (galley.pos_from_cursor(egui::text::CCursor::new(8)).translate(origin), galley.pos_from_cursor(egui::text::CCursor::new(workspace(&h).tab().unwrap().text.find("\nafter").unwrap())).translate(origin));
+        let tea = egui::pos2(top.left() + 60.0, top.top() + (end.top() - top.top()) * 0.5);
+        click(&mut h, tea);
+        let tab = workspace(&h).tab().unwrap();
+        assert!(tab.text[..tab.cursor].ends_with("| Tea"), "{:?}", &tab.text[..tab.cursor]);
     }
 
     #[test]
@@ -5037,6 +5106,26 @@ mod tests {
         let now = p.text();
         p.edit(0, 0, "z");
         assert_eq!(p.text().len(), now.len() + 1);
+    }
+
+    #[test]
+    fn backspace_on_a_phone_takes_the_whole_box() {
+        let (mut p, _v) = Handset::with(&[("A.md", "- [ ] milk")], "A.md");
+        let at = p.place("milk");
+        p.at(at.x, at.y);
+        p.say(TYPING);
+        p.run(Action::Run(Command::ToggleTask));
+        let end = p.text().len();
+        app(&mut p.h).workspace.as_mut().unwrap().tabs[0].select = Some(end..end);
+        p.frames(4);
+        p.edit(0, 0, "\n");
+        assert_eq!(p.text(), "- [x] milk\n- [ ] ");
+        p.edit(-1, 0, "");
+        assert_eq!(p.text(), "- [x] milk\n");
+        // And letters one by one, as always.
+        p.edit(-1, 0, "");
+        p.edit(-1, 0, "");
+        assert_eq!(p.text(), "- [x] mil");
     }
 
     #[test]

@@ -70,6 +70,8 @@ pub enum Command {
     Calendar,
     Capture,
     Tidy,
+    Bullets,
+    Numbers,
 }
 
 impl Command {
@@ -78,7 +80,7 @@ impl Command {
         use Command::*;
         matches!(
             self,
-            NewNote | UniqueNote | Duplicate | Bold | Italic | Highlight | Strike | Plain | Code | InsertLink | ToggleTask | Heading | LineUp | LineDown | DeleteLine | NewTable | AddColumn | RemoveColumn | RemoveRow | SortTable
+            NewNote | UniqueNote | Duplicate | Bold | Italic | Highlight | Strike | Plain | Code | InsertLink | ToggleTask | Bullets | Numbers | Heading | LineUp | LineDown | DeleteLine | NewTable | AddColumn | RemoveColumn | RemoveRow | SortTable
         )
     }
 
@@ -135,6 +137,8 @@ commands! {
     InsertLink "insert-link" "Insert link" "Ctrl+K" true;
     Heading "heading" "Make line a heading of the next level" "" true;
     ToggleTask "toggle-task" "Toggle checkbox" "Ctrl+Enter" true;
+    Bullets "bullet-list" "Toggle bullet list" "" true;
+    Numbers "numbered-list" "Toggle numbered list" "" true;
     LeftPanel "left-panel" "Toggle left sidebar" "" false;
     RightPanel "right-panel" "Toggle right sidebar" "" false;
     Theme "toggle-theme" "Switch between light and dark" "" false;
@@ -223,6 +227,8 @@ pub fn of_obsidian(id: &str) -> Option<Command> {
         "editor:toggle-code" => Code,
         "editor:insert-link" | "editor:insert-wikilink" => InsertLink,
         "editor:toggle-checklist-status" => ToggleTask,
+        "editor:toggle-bullet-list" => Bullets,
+        "editor:toggle-numbered-list" => Numbers,
         "editor:toggle-fold" => Fold,
         "editor:fold-all" => FoldAll,
         "editor:unfold-all" => UnfoldAll,
