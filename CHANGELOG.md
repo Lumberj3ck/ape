@@ -1,5 +1,34 @@
 # Changes
 
+## Next
+
+Found by writing and changing notes for a while, on a computer and on a phone.
+
+- A new note starts with its name: type it, press Enter, and go on with the text. The name above a
+  note is changed by clicking it and writing there. F2 still moves notes as well.
+- Undo goes back a few words at a time rather than several sentences, never loses what was typed last,
+  and still works after renaming a note.
+- Tab and Shift+Tab move all the selected lines in or out. They used to delete them.
+- In lists, Backspace takes away a bullet or box at once, Enter in an empty item goes out one level,
+  Shift+Enter starts a line under the item, Home goes to the start of the text, and numbers go on
+  counting when items come, go or move. Quotes go on with Enter too.
+- Bold and the like work on several lines at once, on the word around the cursor, and end when they are
+  pressed again. Brackets, quotes and marks typed over selected words go around them.
+- Checkboxes can be set for several lines at once, and there are commands for bullets and numbers, with
+  a button for bullets above the keyboard of phones.
+- An address pasted over selected words makes a link, pasted items take the place of an empty one,
+  and pictures can be pasted. Copying or cutting without a selection takes the whole line.
+- Links to notes that do not exist yet can be completed with Enter like others, and Enter after a whole
+  tag starts a new line.
+- A click goes to what was pressed, also where its line then shows its Markdown. In tables it was
+  often another cell. A click on a bullet no longer writes into it.
+- Escape no longer takes the keyboard away from the note, Page Up and Page Down work, and there is
+  room below the line being written at the end of a note.
+- Starting a list right below a line no longer turns that line into a heading for a moment, nor does `#`.
+- Ctrl+Shift+T opens the tab that was closed last.
+- When replacing, Tab goes from one field to the other and Enter replaces.
+- Text shared with the app on a phone is not thrown away by a tap next to it, and keeps its lines.
+
 ## 0.1.4
 
 - What is suggested after `[[` and `#` can be tapped and clicked. The list only comes up while
