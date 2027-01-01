@@ -1262,10 +1262,20 @@ impl Workspace {
 
     /// Copies a file into the vault and embeds it at the cursor.
     pub fn attach(&mut self, file: &Path) {
+        let name = file.file_name().and_then(|n| n.to_str()).map(str::to_owned);
+        match (name, std::fs::File::open(file)) {
+            (Some(name), Ok(source)) => self.attach_from(&name, source),
+            (None, _) => self.error = Some(format!("Could not add {}: its name cannot be read", file.display())),
+            (_, Err(e)) => self.error = Some(format!("Could not add {}: {e}", file.display())),
+        }
+    }
+
+    /// The same for what is not a file yet.
+    pub fn attach_from(&mut self, name: &str, source: impl std::io::Read) {
         if self.tab().is_none() {
             return;
         }
-        match self.copy_in(file) {
+        match self.copy_in(name, source) {
             Ok(path) => {
                 self.refresh_now();
                 let tab = &self.tabs[self.active];
@@ -1287,11 +1297,11 @@ impl Workspace {
                 let (at, text) = (tab.selection.end, format!("!{link}"));
                 tab.replace(at..at, &text, at + text.len()..at + text.len());
             }
-            Err(e) => self.error = Some(format!("Could not add {}: {e}", file.display())),
+            Err(e) => self.error = Some(format!("Could not add {name}: {e}")),
         }
     }
 
-    fn copy_in(&self, file: &Path) -> std::io::Result<String> {
+    fn copy_in(&self, name: &str, mut source: impl std::io::Read) -> std::io::Result<String> {
         let settings = self.vault_settings("app.json")?;
         let folder = settings["attachmentFolderPath"].as_str().unwrap_or("/");
         let here = self.tab().and_then(|t| t.path.rsplit_once('/')).map_or("", |(d, _)| d);
@@ -1304,10 +1314,8 @@ impl Workspace {
         if folder.split('/').any(|p| p == "..") {
             return Err(std::io::Error::other("the attachment folder is outside the vault"));
         }
-        let name = file.file_name().and_then(|n| n.to_str()).ok_or(std::io::ErrorKind::InvalidInput)?;
         let (stem, extension) = name.rsplit_once('.').map_or((name, String::new()), |(s, e)| (s, format!(".{e}")));
         std::fs::create_dir_all(self.root.join(folder))?;
-        let mut source = std::fs::File::open(file)?;
         for n in 0.. {
             let name = if n == 0 { name.to_owned() } else { format!("{stem} {n}{extension}") };
             let path = if folder.is_empty() { name } else { format!("{folder}/{name}") };

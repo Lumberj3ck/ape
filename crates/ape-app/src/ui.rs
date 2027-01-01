@@ -73,6 +73,8 @@ pub struct App {
     /// The notes at the last sync, and when a change since then was noticed.
     synced: (Option<Arc<Index>>, Option<Instant>),
     focus_editor: bool,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    pasted: crate::images::Pasted,
     was_focused: bool,
     /// The last notice, and when it came up.
     toast: (String, f64),
@@ -253,6 +255,8 @@ impl App {
             synced: Default::default(),
             toast: Default::default(),
             focus_editor: false,
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            pasted: Default::default(),
             was_focused: true,
             vault_input: String::new(),
             vault_error: None,
@@ -561,6 +565,13 @@ impl App {
             if let Some(path) = file.path {
                 w.attach(&path);
             }
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if let Some(picture) = self.pasted.picture(&ctx)
+            && w.tab().is_some_and(|t| !t.is_plain() && !t.reading && ctx.memory(|m| m.has_focus(egui::Id::new(("editor", &t.path)))))
+        {
+            let name = ZonedDateTime::now().strftime("Pasted image %Y%m%d%H%M%S.png").to_string();
+            w.attach_from(&name, &picture[..]);
         }
         self.news(&ctx, &mut actions);
         if self.phone.is_some() {

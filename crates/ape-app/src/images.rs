@@ -202,6 +202,53 @@ fn decode(bytes: &[u8], svg: bool) -> io::Result<ColorImage> {
     Ok(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], &image).with_source_size(full))
 }
 
+/// Notices when something else than text is pasted, which the toolkit says nothing about.
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[derive(Default)]
+pub struct Pasted {
+    /// Whether the last V was typed, or pasted as text.
+    told: bool,
+    /// When the key that pastes together with it was held last.
+    held: Option<f64>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+impl Pasted {
+    /// Returns the picture that was pasted in this frame, as a PNG file.
+    pub fn picture(&mut self, ctx: &egui::Context) -> Option<Vec<u8>> {
+        if !self.wanted(ctx) {
+            return None;
+        }
+        let picture = arboard::Clipboard::new().ok()?.get_image().ok()?;
+        let picture = image::RgbaImage::from_raw(picture.width as u32, picture.height as u32, picture.bytes.into_owned())?;
+        let mut file = std::io::Cursor::new(Vec::new());
+        picture.write_to(&mut file, image::ImageFormat::Png).ok()?;
+        Some(file.into_inner())
+    }
+
+    /// Letting go of a V that nothing was said about when it was pressed.
+    fn wanted(&mut self, ctx: &egui::Context) -> bool {
+        ctx.input(|i| {
+            if i.modifiers.command {
+                self.held = Some(i.time);
+            }
+            let mut wanted = false;
+            for event in &i.events {
+                match event {
+                    egui::Event::Paste(_) | egui::Event::Key { key: egui::Key::V, pressed: true, .. } => self.told = true,
+                    egui::Event::Key { key: egui::Key::V, pressed: false, modifiers, .. } => {
+                        // The other key can be gone before or after it, even in the same frame.
+                        let held = modifiers.command || self.held.is_some_and(|t| i.time - t < 2.0);
+                        wanted = !std::mem::take(&mut self.told) && held;
+                    }
+                    _ => {}
+                }
+            }
+            wanted
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
