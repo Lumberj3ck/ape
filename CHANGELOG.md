@@ -1,6 +1,6 @@
 # Changes
 
-## Next
+## 0.1.5
 
 Found by writing and changing notes for a while, on a computer and on a phone.
 
@@ -8,6 +8,7 @@ Found by writing and changing notes for a while, on a computer and on a phone.
   note is changed by clicking it and writing there. F2 still moves notes as well.
 - Undo goes back a few words at a time rather than several sentences, never loses what was typed last,
   and still works after renaming a note.
+- Typing fast around shortcuts no longer mixes up letters, and shortcuts no longer get ahead of them.
 - Tab and Shift+Tab move all the selected lines in or out. They used to delete them.
 - In lists, Backspace takes away a bullet or box at once, Enter in an empty item goes out one level,
   Shift+Enter starts a line under the item, Home goes to the start of the text, and numbers go on
