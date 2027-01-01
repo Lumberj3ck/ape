@@ -2047,7 +2047,7 @@ impl Dialog {
     fn show(&mut self, ctx: &egui::Context, w: &Workspace, around: &Around, form: &mut bucket::Form, vault: &mut String, actions: &mut Vec<Action>) {
         // Escape belongs to the field that waits for keys.
         let capturing = matches!(self, Dialog::Settings { capture: Some(_), .. });
-        let enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter) && !i.modifiers.shift);
         let mut modal = egui::Modal::new(egui::Id::new("dialog"));
         if kit::phone_style(&ctx.global_style()) && matches!(self, Dialog::Settings { .. }) {
             // A page of its own, from the top of the screen.
@@ -2103,13 +2103,14 @@ impl Dialog {
                 }
                 Dialog::Capture { text, task } => {
                     title(ui, "Add to today's note");
-                    let field = ui.add(egui::TextEdit::singleline(text).hint_text("What is on your mind?").desired_width(f32::INFINITY).margin(FIELD));
+                    let field = ui.add(egui::TextEdit::multiline(text).desired_rows(2).return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter)).hint_text("What is on your mind?").desired_width(f32::INFINITY).margin(FIELD));
                     keep_focus(&field, ());
                     ui.add_space(4.0);
                     if kit::check(ui, task, "As a task").clicked() {
                         field.request_focus();
                     }
-                    let line = format!("- {}{}", if *task { "[ ] " } else { "" }, text.trim());
+                    // All of it belongs to the item.
+                    let line = format!("- {}{}", if *task { "[ ] " } else { "" }, text.trim().lines().map(str::trim_end).collect::<Vec<_>>().join("\n  "));
                     answer(ui, "Add", if text.trim().is_empty() { Action::Dismiss } else { Action::Capture(line) });
                 }
                 Dialog::Daily { new, then } => {
@@ -2152,7 +2153,9 @@ impl Dialog {
                 }
             }
         });
-        if !capturing && modal.should_close() {
+        // A click beside it must not throw away what was written or shared.
+        let kept = matches!(self, Dialog::Capture { text, .. } if !text.trim().is_empty()) && modal.backdrop_response.clicked();
+        if !capturing && !kept && modal.should_close() {
             actions.push(Action::Dismiss);
         }
     }
@@ -5126,6 +5129,19 @@ mod tests {
         let now = p.text();
         p.edit(0, 0, "z");
         assert_eq!(p.text().len(), now.len() + 1);
+    }
+
+    #[test]
+    fn shared_text_is_not_thrown_away_by_a_tap() {
+        let (mut p, v) = Handset::with(&[], "Welcome.md");
+        p.say(Message::Share("one\ntwo".into()));
+        p.say(TYPING);
+        p.at(200.0, 60.0);
+        assert!(app(&mut p.h).dialog.is_some());
+        p.tap("Add");
+        p.frames(20);
+        let today = ZonedDateTime::now().date();
+        assert_eq!(fs::read_to_string(v.path().join(format!("{today}.md"))).unwrap(), "- one\n  two\n");
     }
 
     #[test]
